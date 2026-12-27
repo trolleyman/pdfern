@@ -9,6 +9,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
+#[cfg(not(target_family = "wasm"))]
+use std::time::Instant;
+#[cfg(target_family = "wasm")]
+use web_time::Instant;
 
 actions!(
     pdfern,
@@ -154,6 +158,10 @@ pub struct Viewer {
     drag: Option<Drag>,
     mouse: Point<Pixels>,
     over_text: bool,
+    /// A file being dragged over the window.
+    dropping: Option<PathBuf>,
+    /// When the view last scrolled because of a selection past its edge.
+    autoscrolled: Option<Instant>,
     pub bench: Option<Bench>,
     _subscriptions: Vec<Subscription>,
 }
@@ -211,6 +219,8 @@ impl Viewer {
             drag: None,
             mouse: Point::default(),
             over_text: false,
+            dropping: None,
+            autoscrolled: None,
             bench: None,
             _subscriptions: subscriptions,
         }
@@ -368,9 +378,14 @@ impl Viewer {
         self.page_at(self.scroll.1)..self.page_at(self.scroll.1 + self.view.1) + 1
     }
 
-    /// The page in the middle of the view.
+    /// The page that takes up most of the view, or the first of several that do.
     fn current_page(&self) -> usize {
-        self.page_at(self.scroll.1 + self.view.1 / 2.0)
+        let shown = |p: usize| {
+            let top = self.top(p) - self.scroll.1;
+            // Whole pixels, so that pages of the same size count as equal.
+            ((top + self.sizes[p].1 * self.zoom).min(self.view.1) - top.max(0.0)).round() as i32
+        };
+        self.visible().rev().max_by_key(|p| shown(*p)).unwrap_or(0)
     }
 
     /// The left and top of a page within the view, on whole device pixels so it stays sharp.
@@ -684,6 +699,55 @@ impl Viewer {
         }
     }
 
+    /// Listens to the whole window and beyond, where elements get no mouse events.
+    fn follow_drag(cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity();
+        let paint = move |_: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
+            let moved = this.clone();
+            window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture {
+                    moved.update(cx, |this, cx| this.mouse_move(e, window, cx));
+                }
+            });
+            window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture && e.button == MouseButton::Left {
+                    this.update(cx, |this, cx| this.end_drag(cx));
+                }
+            });
+        };
+        canvas(|_, _, _| (), paint).absolute()
+    }
+
+    /// Opens a file dropped anywhere on the window. GPUI's own `on_drop` ignores files if the last input was a key.
+    fn catch_drop(cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity();
+        let paint = move |_: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
+            window.on_mouse_event(move |_: &MouseUpEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture && cx.has_active_drag() {
+                    this.update(cx, |this, cx| this.open_dropped(window, cx));
+                }
+            });
+        };
+        canvas(|_, _, _| (), paint).absolute()
+    }
+
+    fn open_dropped(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.dropping.take() else { return };
+        // On the web, the page itself listens for files.
+        #[cfg(target_family = "wasm")]
+        let _ = (path, window, cx);
+        #[cfg(not(target_family = "wasm"))]
+        match platform::read(&path) {
+            Ok(file) => self.load(file, window, cx),
+            Err(e) => self.say(e, cx),
+        }
+    }
+
+    fn end_drag(&mut self, cx: &mut Context<Self>) {
+        self.drag = None;
+        cx.notify();
+    }
+
     fn update_drag(&mut self) {
         match self.drag {
             Some(Drag::Select) => {
@@ -698,16 +762,18 @@ impl Viewer {
 
     /// Scrolls while text is being dragged past the top or bottom.
     fn autoscroll(&mut self, window: &mut Window) {
-        if self.drag != Some(Drag::Select) {
-            return;
-        }
         let y = self.local(self.mouse).1;
         let past = if y < 0.0 { y } else { (y - self.view.1).max(0.0) };
-        if past != 0.0 {
-            self.scroll_by(0.0, (past / 4.0).clamp(-40.0, 40.0));
-            self.update_drag();
-            window.request_animation_frame();
+        if self.drag != Some(Drag::Select) || past == 0.0 {
+            self.autoscrolled = None;
+            return;
         }
+        let now = Instant::now();
+        // By time rather than by frame, since frames come at very different rates.
+        let seconds = self.autoscrolled.replace(now).map_or(0.0, |last| (now - last).as_secs_f32().min(0.1));
+        self.scroll_by(0.0, (past * 15.0).clamp(-2000.0, 2000.0) * seconds);
+        self.update_drag();
+        window.request_animation_frame();
     }
 
     fn copy(&mut self, _: &CopyText, _: &mut Window, cx: &mut Context<Self>) {
@@ -1310,29 +1376,20 @@ impl Render for Viewer {
                 this.message = None;
                 this.close_search(window, cx);
             }))
-            .on_mouse_move(cx.listener(Self::mouse_move))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.drag = None;
-                    cx.notify();
-                }),
-            )
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                #[cfg(not(target_family = "wasm"))]
-                if let Some(path) = paths.paths().first() {
-                    match platform::read(path) {
-                        Ok(file) => this.load(file, window, cx),
-                        Err(e) => this.say(e, cx),
-                    }
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, window, cx| {
+                if this.drag.is_none() {
+                    this.mouse_move(e, window, cx);
                 }
-                #[cfg(target_family = "wasm")]
-                let _ = (this, paths, window, cx);
+            }))
+            .on_drag_move(cx.listener(|this, e: &DragMoveEvent<ExternalPaths>, _, cx| {
+                this.dropping = e.drag(cx).paths().first().cloned();
             }))
             .child(self.toolbar(t, cx))
             .child(div().flex_1().min_h_0().w_full().flex().children(thumbs).child(self.draw_pages(t, cx)))
             .children(message)
             .children(password)
+            .when(self.drag.is_some(), |d| d.child(Self::follow_drag(cx)))
+            .when(cx.has_active_drag(), |d| d.child(Self::catch_drop(cx)))
     }
 }
 
