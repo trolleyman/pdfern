@@ -2,8 +2,8 @@
 
 A fast, local replacement for Adobe Acrobat, for the desktop and the web. Written in Rust, with its own PDF library.
 
-**Status (27 December 2026): step 1 of 9 is finished on Linux and nearly on the web.** See [what is left of step 1](#left-of-step-1);
-step 2 comes next.
+**Status (27 December 2026): steps 1 and 2 of 9 are finished on Linux and nearly on the web.** Step 3 is being worked on.
+See [what has not been tried](#not-tried-or-missing).
 
 ## Running it
 
@@ -16,9 +16,9 @@ For the web, run `scripts/build-web-app.sh` (needs the `wasm-bindgen` command, v
 
 | Step | What | State |
 | --- | --- | --- |
-| 1 | Viewer: open, thumbnails, bookmarks, links, search, select and copy, passwords, printing, settings | Nearly done |
-| 2 | Saving PDFs, with undo | Not started |
-| 3 | Comments, highlighting, drawing, drawn or image signatures | Not started |
+| 1 | Viewer: open, thumbnails, bookmarks, links, search, select and copy, passwords, printing, settings | Done on Linux |
+| 2 | Saving PDFs, with undo | Done on Linux; being reviewed |
+| 3 | Marking up: see [below](#step-3-in-parts) | In progress |
 | 4 | Filling in forms (AcroForm; the older XFA format is left out) | Not started |
 | 5 | Moving, deleting and rotating pages, appending other PDFs | Not started |
 | 6 | OCR, as an optional download | Not started |
@@ -28,49 +28,63 @@ For the web, run `scripts/build-web-app.sh` (needs the `wasm-bindgen` command, v
 
 A phone version may come later.
 
-### Step 1 so far
+### Step 3 in parts
+
+| Part | State |
+| --- | --- |
+| Highlighting (also underline and strike out) | Not started |
+| Comments. The box to type in starts empty, with nothing filled in or suggested. | Not started |
+| Text boxes on the page | Not started |
+| Drawing by hand | Not started |
+| Pasting and inserting pictures, such as screenshots, then moving, resizing, rotating and cropping them | Not started |
+| Signatures, drawn or from a picture | Not started |
+| Opening a picture in the viewer, and saving it as a PDF | Not started |
+
+### What works
 
 Tested on the desktop with real mouse and keyboard input, in a private GNOME session. The most important parts are kept
 in `scripts/test-desktop.py`, the others were tried once:
 
-- A title bar of our own where the system draws none (GNOME on Wayland): moving, resizing, minimising, maximising
-- Opening with the file chooser or by dropping a file, and unlocking with a password
-- Page thumbnails, and bookmarks that fold, with a scroll bar
-- Links to web addresses; hovering shows where they lead
+- A title bar of our own where the system draws none (GNOME on Wayland), and the system's elsewhere (tried with GNOME on X11)
+- Opening with the file chooser, which starts in the folder of the last file, or by dropping a file; unlocking with a password
+- Page thumbnails, and bookmarks that fold. The sidebar can be resized.
+- Links to web addresses and to other pages, and going back with Alt+Left
 - Selecting characters, words (double click) and lines (triple click), all of which extend by dragging, also past the edge
 - Choosing the zoom from a list or typing it
-- The print dialog opens and can be cancelled. Nothing has been printed on paper.
+- Printing to a file with the print dialog, also of a PDF with a password. Nothing has been printed on paper.
+- Rotating pages (Ctrl+] and Ctrl+[), undo, redo, saving and saving as. Closing or opening something else asks about changes first.
 - Settings (Ctrl+,): light, dark or system appearance, the zoom on opening, and whether the sidebar shows at the start
 - High density screens
+- A full graphics card: pages may stay white, but the window does not vanish. Tried by making the renderer fail on purpose.
+
+Saving was tried on the 1,967 test PDFs whose last page can be rotated: all but one read back the same, and Poppler reads them.
 
 Tested in Chrome before links, bookmarks and settings were added (`scripts/test-ui.cjs`, needs Playwright): opening, passwords,
-scrolling, zooming, thumbnails, selecting, copying and searching. In the current web build, only opening, the zoom
-menu, the settings and searching have been tried.
+scrolling, zooming, thumbnails, selecting, copying and searching. Later only opening, the zoom menu, the settings and
+searching have been tried.
 
-### Left of step 1
+### Not tried or missing
 
-- Written but never tried: links to other pages, going back with Alt+Left, folding bookmarks by clicking, the message
-  when printing fails, and desktops that draw the title bar themselves (KDE, X11).
-- Printing in the browser: PDFern asks the browser to print, but the dialog itself has not been seen, because headless
-  Chrome crashes when it prints any PDF.
-- Printing a PDF that has a password sends the locked file, which will probably fail. Step 2 solves this by writing an
-  unlocked copy.
-- Printing does nothing but show a message on macOS and Windows. Neither system has been built or tested at all.
-- Not there yet: right-to-left or vertical text selection.
+- KDE. macOS and Windows have not been built at all, and printing only shows a message there.
+- In the browser: the print dialog (headless Chrome crashes when it prints any PDF), saving, and the warning about unsaved changes.
+- East Asian text without its own font uses the system's fonts, which the web build can not do.
+- Right-to-left or vertical text selection.
 - On the web, characters that arrive within one frame over selected text can get lost. Seen with automated input only.
 
 ### How the next steps are meant to work
 
 - **Saving and undo:** every edit makes a new `Document` that shares the file data and holds only its changed objects,
   so undo is a list of documents. New objects never reuse a number, and changed fonts and images always get a new one,
-  so caches by number stay correct. `document.rs` has to put its data and caches behind an `Arc` for this.
+  so caches by number stay correct. Saving adds the changes to the end of the file, or writes it anew if its table of
+  objects is damaged (`save.rs`).
 - **OCR:** try the Rust engine `ocrs` first, then Tesseract. Recognised text goes invisibly over the scan.
 
 ## Decisions
 
 - The PDF library is our own, not PDFium. Code may be taken from other libraries with their licence notices kept, but
   not from MuPDF, because of the AGPL. Copied parts are listed in `crates/pdf/third_party`.
-- The interface uses GPUI, so that one source covers desktop and web. If it needs changes, fork it into this repository.
+- The interface uses GPUI, so that one source covers desktop and web. If it needs changes, fork it into this repository. So far that is
+  its renderer, in `vendor/gpui_renderer_wgpu`.
 - Everything happens on the user's computer. No Electron.
 - Design: nothing that looks generated, no titles in capitals, nothing moves while loading, neighbouring text shares a
   baseline. Soft shadows are good, subtle gradients are acceptable.
@@ -78,8 +92,8 @@ menu, the settings and searching have been tried.
 ## What is where
 
 - `crates/pdf`: the library. Parsing, decryption, fonts, colour, rendering, and text for selecting and searching
-  (`words.rs`), and links and bookmarks (`links.rs`).
-- `crates/app`: the app. `viewer.rs` is the window, `field.rs` the text field, `platform.rs` files and printing,
+  (`words.rs`), links and bookmarks (`links.rs`), and saving (`save.rs`).
+- `crates/app`: the app. `viewer.rs` is the window, `viewer/edit.rs` undo and saving, `field.rs` the text field, `platform.rs` files and printing,
   `style.rs` colours and buttons, `frame.rs` the window's title bar and edges, `settings.rs` the settings, `bench.rs` the `--bench` option.
 - `crates/bench`: compares rendering with hayro and Poppler.
 - `crates/wasm` and `web`: the earlier plain web viewer, now replaced by `crates/app` and kept only for comparison.
@@ -99,7 +113,6 @@ From the full comparison on 27 December 2026. No crashes or hangs. Of 1,422 file
 from them and 13 of those differ clearly. Most of the 13 are small differences in sharpness or position. `issue53` is a
 damaged file that every viewer guesses at.
 
-- East Asian text is missing if its font is not embedded (24 files)
 - Brotli streams (2 files) and public key encryption are not supported
 - Out of memory with a 2 GB limit: `issue19517` (one huge image)
 - Very slow pages: `bug1721218_reduced` (1 s), `issue16263` (0.8 s), `perf_transparency_group_stacks` (0.3 s)
