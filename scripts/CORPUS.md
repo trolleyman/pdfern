@@ -10,6 +10,7 @@ script; update both places together.
 | `hayro` | https://github.com/LaurenzV/hayro (every `*.pdf` in the repo) | `e189820e21fb499d20fd61977a6ed9099263a3cf` | Apache-2.0 OR MIT |
 | `pdfium` | https://pdfium.googlesource.com/pdfium `testing/resources/` | `8d9f8aba18d48f3433103eae6851cde525821a26` | BSD-3-Clause and Apache-2.0 |
 
+- `corpus/major` holds links to a few substantial documents from these, for looking through by hand.
 - These are the licences of the repositories. Many PDFs were attached to bug reports by third
   parties, so the rights to an individual file may differ. Do not redistribute the corpus.
 - Skipped: pdf.js `*.link` files (PDFs hosted elsewhere), PDFium `*.in` templates, and the PDFs that

@@ -2,6 +2,7 @@
 # Download the public PDF test corpus into corpus/<suite>/.
 #
 # usage: scripts/fetch-corpus.sh [suite...]     (default: all suites)
+#        scripts/fetch-corpus.sh major          (only make the links in corpus/major again)
 #   WORK=<dir>   where to put clones/archives (default: a fresh mktemp dir, removed on exit)
 #
 # Sources and licences are listed in scripts/CORPUS.md. The files are untrusted: this only copies
@@ -73,15 +74,49 @@ fetch_pdfium() {
     install_pdfs pdfium "$WORK/pdfium"
 }
 
+# Links to a few substantial documents, for looking through by hand. The comparison skips links, so they do not count twice.
+link_major() {
+    local name file missing=0
+    rm -rf "$corpus/major"
+    mkdir -p "$corpus/major"
+    while read -r name file; do
+        if [[ -f $corpus/$file ]]; then
+            ln -s "../$file" "$corpus/major/$name.pdf"
+        else
+            missing=$((missing + 1))
+        fi
+    done <<'END'
+book-352-pages              pdfjs/freeculture.pdf
+childrens-book-55-pages     pdfjs/pdkids.pdf
+manual-cweb                 pdfbox/pdfbox/src/test/resources/input/cweb.pdf
+paper-two-columns           pdfjs/tracemonkey.pdf
+paper-highlighted           pdfjs/highlights.pdf
+paper-review                pdfjs/TAMReview.pdf
+slides                      hayro/tests/pdfs/custom/pdftc_100k_1894.pdf
+floor-plan                  pdfjs/22060_A1_01_Plans.pdf
+form-us-direct-deposit      pdfbox/pdfbox/src/test/resources/org/apache/pdfbox/pdmodel/interactive/form/PDFBOX-3656-SF1199AEG (Complete).pdf
+form-russian                pdfjs/issue12963.pdf
+form-french                 pdfjs/issue6127.pdf
+manual-persian              hayro/tests/pdfs/custom/stream_jpx_1.pdf
+photos                      pdfjs/issue5481.pdf
+colour-chart                pdfjs/calrgb.pdf
+standard-fonts              pdfjs/standard_fonts.pdf
+END
+    printf '  major: %s links' "$(find "$corpus/major" -type l | wc -l)"
+    if [[ $missing -gt 0 ]]; then printf ', %s left out because their suite is not there' "$missing"; fi
+    echo
+}
+
 suites=("$@")
 [[ ${#suites[@]} -gt 0 ]] || suites=(pdfjs pdfbox hayro pdfium)
 
 failed=()
 for suite in "${suites[@]}"; do
     case $suite in
-        pdfjs|pdfbox|hayro|pdfium) ;;
+        pdfjs|pdfbox|hayro|pdfium|major) ;;
         *) echo "unknown suite: $suite" >&2; exit 2 ;;
     esac
+    [[ $suite != major ]] || continue
     echo "fetching $suite"
     # A subshell with its own `set -e`: calling it in an `if` would switch errexit off.
     set +e
@@ -96,5 +131,6 @@ for suite in "${suites[@]}"; do
     printf '  %s files, %s\n' "$(find "$corpus/$suite" -type f | wc -l)" "$(du -sh "$corpus/$suite" | cut -f1)"
 done
 
+link_major
 du -sh "$corpus" 2>/dev/null || true
 [[ ${#failed[@]} -eq 0 ]] || { echo "failed suites: ${failed[*]}" >&2; exit 1; }
