@@ -14,6 +14,7 @@ mod shading;
 mod tables;
 mod words;
 
+pub use font::{Script, SystemFont, Wanted, set_system_fonts};
 pub use links::{Bookmark, Link, Target};
 pub use words::PageText;
 

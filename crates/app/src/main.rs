@@ -67,6 +67,7 @@ fn main() {
     unsafe {
         libc::mallopt(libc::M_MMAP_THRESHOLD, 256 << 10);
     }
+    pdfern_pdf::set_system_fonts(platform::system_font);
     let args: Vec<String> = std::env::args().skip(1).collect();
     let bench = args.iter().any(|a| a == "--bench");
     let file = args.iter().find(|a| !a.starts_with("--")).map(|p| platform::read(p.as_ref()));

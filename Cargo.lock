@@ -3932,11 +3932,13 @@ name = "pdfern-app"
 version = "0.1.0"
 dependencies = [
  "ashpd 0.13.13",
+ "fontdb 0.24.0",
  "gpui",
  "gpui_platform",
  "image",
  "js-sys",
  "libc",
+ "memmap2",
  "pdfern-pdf",
  "tempfile",
  "unicode-segmentation",

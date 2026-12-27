@@ -8,7 +8,7 @@ use skrifa::raw::ps::cff::CffFontRef;
 use skrifa::raw::FontRef;
 use skrifa::{DrawMemory, GlyphId, GlyphSource, GlyphSourceOrder, PathSink, ScalerFont, Tag};
 use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 use tiny_skia::{Path, PathBuilder};
 
 /// Outlines use 1000 units per em.
@@ -37,7 +37,41 @@ impl PathSink for Sink {
     }
 }
 
+/// The East Asian writing a font is for. Their fonts are too large to include, so they come from the system.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Script {
+    Japanese,
+    Korean,
+    SimplifiedChinese,
+    TraditionalChinese,
+}
+
+/// What a font that is missing from a document should look like.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Wanted {
+    pub script: Script,
+    pub serif: bool,
+    pub bold: bool,
+}
+
+/// The data of a font file and the index of the font in it.
+pub type SystemFont = (Arc<dyn AsRef<[u8]> + Send + Sync>, u32);
+
+static SYSTEM_FONTS: OnceLock<fn(Wanted) -> Option<SystemFont>> = OnceLock::new();
+
+/// Sets where fonts for East Asian text come from if a document lacks them. Only the first call counts.
+pub fn set_system_fonts(find: fn(Wanted) -> Option<SystemFont>) {
+    let _ = SYSTEM_FONTS.set(find);
+}
+
 impl Program {
+    fn system(wanted: Wanted) -> Option<Program> {
+        let (data, index) = SYSTEM_FONTS.get()?(wanted)?;
+        let font = skrifa::Font::new(data, index)?;
+        let scaler = ScalerFont::unhinted(font.clone(), Some(1000.0));
+        Some(Program { font, scaler, outlines: Default::default() })
+    }
+
     fn new(data: Vec<u8>) -> Option<Program> {
         let data: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(data);
         let mut font = skrifa::Font::new(data.clone(), 0)?;
@@ -119,7 +153,7 @@ pub struct Type3 {
 
 enum Encoder {
     Simple { glyphs: Vec<u32>, widths: Vec<f32>, stretch: Vec<f32> },
-    Composite { cmap: CMap, cid_to_gid: Option<Vec<u8>>, widths: HashMap<u32, f32>, default_width: f32, collection: Option<CMap>, vertical: Vertical },
+    Composite { cmap: CMap, cid_to_gid: Option<Vec<u8>>, widths: HashMap<u32, f32>, default_width: f32, collection: Option<CMap>, by_cid: bool, vertical: Vertical },
 }
 
 #[derive(Default)]
@@ -460,7 +494,8 @@ impl Font {
 
         let info = file.get(cid_font, "CIDSystemInfo");
         let text = |k: &str| info.dict().and_then(|d| file.get(d, k).str().map(<[u8]>::to_vec)).unwrap_or_default();
-        let collection = CidFamily::from_registry_ordering(&text("Registry"), &text("Ordering"))
+        let ordering = text("Ordering");
+        let collection = CidFamily::from_registry_ordering(&text("Registry"), &ordering)
             .ucs2_cmap()
             .and_then(load_embedded)
             .and_then(|d| CMap::parse(d, load_embedded));
@@ -468,8 +503,25 @@ impl Font {
         let embedded = Self::embedded(file, descriptor);
         let substituted = embedded.is_none();
         let number = |k: &str| file.get(descriptor, k).num().unwrap_or(0.0);
-        let program = embedded.or_else(|| {
-            let name = file.get(dict, "BaseFont").name().unwrap_or_default().to_string();
+        let name = file.get(dict, "BaseFont").name().unwrap_or_default().to_string();
+        let system = || {
+            let script = match &ordering[..] {
+                b"Japan1" | b"Japan2" => Script::Japanese,
+                b"Korea1" | b"KR" => Script::Korean,
+                b"GB1" => Script::SimplifiedChinese,
+                b"CNS1" => Script::TraditionalChinese,
+                _ => return None,
+            };
+            let lower = name.to_ascii_lowercase();
+            let has = |words: &[&str]| words.iter().any(|w| lower.contains(w));
+            let sans = has(&["gothic", "sans", "hei", "dotum", "gulim"]);
+            let serif = !sans && (has(&["mincho", "ming", "song", "sung", "sun", "batang", "myeongjo", "serif"]) || number("Flags") as i64 & 2 != 0);
+            let bold = number("FontWeight") >= 700.0 || number("Flags") as i64 & 1 << 18 != 0 || has(&["bold", "heavy", "black"]);
+            Program::system(Wanted { script, serif, bold })
+        };
+        let system = if substituted && collection.is_some() { system() } else { None };
+        let missing_cjk = substituted && collection.is_some() && system.is_none();
+        let program = embedded.or(system).or_else(|| {
             Program::new(substitute(&name, number("Flags") as i64, number("FontWeight"), number("ItalicAngle")).data.to_vec())
         });
         let cid_to_gid = file.get(cid_font, "CIDToGIDMap").stream().map(|s| file.decode(s));
@@ -507,8 +559,9 @@ impl Font {
             }
         }
         Font {
-            missing_cjk: substituted && collection.is_some(),
+            missing_cjk,
             encoder: Encoder::Composite {
+                by_cid: collection.is_some(),
                 cmap,
                 cid_to_gid,
                 widths,
@@ -543,7 +596,7 @@ impl Font {
                     origin: (0.0, 0.0),
                 }
             })),
-            Encoder::Composite { cmap, cid_to_gid, widths, default_width, collection, vertical } => {
+            Encoder::Composite { cmap, cid_to_gid, widths, default_width, collection, by_cid, vertical } => {
                 let mut pos = 0;
                 while pos < bytes.len() {
                     let (code, len) = read_code(cmap, &bytes[pos..]);
@@ -552,7 +605,7 @@ impl Font {
                     let id = match (&self.program, cid_to_gid) {
                         (Some(p), _) if self.substituted => collection
                             .as_ref()
-                            .and_then(|c| c.lookup_bf_string(if self.missing_cjk { cid } else { code }))
+                            .and_then(|c| c.lookup_bf_string(if *by_cid { cid } else { code }))
                             .and_then(|s| match s {
                                 BfString::Char(c) => p.by_char(c),
                                 BfString::String(s) => p.by_char(s.chars().next()?),

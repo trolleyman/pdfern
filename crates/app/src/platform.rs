@@ -12,7 +12,10 @@ pub struct Chosen {
 #[cfg(not(target_family = "wasm"))]
 mod desktop {
     use super::*;
+    use pdfern_pdf::{Script, SystemFont, Wanted};
+    use std::collections::BTreeMap;
     use std::path::Path;
+    use std::sync::{Arc, LazyLock, Mutex};
 
     pub fn read(path: &Path) -> Result<Chosen, SharedString> {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -32,6 +35,55 @@ mod desktop {
                 _ => Ok(None),
             }
         })
+    }
+
+    /// Finds a font of the system for East Asian text whose document lacks one.
+    pub fn system_font(wanted: Wanted) -> Option<SystemFont> {
+        static FONTS: LazyLock<fontdb::Database> = LazyLock::new(|| {
+            let mut fonts = fontdb::Database::new();
+            fonts.load_system_fonts();
+            fonts
+        });
+        static FOUND: Mutex<BTreeMap<fontdb::ID, SystemFont>> = Mutex::new(BTreeMap::new());
+        // For Linux, macOS and Windows, best first. The last ones have both simplified and traditional Chinese.
+        let (serif, sans): (&[&str], &[&str]) = match wanted.script {
+            Script::Japanese => (
+                &["Noto Serif CJK JP", "Noto Serif JP", "Source Han Serif", "IPAMincho", "Hiragino Mincho ProN", "Yu Mincho", "MS Mincho"],
+                &["Noto Sans CJK JP", "Noto Sans JP", "Source Han Sans", "IPAGothic", "Hiragino Sans", "Yu Gothic", "MS Gothic"],
+            ),
+            Script::Korean => (
+                &["Noto Serif CJK KR", "Noto Serif KR", "Source Han Serif K", "NanumMyeongjo", "AppleMyungjo", "Batang"],
+                &["Noto Sans CJK KR", "Noto Sans KR", "Source Han Sans K", "NanumGothic", "Apple SD Gothic Neo", "Malgun Gothic"],
+            ),
+            Script::SimplifiedChinese => (
+                &["Noto Serif CJK SC", "Noto Serif SC", "Source Han Serif SC", "AR PL UMing CN", "Songti SC", "SimSun"],
+                &["Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", "WenQuanYi Micro Hei", "WenQuanYi Zen Hei", "PingFang SC", "Microsoft YaHei"],
+            ),
+            Script::TraditionalChinese => (
+                &["Noto Serif CJK TC", "Noto Serif TC", "Source Han Serif TC", "AR PL UMing TW", "Songti TC", "PMingLiU"],
+                &["Noto Sans CJK TC", "Noto Sans TC", "Source Han Sans TC", "PingFang TC", "Microsoft JhengHei"],
+            ),
+        };
+        let (first, second) = if wanted.serif { (serif, sans) } else { (sans, serif) };
+        let families: Vec<_> =
+            first.iter().chain(second).chain(&["Droid Sans Fallback", "Arial Unicode MS"]).map(|n| fontdb::Family::Name(n)).collect();
+        let weight = if wanted.bold { fontdb::Weight::BOLD } else { fontdb::Weight::NORMAL };
+        let id = FONTS.query(&fontdb::Query { families: &families, weight, ..Default::default() })?;
+        if let Some(font) = FOUND.lock().unwrap().get(&id) {
+            return Some(font.clone());
+        }
+        // Mapped rather than read, because they are up to 20 MB. SAFETY: installed fonts are replaced, not changed in place.
+        let (data, index) = match FONTS.face_source(id)? {
+            (fontdb::Source::File(path), index) => {
+                let map = unsafe { memmap2::Mmap::map(&std::fs::File::open(path).ok()?).ok()? };
+                (Arc::new(map) as Arc<dyn AsRef<[u8]> + Send + Sync>, index)
+            }
+            (fontdb::Source::Binary(data), index) | (fontdb::Source::SharedFile(_, data), index) => {
+                (Arc::new(data.as_ref().as_ref().to_vec()) as _, index)
+            }
+        };
+        FOUND.lock().unwrap().insert(id, (data.clone(), index));
+        Some((data, index))
     }
 
     /// Shows the print dialog of the system for a PDF.
