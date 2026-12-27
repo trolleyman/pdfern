@@ -3941,6 +3941,7 @@ dependencies = [
  "memmap2",
  "pdfern-pdf",
  "raw-window-handle",
+ "skrifa 0.50.0",
  "tempfile",
  "unicode-segmentation",
  "url",

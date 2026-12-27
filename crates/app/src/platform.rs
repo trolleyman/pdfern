@@ -25,6 +25,7 @@ mod desktop {
     use pdfern_pdf::{Script, SystemFont, Wanted};
     use std::collections::BTreeMap;
     use std::io::{Error, ErrorKind, Write};
+    use skrifa::MetadataProvider;
     use std::sync::{LazyLock, Mutex};
 
     pub fn read(path: &Path) -> Result<Chosen, SharedString> {
@@ -156,12 +157,6 @@ mod desktop {
 
     /// Finds a font of the system for East Asian text whose document lacks one.
     pub fn system_font(wanted: Wanted) -> Option<SystemFont> {
-        static FONTS: LazyLock<fontdb::Database> = LazyLock::new(|| {
-            let mut fonts = fontdb::Database::new();
-            fonts.load_system_fonts();
-            fonts
-        });
-        static FOUND: Mutex<BTreeMap<fontdb::ID, SystemFont>> = Mutex::new(BTreeMap::new());
         // For Linux, macOS and Windows, best first. The last ones have both simplified and traditional Chinese.
         let (serif, sans): (&[&str], &[&str]) = match wanted.script {
             Script::Japanese => (
@@ -172,6 +167,7 @@ mod desktop {
                 &["Noto Serif CJK KR", "Noto Serif KR", "Source Han Serif K", "NanumMyeongjo", "AppleMyungjo", "Batang"],
                 &["Noto Sans CJK KR", "Noto Sans KR", "Source Han Sans K", "NanumGothic", "Apple SD Gothic Neo", "Malgun Gothic"],
             ),
+            Script::Character(c) => return character_font(c),
             Script::SimplifiedChinese => (
                 &["Noto Serif CJK SC", "Noto Serif SC", "Source Han Serif SC", "AR PL UMing CN", "Songti SC", "SimSun"],
                 &["Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", "WenQuanYi Micro Hei", "WenQuanYi Zen Hei", "PingFang SC", "Microsoft YaHei"],
@@ -186,6 +182,38 @@ mod desktop {
             first.iter().chain(second).chain(&["Droid Sans Fallback", "Arial Unicode MS"]).map(|n| fontdb::Family::Name(n)).collect();
         let weight = if wanted.bold { fontdb::Weight::BOLD } else { fontdb::Weight::NORMAL };
         let id = FONTS.query(&fontdb::Query { families: &families, weight, ..Default::default() })?;
+        load_font(id)
+    }
+
+    static FONTS: LazyLock<fontdb::Database> = LazyLock::new(|| {
+        let mut fonts = fontdb::Database::new();
+        fonts.load_system_fonts();
+        fonts
+    });
+
+    /// A font with a character, preferably one that goes with Helvetica.
+    fn character_font(c: char) -> Option<SystemFont> {
+        static FOUND: Mutex<BTreeMap<char, Option<fontdb::ID>>> = Mutex::new(BTreeMap::new());
+        let known = FOUND.lock().unwrap().get(&c).copied();
+        let id = known.unwrap_or_else(|| {
+            let good = ["Liberation Sans", "Arial", "Helvetica", "Noto Sans", "DejaVu Sans", "Noto Sans CJK SC", "Segoe UI", "Microsoft YaHei"];
+            let has = |id: &fontdb::ID| {
+                let glyph = |data: &[u8], index| Some(skrifa::FontRef::from_index(data, index).ok()?.charmap().map(c)?.to_u32());
+                FONTS.with_face_data(*id, glyph).flatten().is_some_and(|g| g != 0)
+            };
+            let rank = |f: &&fontdb::FaceInfo| good.iter().position(|g| f.families.iter().any(|(n, _)| n == g)).unwrap_or(good.len());
+            let mut faces: Vec<_> =
+                FONTS.faces().filter(|f| f.style == fontdb::Style::Normal && f.weight == fontdb::Weight::NORMAL).collect();
+            faces.sort_by_key(rank);
+            let found = faces.into_iter().map(|f| f.id).find(has);
+            FOUND.lock().unwrap().insert(c, found);
+            found
+        });
+        load_font(id?)
+    }
+
+    fn load_font(id: fontdb::ID) -> Option<SystemFont> {
+        static FOUND: Mutex<BTreeMap<fontdb::ID, SystemFont>> = Mutex::new(BTreeMap::new());
         if let Some(font) = FOUND.lock().unwrap().get(&id) {
             return Some(font.clone());
         }
