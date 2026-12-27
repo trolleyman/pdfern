@@ -167,10 +167,11 @@ fn unicode_of_name(name: &str) -> Option<String> {
     unicode_of_name(base)
 }
 
-/// Names such as `g0024` (hexadecimal) or `g36` (decimal) give the glyph index itself.
+/// Names such as `g0024` (hexadecimal) or `g36` and `g1009` (decimal) give the glyph index itself.
 fn glyph_number(name: &str) -> Option<u32> {
     let digits = name.strip_prefix(['g', 'G'])?;
-    if digits.len() == 4 { u32::from_str_radix(digits, 16).ok() } else { digits.parse().ok() }
+    let hex = digits.len() == 4 && (digits.starts_with('0') || digits.parse::<u32>().is_err());
+    if hex { u32::from_str_radix(digits, 16).ok() } else { digits.parse().ok() }
 }
 
 struct Substitute {
