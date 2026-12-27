@@ -838,6 +838,10 @@ impl<'a> Interpreter<'a> {
             return;
         }
         let luminosity = self.file.get(dict, "S").name() == Some("Luminosity");
+        // Taken literally, a black mask that paints nothing would hide everything. Other viewers ignore it.
+        if luminosity && self.file.decode(form).iter().all(|b| is_space(*b) || matches!(b, b'q' | b'Q')) {
+            return;
+        }
         let transfer = Function::new(self.file, dict.raw("TR"), 0);
         let saved = self.state.clone();
         self.state = Interpreter::new(self.file, self.cache, self.size, self.base).state;
