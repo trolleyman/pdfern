@@ -5,6 +5,7 @@ use crate::filter;
 use crate::object::{Data, Dict, Object, Stream};
 use crate::parser::{Item, Parser, find, is_space};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, RwLock};
 
 #[derive(Clone, Copy, Debug)]
@@ -47,6 +48,8 @@ pub struct File {
     unpacked: Arc<RwLock<HashMap<u32, Unpacked>>>,
     pub pages: Vec<Page>,
     /// ICC profiles by object number, or `None` for those not worth applying.
+    /// The first number not given to a new object in any version.
+    numbers: Arc<AtomicU32>,
     pub(crate) profiles: Arc<RwLock<HashMap<u32, Option<Arc<crate::color::Profile>>>>>,
 }
 
@@ -68,6 +71,7 @@ impl File {
             cache: Default::default(),
             unpacked: Default::default(),
             pages: Vec::new(),
+            numbers: Default::default(),
             profiles: Default::default(),
         };
         let mut problem = None;
@@ -361,6 +365,12 @@ impl File {
         let last = last.max(self.changes.keys().copied().max().unwrap_or(0));
         let size = self.trailer.raw("Size").int().and_then(|s| u32::try_from(s).ok()).unwrap_or(0);
         last.saturating_add(1).max(size)
+    }
+
+    /// A number for a new object, which no other version of the document has used either.
+    pub(crate) fn fresh_number(&self) -> u32 {
+        self.numbers.fetch_max(self.next_number(), Ordering::Relaxed);
+        self.numbers.fetch_add(1, Ordering::Relaxed)
     }
 
     /// A version with some objects replaced. New objects must not reuse a number, and neither may changed fonts and

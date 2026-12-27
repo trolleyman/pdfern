@@ -1,5 +1,6 @@
 //! PDFern's own PDF library: parsing, rendering and text extraction.
 
+mod annotate;
 mod color;
 mod crypt;
 mod document;
@@ -15,6 +16,7 @@ mod shading;
 mod tables;
 mod words;
 
+pub use annotate::{Annotation, Change, Kind, LINE, Mark, New, PADDING, Picture, Rgb, Shape};
 pub use font::{Script, SystemFont, Wanted, set_system_fonts};
 pub use links::{Bookmark, Link, Target};
 pub use words::PageText;
@@ -49,6 +51,8 @@ pub struct TextChar {
     pub y: f32,
     pub width: f32,
     pub height: f32,
+    /// Which way it runs, in quarter turns clockwise from left to right.
+    pub turn: u8,
 }
 
 /// One version of a document. Changing it makes a new version, which shares most of its memory with this one.

@@ -44,6 +44,8 @@ pub enum Script {
     Korean,
     SimplifiedChinese,
     TraditionalChinese,
+    /// Any font with this character, for text boxes.
+    Character(char),
 }
 
 /// What a font that is missing from a document should look like.
@@ -665,6 +667,23 @@ impl Font {
             }
         }
     }
+}
+
+/// The code of a character in the encoding of the standard fonts.
+pub(crate) fn win_ansi_byte(c: char) -> Option<u8> {
+    static CODES: OnceLock<HashMap<char, u8>> = OnceLock::new();
+    let codes = CODES.get_or_init(|| {
+        let char_of = |b: u8| unicode_of_name(win_ansi::get(b)?)?.chars().next();
+        (32..=255).rev().filter_map(|b| Some((char_of(b)?, b))).collect()
+    });
+    codes.get(&c).copied()
+}
+
+/// The shape of a character from a font of the system, and its advance, both in thousandths of the text size.
+pub(crate) fn text_outline(c: char) -> Option<(Option<Arc<Path>>, f32)> {
+    let program = Program::system(Wanted { script: Script::Character(c), serif: false, bold: false })?;
+    let glyph = program.by_char(c)?;
+    Some((program.outline(glyph), program.advance(glyph)?))
 }
 
 fn read_code(cmap: &CMap, bytes: &[u8]) -> (u32, usize) {

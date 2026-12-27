@@ -941,8 +941,10 @@ impl<'a> Interpreter<'a> {
                 let text = font.unicode(&glyph).unwrap_or_else(|| "\u{FFFD}".into());
                 let w = if vertical { 1000.0 } else { glyph.advance };
                 let b = bounds(em, [0.0, -200.0, w, 800.0]);
+                // Along the line of an upright character, or down from one of vertical text.
+                let turn = (em.ky.atan2(em.sx) / std::f32::consts::FRAC_PI_2).round().rem_euclid(4.0) as u8;
                 if let Some(out) = &mut self.text {
-                    out.push(TextChar { text, x: b[0], y: b[1], width: b[2] - b[0], height: b[3] - b[1] });
+                    out.push(TextChar { text, x: b[0], y: b[1], width: b[2] - b[0], height: b[3] - b[1], turn });
                 }
             }
             if let Some(type3) = &font.type3 {

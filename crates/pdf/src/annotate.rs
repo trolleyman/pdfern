@@ -1,0 +1,1133 @@
+//! Marking up pages: highlights, comments, text boxes, drawings and pictures, all of which are annotations.
+//! Every change makes a new version of the document. Positions are in points from the top-left of the displayed page.
+use crate::document::Page;
+use crate::font::{text_outline, win_ansi_byte};
+use crate::links::{decode_text, displayed};
+use crate::object::{Data, Dict, Object, Stream};
+use crate::{Document, Error, font::Font, page_transform};
+use std::fmt::Write;
+use std::sync::Arc;
+use tiny_skia::{PathSegment, Point, Transform};
+
+pub type Rgb = [u8; 3];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mark {
+    Highlight,
+    Underline,
+    StrikeOut,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Mark(Mark),
+    /// An icon with a comment.
+    Comment,
+    /// Text on the page.
+    Text,
+    Drawing,
+    Picture,
+    /// Made by other programs: shapes, lines, attached files.
+    Other,
+}
+
+/// Where something is that can be turned.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Shape {
+    pub center: (f32, f32),
+    /// Width and height before turning, of what is left after cropping.
+    pub size: (f32, f32),
+    /// Clockwise, in degrees.
+    pub angle: f32,
+    /// The part of the picture that shows: left, top, right, bottom as fractions of it.
+    pub crop: [f32; 4],
+}
+
+impl Shape {
+    pub fn new(rect: [f32; 4]) -> Shape {
+        let [a, b, c, d] = rect;
+        Shape { center: ((a + c) / 2.0, (b + d) / 2.0), size: (c - a, d - b), angle: 0.0, crop: [0.0, 0.0, 1.0, 1.0] }
+    }
+
+    /// Maps from the middle of the shape, before turning, to the page.
+    fn transform(&self) -> Transform {
+        Transform::from_rotate(self.angle).post_translate(self.center.0, self.center.1)
+    }
+
+    /// The corners on the page, clockwise from what is the top left before turning.
+    pub fn corners(&self) -> [(f32, f32); 4] {
+        let (w, h) = (self.size.0 / 2.0, self.size.1 / 2.0);
+        [(-w, -h), (w, -h), (w, h), (-w, h)].map(|p| apply(self.transform(), p))
+    }
+
+    /// A point on the page as seen from the middle of the shape, before turning.
+    pub fn to_local(&self, p: (f32, f32)) -> (f32, f32) {
+        apply(self.transform().invert().unwrap_or_default(), p)
+    }
+
+    pub fn contains(&self, p: (f32, f32)) -> bool {
+        let (x, y) = self.to_local(p);
+        x.abs() <= self.size.0 / 2.0 && y.abs() <= self.size.1 / 2.0
+    }
+
+    fn is_valid(&self) -> bool {
+        let numbers = [self.center.0, self.center.1, self.angle, self.size.0, self.size.1];
+        let [a, b, c, d] = self.crop;
+        numbers.iter().all(|v| v.is_finite() && v.abs() < 1e6)
+            && self.size.0 > 0.01
+            && self.size.1 > 0.01
+            && 0.0 <= a && a < c && c <= 1.0
+            && 0.0 <= b && b < d && d <= 1.0
+    }
+}
+
+/// Something added to a page.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Annotation {
+    /// Its place among those of the page. Stays the same until something is removed.
+    pub id: usize,
+    pub kind: Kind,
+    /// Everything it covers.
+    pub rect: [f32; 4],
+    /// The parts of a highlight, one for each line.
+    pub parts: Vec<[f32; 4]>,
+    pub shape: Shape,
+    /// The comment, or what a text box says.
+    pub text: String,
+    pub author: String,
+    pub color: Rgb,
+    pub text_size: f32,
+    /// The file asks not to change it.
+    pub locked: bool,
+}
+
+impl Annotation {
+    pub fn contains(&self, (x, y): (f32, f32)) -> bool {
+        let inside = |r: &[f32; 4]| x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3];
+        match self.kind {
+            Kind::Mark(_) if !self.parts.is_empty() => self.parts.iter().any(inside),
+            Kind::Text | Kind::Picture => self.shape.contains((x, y)),
+            _ => inside(&self.rect),
+        }
+    }
+}
+
+/// What can be added to a page.
+pub enum New<'a> {
+    /// `turn` is which way the text runs, as `PageText::turn` says.
+    Mark { mark: Mark, parts: &'a [[f32; 4]], turn: u8, color: Rgb },
+    Comment { at: (f32, f32), text: &'a str, color: Rgb },
+    /// The height is what the text needs, whatever the shape says.
+    Text { shape: Shape, text: &'a str, size: f32, color: Rgb },
+    Drawing { strokes: &'a [Vec<(f32, f32)>], width: f32, color: Rgb },
+    Picture { shape: Shape, picture: &'a Picture },
+}
+
+pub enum Change<'a> {
+    /// What a comment or text box says.
+    Text(&'a str),
+    TextSize(f32),
+    Color(Rgb),
+    /// Moves anything.
+    Move(f32, f32),
+    /// Moves, turns, resizes and crops text boxes, pictures and drawings, as far as each can.
+    Shape(Shape),
+}
+
+/// A picture, ready to go into a document.
+pub struct Picture {
+    pub width: u32,
+    pub height: u32,
+    dict: Dict,
+    data: Vec<u8>,
+    /// Transparency, if there is any.
+    mask: Option<Vec<u8>>,
+}
+
+fn name(text: &str) -> Object {
+    Object::Name(text.into())
+}
+
+fn numbers(values: impl IntoIterator<Item = f32>) -> Object {
+    // Three decimals are plenty for points, and keep files small.
+    Object::Array(Arc::new(values.into_iter().map(|v| Object::Real((v as f64 * 1000.0).round() / 1000.0)).collect()))
+}
+
+fn dict<const N: usize>(entries: [(&str, Object); N]) -> Dict {
+    Dict(entries.into_iter().map(|(k, v)| (k.into(), v)).collect())
+}
+
+fn stream(mut dict: Dict, data: Vec<u8>) -> Object {
+    dict.0.insert("Length".into(), Object::Int(data.len() as i64));
+    Object::Stream(Arc::new(Stream { dict, data: Data::Owned(data.into()) }))
+}
+
+fn compressed(mut dict: Dict, data: &[u8]) -> Object {
+    dict.0.insert("Filter".into(), name("FlateDecode"));
+    stream(dict, miniz_oxide::deflate::compress_to_vec_zlib(data, 6))
+}
+
+fn string(text: &str) -> Object {
+    if text.bytes().all(|b| (32..127).contains(&b) || b == b'\n') {
+        return Object::Str(text.as_bytes().into());
+    }
+    Object::Str([0xFE, 0xFF].into_iter().chain(text.encode_utf16().flat_map(u16::to_be_bytes)).collect())
+}
+
+fn apply(t: Transform, (x, y): (f32, f32)) -> (f32, f32) {
+    let mut p = Point::from_xy(x, y);
+    t.map_point(&mut p);
+    (p.x, p.y)
+}
+
+fn bounds(points: impl IntoIterator<Item = (f32, f32)>) -> [f32; 4] {
+    points.into_iter().fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |r, (x, y)| [r[0].min(x), r[1].min(y), r[2].max(x), r[3].max(y)])
+}
+
+fn corners([a, b, c, d]: [f32; 4]) -> [(f32, f32); 4] {
+    [(a, b), (c, b), (a, d), (c, d)]
+}
+
+fn fraction(color: Rgb) -> [f32; 3] {
+    color.map(|v| v as f32 / 255.0)
+}
+
+/// One row filter after the other, whichever makes the smallest numbers, as PNG encoders do.
+fn predict(data: &[u8], row: usize, step: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len() + data.len() / row.max(1));
+    let blank = vec![0; row];
+    let mut above = &blank[..];
+    for line in data.chunks_exact(row) {
+        let left = |i: usize| if i >= step { line[i - step] } else { 0 };
+        let sub: Vec<u8> = (0..row).map(|i| line[i].wrapping_sub(left(i))).collect();
+        let up: Vec<u8> = (0..row).map(|i| line[i].wrapping_sub(above[i])).collect();
+        let cost = |v: &[u8]| v.iter().map(|b| (*b as i8).unsigned_abs() as u64).sum::<u64>();
+        let (tag, best) = if cost(&up) <= cost(&sub) { (2, up) } else { (1, sub) };
+        out.push(tag);
+        out.extend(best);
+        above = line;
+    }
+    out
+}
+
+impl Picture {
+    fn base(width: u32, height: u32, space: &str) -> Dict {
+        dict([
+            ("Type", name("XObject")),
+            ("Subtype", name("Image")),
+            ("Width", Object::Int(width as i64)),
+            ("Height", Object::Int(height as i64)),
+            ("BitsPerComponent", Object::Int(8)),
+            ("ColorSpace", name(space)),
+        ])
+    }
+
+    /// From rows of red, green, blue and opacity.
+    pub fn from_rgba(width: u32, height: u32, rgba: &[u8]) -> Option<Picture> {
+        if width == 0 || height == 0 || rgba.len() != width as usize * height as usize * 4 {
+            return None;
+        }
+        let pack = |data: Vec<u8>, channels: usize| {
+            miniz_oxide::deflate::compress_to_vec_zlib(&predict(&data, width as usize * channels, channels), 6)
+        };
+        let gray = rgba.chunks_exact(4).all(|p| p[0] == p[1] && p[1] == p[2]);
+        let channels = if gray { 1 } else { 3 };
+        let mut dict = Self::base(width, height, if gray { "DeviceGray" } else { "DeviceRGB" });
+        dict.0.insert("Filter".into(), name("FlateDecode"));
+        dict.0.insert("DecodeParms".into(), Self::predictor(width, channels));
+        let data = pack(rgba.chunks_exact(4).flat_map(|p| &p[..channels]).copied().collect(), channels);
+        let mask = rgba.chunks_exact(4).any(|p| p[3] != 255).then(|| pack(rgba.chunks_exact(4).map(|p| p[3]).collect(), 1));
+        Some(Picture { width, height, dict, data, mask })
+    }
+
+    fn predictor(width: u32, channels: usize) -> Object {
+        let entries = [("Predictor", 15), ("Colors", channels as i64), ("BitsPerComponent", 8), ("Columns", width as i64)];
+        Object::Dict(Arc::new(dict(entries.map(|(k, v)| (k, Object::Int(v))))))
+    }
+
+    /// Takes a JPEG file as it is, without losing quality. Only for grey and ordinary colour ones.
+    pub fn from_jpeg(data: Vec<u8>) -> Option<Picture> {
+        let mut decoder = zune_jpeg::JpegDecoder::new(zune_core::bytestream::ZCursor::new(&data));
+        decoder.decode_headers().ok()?;
+        let info = decoder.info()?;
+        let space = match info.components {
+            1 => "DeviceGray",
+            3 => "DeviceRGB",
+            _ => return None,
+        };
+        let (width, height) = (info.width as u32, info.height as u32);
+        let mut dict = Self::base(width, height, space);
+        dict.0.insert("Filter".into(), name("DCTDecode"));
+        Some(Picture { width, height, dict, data, mask: None })
+    }
+}
+
+/// Collects the objects of a new version.
+struct Edit<'a> {
+    document: &'a Document,
+    page: &'a Page,
+    /// The page's own number.
+    num: u32,
+    /// From page space to the displayed page.
+    shown: Transform,
+    annotations: Vec<Object>,
+    changes: Vec<(u32, Object)>,
+}
+
+impl<'a> Edit<'a> {
+    fn new(document: &'a Document, index: usize) -> Result<Edit<'a>, Error> {
+        let page = document.page(index)?;
+        let num = page.num.ok_or_else(|| Error("this page is not an object of its own".into()))?;
+        let annotations = document.file.get(&page.dict, "Annots").array().unwrap_or_default().to_vec();
+        Ok(Edit { document, page, num, shown: page_transform(page, 1.0), annotations, changes: vec![] })
+    }
+
+    fn add(&mut self, object: Object) -> Object {
+        let num = self.document.file.fresh_number();
+        self.changes.push((num, object));
+        Object::Ref(num, 0)
+    }
+
+    /// The version with these changes. The page is always replaced, which is how others notice that it changed.
+    fn done(mut self) -> Document {
+        let mut page = (*self.page.dict).clone();
+        if self.annotations.is_empty() {
+            page.0.remove("Annots");
+        } else {
+            page.0.insert("Annots".into(), Object::Array(self.annotations.into()));
+        }
+        self.changes.push((self.num, Object::Dict(page.into())));
+        self.document.with(self.changes)
+    }
+
+    fn to_page(&self, p: (f32, f32)) -> (f32, f32) {
+        apply(self.shown.invert().unwrap_or_default(), p)
+    }
+
+    /// Puts an annotation back in its place, or at the end.
+    fn put(&mut self, id: Option<usize>, annotation: Dict) -> usize {
+        let object = Object::Dict(annotation.into());
+        match id {
+            Some(id) => {
+                // It keeps its number, which replies and pop-ups refer to.
+                if let Object::Ref(num, _) = self.annotations[id] {
+                    self.changes.push((num, object));
+                } else {
+                    self.annotations[id] = self.add(object);
+                }
+                id
+            }
+            None => {
+                let new = self.add(object);
+                self.annotations.push(new);
+                self.annotations.len() - 1
+            }
+        }
+    }
+
+    fn base(&self, subtype: &str, color: Rgb) -> Dict {
+        let mut base = dict([
+            ("Type", name("Annot")),
+            ("Subtype", name(subtype)),
+            // Printed too.
+            ("F", Object::Int(4)),
+            ("C", numbers(fraction(color))),
+        ]);
+        base.0.insert("P".into(), Object::Ref(self.num, self.document.file.generation(self.num)));
+        base
+    }
+
+    fn set_appearance(&mut self, annotation: &mut Dict, form: Object, rect: [f32; 4]) {
+        let form = self.add(form);
+        annotation.0.insert("AP".into(), Object::Dict(Arc::new(dict([("N", form)]))));
+        annotation.0.insert("Rect".into(), numbers(rect));
+        annotation.0.remove("AS");
+    }
+
+    /// An appearance drawn right on the page.
+    fn draw_flat(&mut self, annotation: &mut Dict, content: &str, resources: Dict, rect: [f32; 4]) {
+        let form = dict([
+            ("Type", name("XObject")),
+            ("Subtype", name("Form")),
+            ("BBox", numbers(rect)),
+            ("Resources", Object::Dict(resources.into())),
+        ]);
+        self.set_appearance(annotation, compressed(form, content.as_bytes()), rect);
+    }
+
+    /// An appearance in a box that can be turned. In it, the origin is the bottom left before cropping, and `full` its size.
+    fn draw_box(&mut self, annotation: &mut Dict, content: &str, resources: Dict, shape: &Shape, extra: Vec<(&str, Object)>) {
+        let [l, t, r, b] = shape.crop;
+        let full = (shape.size.0 / (r - l), shape.size.1 / (b - t));
+        let bbox = [l * full.0, (1.0 - b) * full.1, r * full.0, (1.0 - t) * full.1];
+        let (sin, cos) = (self.page.rotate as f32 - shape.angle).to_radians().sin_cos();
+        let mut form = dict([
+            ("Type", name("XObject")),
+            ("Subtype", name("Form")),
+            ("BBox", numbers(bbox)),
+            ("Matrix", Object::Array(Arc::new([cos, sin, -sin, cos, 0.0, 0.0].map(|v| Object::Real((v as f64 * 1e6).round() / 1e6)).to_vec()))),
+            ("Resources", Object::Dict(resources.into())),
+            ("PdfernFull", numbers([full.0, full.1])),
+        ]);
+        form.0.extend(extra.into_iter().map(|(k, v)| (k.into(), v)));
+        let rect = bounds(shape.corners().map(|p| self.to_page(p)));
+        self.set_appearance(annotation, compressed(form, content.as_bytes()), rect);
+    }
+
+    /// `turn` is which way the text runs, in quarter turns clockwise.
+    fn mark(&mut self, annotation: &mut Dict, mark: Mark, parts: &[[f32; 4]], turn: u8, color: Rgb) {
+        let mut quads = vec![];
+        let mut content = String::new();
+        let [r, g, b] = fraction(color);
+        let _ = writeln!(content, "/G gs {r:.3} {g:.3} {b:.3} rg {r:.3} {g:.3} {b:.3} RG");
+        for part in parts {
+            // The corners as the text sees them.
+            let [a, b, c, d] = corners(*part);
+            let [tl, tr, bl, br] = match turn % 4 {
+                1 => [b, d, a, c],
+                2 => [d, c, b, a],
+                3 => [c, a, d, b],
+                _ => [a, b, c, d],
+            }
+            .map(|p| self.to_page(p));
+            quads.extend([tl, tr, bl, br].into_iter().flat_map(|p| [p.0, p.1]));
+            let height = (bl.0 - tl.0).hypot(bl.1 - tl.1);
+            let at = |v: f32| [(tl, bl), (tr, br)].map(|(t, b)| (t.0 + (b.0 - t.0) * v, t.1 + (b.1 - t.1) * v));
+            let mut line = |v: f32| {
+                let [a, b] = at(v);
+                let _ = writeln!(content, "{:.3} w {:.3} {:.3} m {:.3} {:.3} l S", (height / 14.0).max(0.5), a.0, a.1, b.0, b.1);
+            };
+            match mark {
+                Mark::Underline => line(0.93),
+                Mark::StrikeOut => line(0.56),
+                Mark::Highlight => {
+                    let _ = writeln!(
+                        content,
+                        "{:.3} {:.3} m {:.3} {:.3} l {:.3} {:.3} l {:.3} {:.3} l h f",
+                        tl.0, tl.1, tr.0, tr.1, br.0, br.1, bl.0, bl.1
+                    );
+                }
+            }
+        }
+        let rect = bounds(quads.chunks_exact(2).map(|p| (p[0], p[1])));
+        annotation.0.insert("QuadPoints".into(), numbers(quads));
+        // Text stays black under the colour.
+        let blend = if mark == Mark::Highlight { "Multiply" } else { "Normal" };
+        let state = dict([("G", Object::Dict(Arc::new(dict([("BM", name(blend))]))))]);
+        self.draw_flat(annotation, &content, dict([("ExtGState", Object::Dict(state.into()))]), rect);
+    }
+
+    fn comment_icon(&mut self, annotation: &mut Dict, at: (f32, f32), color: Rgb) {
+        let shape = Shape::new([at.0, at.1, at.0 + ICON, at.1 + ICON]);
+        let [r, g, b] = fraction(color);
+        // A speech bubble with three lines.
+        let content = format!(
+            "{r:.3} {g:.3} {b:.3} rg 0.25 G 0.8 w 1 j 1 J
+             4 18.5 m 16 18.5 l 17.4 18.5 18.5 17.4 18.5 16 c 18.5 8.5 l 18.5 7.1 17.4 6 16 6 c 9.5 6 l 5.5 2 l 5.5 6 l
+             4 6 l 2.6 6 1.5 7.1 1.5 8.5 c 1.5 16 l 1.5 17.4 2.6 18.5 4 18.5 c b
+             5.5 15 m 14.5 15 l 5.5 12.2 m 14.5 12.2 l 5.5 9.4 m 11 9.4 l S"
+        );
+        self.draw_box(annotation, &content, Dict::default(), &shape, vec![]);
+    }
+
+    fn drawing(&mut self, annotation: &mut Dict, strokes: &[Vec<(f32, f32)>], width: f32, color: Rgb) {
+        let strokes: Vec<Vec<(f32, f32)>> = strokes.iter().map(|s| s.iter().map(|p| self.to_page(*p)).collect()).collect();
+        let [r, g, b] = fraction(color);
+        let mut content = format!("{r:.3} {g:.3} {b:.3} RG {width:.3} w 1 J 1 j\n");
+        for stroke in &strokes {
+            let at = |i: isize| stroke[i.clamp(0, stroke.len() as isize - 1) as usize];
+            let Some(first) = stroke.first() else { continue };
+            if stroke.len() == 1 {
+                // Not every program draws lines without length.
+                let (x, y, h) = (first.0, first.1, width / 2.0);
+                let k = h * 0.5523;
+                let _ = writeln!(content, "{r:.3} {g:.3} {b:.3} rg {:.3} {y:.3} m", x + h);
+                for (dx, dy) in [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)] {
+                    // A quarter from this side to the next.
+                    let (ex, ey) = (-dy, dx);
+                    let _ = writeln!(
+                        content,
+                        "{:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c",
+                        x + dx * h + ex * k, y + dy * h + ey * k, x + ex * h + dx * k, y + ey * h + dy * k, x + ex * h, y + ey * h
+                    );
+                }
+                content.push_str("f\n");
+                continue;
+            }
+            let _ = writeln!(content, "{:.3} {:.3} m", first.0, first.1);
+            // A smooth curve through all points.
+            for i in 0..stroke.len() as isize - 1 {
+                let (p0, p1, p2, p3) = (at(i - 1), at(i), at(i + 1), at(i + 2));
+                let _ = writeln!(
+                    content,
+                    "{:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c",
+                    p1.0 + (p2.0 - p0.0) / 6.0, p1.1 + (p2.1 - p0.1) / 6.0,
+                    p2.0 - (p3.0 - p1.0) / 6.0, p2.1 - (p3.1 - p1.1) / 6.0,
+                    p2.0, p2.1
+                );
+            }
+            content.push_str("S\n");
+        }
+        let [a, b, c, d] = bounds(strokes.iter().flatten().copied());
+        let list = strokes.iter().map(|s| numbers(s.iter().flat_map(|p| [p.0, p.1]))).collect::<Vec<_>>();
+        annotation.0.insert("InkList".into(), Object::Array(list.into()));
+        annotation.0.insert("BS".into(), Object::Dict(Arc::new(dict([("W", Object::Real(width as f64))]))));
+        self.draw_flat(annotation, &content, Dict::default(), [a - width, b - width, c + width, d + width]);
+    }
+
+    fn text(&mut self, annotation: &mut Dict, shape: Shape, text: &str, size: f32, color: Rgb) {
+        let font = helvetica();
+        let lines = lay_out(self.document, &font, text, size, shape.size.0 - 2.0 * PADDING);
+        let shape = with_height(shape, lines.len(), size);
+        let [r, g, b] = fraction(color);
+        let mut content = format!("{r:.3} {g:.3} {b:.3} rg\n");
+        for (i, line) in lines.iter().enumerate() {
+            let base = shape.size.1 - PADDING - size * (LINE * i as f32 + 0.93);
+            let mut x = PADDING;
+            for run in line {
+                match run {
+                    Run::Text(bytes, width) => {
+                        let _ = write!(content, "BT /Helv {size:.3} Tf {x:.3} {base:.3} Td <");
+                        bytes.iter().for_each(|b| {
+                            let _ = write!(content, "{b:02X}");
+                        });
+                        content.push_str("> Tj ET\n");
+                        x += width;
+                    }
+                    Run::Outline(path, width) => {
+                        draw_outline(&mut content, path, size / 1000.0, x, base);
+                        x += width;
+                    }
+                }
+            }
+        }
+        let font = self.add(Object::Dict(font.into()));
+        let fonts = Object::Dict(Arc::new(dict([("Helv", font)])));
+        annotation.0.insert("Contents".into(), string(text));
+        annotation.0.insert("DA".into(), string(&format!("{r:.3} {g:.3} {b:.3} rg /Helv {size:.3} Tf")));
+        annotation.0.insert("BS".into(), Object::Dict(Arc::new(dict([("W", Object::Int(0))]))));
+        // The colour of a text box is that of its background, and the rest would contradict the new text.
+        for key in ["C", "RC", "DS", "RD", "CL", "IC", "BE"] {
+            annotation.0.remove(key);
+        }
+        self.draw_box(annotation, &content, dict([("Font", fonts)]), &shape, vec![]);
+    }
+
+    /// Shows an image or form in a box. `unit` is its extent in its own coordinates.
+    fn boxed(&mut self, annotation: &mut Dict, inner: Object, unit: [f32; 4], shape: &Shape) {
+        let [l, t, r, b] = shape.crop;
+        let full = (shape.size.0 / (r - l), shape.size.1 / (b - t));
+        let (sx, sy) = (full.0 / (unit[2] - unit[0]), full.1 / (unit[3] - unit[1]));
+        let content = format!("q {sx:.5} 0 0 {sy:.5} {:.4} {:.4} cm /X Do Q", -unit[0] * sx, -unit[1] * sy);
+        let objects = Object::Dict(Arc::new(dict([("X", inner)])));
+        self.draw_box(annotation, &content, dict([("XObject", objects)]), shape, vec![("PdfernUnit", numbers(unit))]);
+    }
+}
+
+/// The side of the icon of a comment.
+const ICON: f32 = 20.0;
+/// Around the text of a text box, and between its lines, in multiples of the text size.
+pub const PADDING: f32 = 3.0;
+pub const LINE: f32 = 1.2;
+
+fn helvetica() -> Dict {
+    dict([
+        ("Type", name("Font")),
+        ("Subtype", name("Type1")),
+        ("BaseFont", name("Helvetica")),
+        ("Encoding", name("WinAnsiEncoding")),
+    ])
+}
+
+/// Part of a line of a text box, and its width.
+enum Run {
+    Text(Vec<u8>, f32),
+    /// A character that the standard font lacks, drawn as a shape.
+    Outline(Option<Arc<tiny_skia::Path>>, f32),
+}
+
+/// Breaks text into lines that fit the width.
+fn lay_out(document: &Document, font: &Dict, text: &str, size: f32, width: f32) -> Vec<Vec<Run>> {
+    let font = Font::new(&document.file, font);
+    let measured = |c: char| match win_ansi_byte(c) {
+        Some(b) => (Run::Text(vec![b], 0.0), font.glyphs(&[b])[0].advance * size / 1000.0),
+        None => match text_outline(c) {
+            Some((path, advance)) => (Run::Outline(path, 0.0), advance * size / 1000.0),
+            None => (Run::Text(vec![b'?'], 0.0), font.glyphs(b"?")[0].advance * size / 1000.0),
+        },
+    };
+    let mut lines = vec![];
+    for paragraph in text.split('\n') {
+        let chars: Vec<(char, Run, f32)> = paragraph
+            .chars()
+            .map(|c| if c == '\t' { ' ' } else { c })
+            .filter(|c| !c.is_control())
+            .map(|c| {
+                let (run, w) = measured(c);
+                (c, run, w)
+            })
+            .collect();
+        let mut starts = vec![0];
+        let (mut start, mut space, mut used) = (0, None, 0.0);
+        for (i, (c, _, w)) in chars.iter().enumerate() {
+            if used + w > width && i > start && *c != ' ' {
+                // After the last space, or in the middle of a word that is too long.
+                start = space.filter(|s| *s > start).unwrap_or(i);
+                used = chars[start..i].iter().map(|c| c.2).sum();
+                starts.push(start);
+            }
+            used += w;
+            if *c == ' ' {
+                space = Some(i + 1);
+            }
+        }
+        starts.push(chars.len());
+        let mut chars = chars.into_iter();
+        for pair in starts.windows(2) {
+            let mut line: Vec<Run> = vec![];
+            let count = pair[1] - pair[0];
+            for (i, (c, run, w)) in chars.by_ref().take(count).enumerate() {
+                // The line break stands for the space.
+                if c == ' ' && i + 1 == count {
+                    continue;
+                }
+                match (line.last_mut(), run) {
+                    (Some(Run::Text(bytes, width)), Run::Text(new, _)) => {
+                        bytes.extend(new);
+                        *width += w;
+                    }
+                    (_, Run::Text(bytes, _)) => line.push(Run::Text(bytes, w)),
+                    (_, Run::Outline(path, _)) => line.push(Run::Outline(path, w)),
+                }
+            }
+            lines.push(line);
+        }
+    }
+    lines
+}
+
+/// Gives a text box the height of its lines, keeping its top where it is.
+fn with_height(mut shape: Shape, lines: usize, size: f32) -> Shape {
+    let height = 2.0 * PADDING + size * LINE * lines as f32;
+    let top = -shape.size.1 / 2.0;
+    shape.center = apply(shape.transform(), (0.0, top + height / 2.0));
+    shape.size.1 = height;
+    shape
+}
+
+fn draw_outline(out: &mut String, path: &Option<Arc<tiny_skia::Path>>, scale: f32, x: f32, y: f32) {
+    let Some(path) = path else { return };
+    let at = |p: Point| (x + p.x * scale, y + p.y * scale);
+    let mut last = (0.0, 0.0);
+    for segment in path.segments() {
+        let _ = match segment {
+            PathSegment::MoveTo(p) => {
+                last = at(p);
+                writeln!(out, "{:.3} {:.3} m", last.0, last.1)
+            }
+            PathSegment::LineTo(p) => {
+                last = at(p);
+                writeln!(out, "{:.3} {:.3} l", last.0, last.1)
+            }
+            PathSegment::QuadTo(c, p) => {
+                let (from, c, to) = (last, at(c), at(p));
+                last = to;
+                let third = |a: f32, b: f32| a + (b - a) * 2.0 / 3.0;
+                writeln!(
+                    out,
+                    "{:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c",
+                    third(from.0, c.0), third(from.1, c.1), third(to.0, c.0), third(to.1, c.1), to.0, to.1
+                )
+            }
+            PathSegment::CubicTo(a, b, p) => {
+                let (a, b) = (at(a), at(b));
+                last = at(p);
+                writeln!(out, "{:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c", a.0, a.1, b.0, b.1, last.0, last.1)
+            }
+            PathSegment::Close => writeln!(out, "h"),
+        };
+    }
+    out.push_str("f\n");
+}
+
+impl Document {
+    fn numbers<const N: usize>(&self, dict: &Dict, key: &str) -> Option<[f32; N]> {
+        let v: Vec<f32> = self.file.numbers(dict.raw(key)).into_iter().map(|v| v as f32).collect();
+        v.try_into().ok()
+    }
+
+    fn normal_appearance(&self, annotation: &Dict) -> Option<Arc<Stream>> {
+        let appearance = self.file.get(annotation, "AP");
+        self.file.get(appearance.dict()?, "N").stream().cloned()
+    }
+
+    /// The colour and size in the appearance string of a text box.
+    fn text_style(&self, annotation: &Dict) -> (Rgb, f32) {
+        let text = self.file.get(annotation, "DA");
+        let text = String::from_utf8_lossy(text.str().unwrap_or_default()).into_owned();
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let before = |operator: &str, back: usize| -> Option<f32> {
+            let at = words.iter().rposition(|w| *w == operator)?;
+            words.get(at.checked_sub(back)?)?.parse().ok()
+        };
+        let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let color = match (before("rg", 3), before("rg", 2), before("rg", 1), before("g", 1)) {
+            (Some(r), Some(g), Some(b), _) => [r, g, b].map(byte),
+            (_, _, _, Some(v)) => [byte(v); 3],
+            _ => [0; 3],
+        };
+        (color, before("Tf", 1).filter(|s| *s > 0.0).unwrap_or(12.0))
+    }
+
+    /// What was added to a page, with the topmost last. Links and form fields are not among them.
+    pub fn annotations(&self, index: usize) -> Vec<Annotation> {
+        let Some(page) = self.file.pages.get(index) else { return vec![] };
+        let list = self.file.get(&page.dict, "Annots");
+        let list = list.array().unwrap_or_default();
+        list.iter().enumerate().filter_map(|(id, a)| self.annotation(page, id, self.file.resolve(a).dict()?)).collect()
+    }
+
+    fn annotation(&self, page: &Page, id: usize, a: &Dict) -> Option<Annotation> {
+        let flags = self.file.get(a, "F").int().unwrap_or(0);
+        if flags & 0b10_0010 != 0 {
+            return None;
+        }
+        let form = self.normal_appearance(a);
+        let subtype = self.file.get(a, "Subtype");
+        let kind = match subtype.name()? {
+            // Answers belong to what they answer.
+            _ if a.has("IRT") => return None,
+            "Popup" | "Link" | "Widget" => return None,
+            "Highlight" => Kind::Mark(Mark::Highlight),
+            "Underline" | "Squiggly" => Kind::Mark(Mark::Underline),
+            "StrikeOut" => Kind::Mark(Mark::StrikeOut),
+            "Text" => Kind::Comment,
+            "FreeText" => Kind::Text,
+            "Ink" => Kind::Drawing,
+            "Stamp" if form.is_some() => Kind::Picture,
+            _ => Kind::Other,
+        };
+        let rect = displayed(page, &self.file.numbers(a.raw("Rect")))?;
+        let quads = self.file.numbers(a.raw("QuadPoints"));
+        let parts = quads.chunks_exact(8).filter_map(|q| {
+            let points = q.chunks_exact(2).map(|p| (p[0] as f32, p[1] as f32));
+            displayed(page, &bounds(points).map(|v| v as f64))
+        });
+        let text = |key: &str| decode_text(self.file.get(a, key).str().unwrap_or_default()).replace("\r\n", "\n").replace('\r', "\n");
+        let (text_color, text_size) = if kind == Kind::Text { self.text_style(a) } else { ([0; 3], 0.0) };
+        let color = match &self.file.numbers(a.raw("C"))[..] {
+            _ if kind == Kind::Text => text_color,
+            [v] => [(v * 255.0) as u8; 3],
+            [r, g, b] => [r, g, b].map(|v| (v * 255.0).round() as u8),
+            _ => [0; 3],
+        };
+        Some(Annotation {
+            id,
+            kind,
+            rect,
+            parts: parts.collect(),
+            shape: form.and_then(|f| self.shape(page, &f.dict, rect)).unwrap_or(Shape::new(rect)),
+            text: text("Contents"),
+            author: text("T"),
+            color,
+            text_size,
+            locked: flags & 0b1100_0000 != 0,
+        })
+    }
+
+    /// Works out how the appearance of an annotation is turned and cropped.
+    fn shape(&self, page: &Page, form: &Dict, rect: [f32; 4]) -> Option<Shape> {
+        let m: [f32; 6] = self.numbers(form, "Matrix").unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+        let bbox: [f32; 4] = self.numbers(form, "BBox")?;
+        let (w, h) = ((bbox[2] - bbox[0]).abs(), (bbox[3] - bbox[1]).abs());
+        // Only turned, neither slanted nor mirrored.
+        if (m[0] - m[3]).abs() > 1e-3 || (m[1] + m[2]).abs() > 1e-3 || w <= 0.0 || h <= 0.0 {
+            return None;
+        }
+        let angle = (page.rotate as f32 - m[1].atan2(m[0]).to_degrees()).rem_euclid(360.0);
+        let mut shape = Shape { size: (w, h), angle, ..Shape::new(rect) };
+        // Viewers stretch the appearance to the rectangle, which only keeps its shape if both sides grow alike.
+        let turned = bounds(shape.corners());
+        let grown = ((rect[2] - rect[0]) / (turned[2] - turned[0]), (rect[3] - rect[1]) / (turned[3] - turned[1]));
+        if (grown.0 / grown.1 - 1.0).abs() > 0.02 {
+            return None;
+        }
+        shape.size = (w * grown.0, h * grown.1);
+        if let Some([fw, fh]) = self.numbers(form, "PdfernFull")
+            && fw > 0.0
+            && fh > 0.0
+        {
+            let crop = [bbox[0] / fw, 1.0 - bbox[3] / fh, bbox[2] / fw, 1.0 - bbox[1] / fh];
+            // Rounding must not make an uncropped picture look cropped.
+            shape.crop = crop.map(|v| if v < 1e-3 { 0.0 } else if v > 0.999 { 1.0 } else { v });
+        }
+        shape.is_valid().then_some(shape)
+    }
+
+    /// A version with something more on a page, and its id.
+    pub fn annotate(&self, page: usize, new: New) -> Result<(Document, usize), Error> {
+        let mut edit = Edit::new(self, page)?;
+        let invalid = || Error("it has no size".into());
+        let annotation = match new {
+            New::Mark { mark, parts, turn, color } => {
+                if parts.is_empty() {
+                    return Err(invalid());
+                }
+                let mut a = edit.base(["Highlight", "Underline", "StrikeOut"][mark as usize], color);
+                edit.mark(&mut a, mark, parts, turn, color);
+                a
+            }
+            New::Comment { at, text, color } => {
+                let mut a = edit.base("Text", color);
+                a.0.insert("Name".into(), name("Comment"));
+                a.0.insert("Contents".into(), string(text));
+                edit.comment_icon(&mut a, at, color);
+                a
+            }
+            New::Text { shape, text, size, color } => {
+                let mut a = edit.base("FreeText", color);
+                if !shape.is_valid() || !(1.0..1000.0).contains(&size) {
+                    return Err(invalid());
+                }
+                edit.text(&mut a, shape, text, size, color);
+                a
+            }
+            New::Drawing { strokes, width, color } => {
+                if strokes.iter().all(|s| s.is_empty()) {
+                    return Err(invalid());
+                }
+                let mut a = edit.base("Ink", color);
+                edit.drawing(&mut a, strokes, width, color);
+                a
+            }
+            New::Picture { shape, picture } => {
+                if !shape.is_valid() {
+                    return Err(invalid());
+                }
+                let mut a = edit.base("Stamp", [0; 3]);
+                let image = edit.add_picture(picture);
+                edit.boxed(&mut a, image, [0.0, 0.0, 1.0, 1.0], &shape);
+                a
+            }
+        };
+        let id = edit.put(None, annotation);
+        Ok((edit.done(), id))
+    }
+
+    /// A version in which something on a page is different.
+    pub fn change_annotation(&self, page: usize, id: usize, change: Change) -> Result<Document, Error> {
+        let mut edit = Edit::new(self, page)?;
+        let missing = || Error("it is not there any more".into());
+        let object = self.file.resolve(edit.annotations.get(id).ok_or_else(missing)?);
+        let mut a = object.dict().ok_or_else(missing)?.clone();
+        let now = self.annotation(edit.page, id, &a).ok_or_else(missing)?;
+        match change {
+            Change::Text(text) if now.kind == Kind::Text => edit.text(&mut a, now.shape, text, now.text_size, now.color),
+            Change::Text(text) => {
+                a.0.insert("Contents".into(), string(text));
+                // The same with formatting, which would win over the new text.
+                a.0.remove("RC");
+            }
+            Change::TextSize(size) if now.kind == Kind::Text && (1.0..1000.0).contains(&size) => {
+                edit.text(&mut a, now.shape, &now.text, size, now.color)
+            }
+            Change::Color(color) => {
+                a.0.insert("C".into(), numbers(fraction(color)));
+                match now.kind {
+                    Kind::Text => edit.text(&mut a, now.shape, &now.text, now.text_size, color),
+                    Kind::Mark(mark) => {
+                        // From the first corner to the second.
+                        let quad = self.file.numbers(a.raw("QuadPoints"));
+                        let shown = |i: usize| Some(apply(edit.shown, (*quad.get(i)? as f32, *quad.get(i + 1)? as f32)));
+                        let turn = match (shown(0), shown(2)) {
+                            (Some(a), Some(b)) => ((b.1 - a.1).atan2(b.0 - a.0) / std::f32::consts::FRAC_PI_2).round().rem_euclid(4.0),
+                            _ => 0.0,
+                        };
+                        edit.mark(&mut a, mark, &now.parts, turn as u8, color)
+                    }
+                    Kind::Comment => edit.comment_icon(&mut a, (now.rect[0], now.rect[1]), color),
+                    Kind::Drawing => {
+                        let (strokes, width) = self.strokes(edit.page, &a);
+                        edit.drawing(&mut a, &strokes, width, color);
+                    }
+                    _ => return Err(Error("its colour can not change".into())),
+                }
+            }
+            Change::Move(x, y) => {
+                let (from, to) = (edit.to_page((0.0, 0.0)), edit.to_page((x, y)));
+                let by = [to.0 - from.0, to.1 - from.1];
+                let shift = |v: &Object| numbers(self.file.numbers(v).iter().enumerate().map(|(i, v)| *v as f32 + by[i % 2]));
+                for key in ["Rect", "QuadPoints", "L", "Vertices", "CL"] {
+                    if a.has(key) {
+                        let moved = shift(a.raw(key));
+                        a.0.insert(key.into(), moved);
+                    }
+                }
+                if let Some(strokes) = self.file.get(&a, "InkList").array() {
+                    a.0.insert("InkList".into(), Object::Array(Arc::new(strokes.iter().map(shift).collect())));
+                }
+            }
+            Change::Shape(shape) => {
+                if !shape.is_valid() {
+                    return Err(Error("it has no size".into()));
+                }
+                match now.kind {
+                    Kind::Text => edit.text(&mut a, shape, &now.text, now.text_size, now.color),
+                    Kind::Drawing => {
+                        let (mut strokes, width) = self.strokes(edit.page, &a);
+                        let from = bounds(strokes.iter().flatten().copied());
+                        let scale = |new: f32, old: f32| if old > 0.01 { ((new - 2.0 * width).max(0.01)) / old } else { 1.0 };
+                        let grow = (scale(shape.size.0, from[2] - from[0]), scale(shape.size.1, from[3] - from[1]));
+                        let middle = ((from[0] + from[2]) / 2.0, (from[1] + from[3]) / 2.0);
+                        for p in strokes.iter_mut().flatten() {
+                            *p = (shape.center.0 + (p.0 - middle.0) * grow.0, shape.center.1 + (p.1 - middle.1) * grow.1);
+                        }
+                        edit.drawing(&mut a, &strokes, width, now.color);
+                    }
+                    Kind::Picture => {
+                        let (mut inner, unit) = self.inner(&a).ok_or_else(missing)?;
+                        if !matches!(inner, Object::Ref(..)) {
+                            inner = edit.add(inner);
+                        }
+                        edit.boxed(&mut a, inner, unit, &shape);
+                    }
+                    _ => return Err(Error("its shape can not change".into())),
+                }
+            }
+            _ => return Err(Error("it can not change like this".into())),
+        }
+        edit.put(Some(id), a);
+        Ok(edit.done())
+    }
+
+    /// A version without something on a page, nor what belongs to it.
+    pub fn remove_annotation(&self, page: usize, id: usize) -> Result<Document, Error> {
+        let mut edit = Edit::new(self, page)?;
+        if id >= edit.annotations.len() {
+            return Err(Error("it is not there any more".into()));
+        }
+        let mut gone = vec![edit.annotations.remove(id)];
+        // Its pop-up and answers, and theirs.
+        while let Some(removed) = gone.pop() {
+            let Object::Ref(num, _) = removed else { continue };
+            let belongs = |a: &Object| {
+                let a = self.file.resolve(a);
+                let refers = |key: &str| a.dict().is_some_and(|d| matches!(d.raw(key), Object::Ref(n, _) if *n == num));
+                refers("IRT") || refers("Parent") && a.dict().is_some_and(|d| self.file.get(d, "Subtype").name() == Some("Popup"))
+            };
+            let (more, kept) = edit.annotations.into_iter().partition(belongs);
+            edit.annotations = kept;
+            gone.extend::<Vec<Object>>(more);
+        }
+        Ok(edit.done())
+    }
+
+    /// The strokes of a drawing on the displayed page, and their width.
+    fn strokes(&self, page: &Page, a: &Dict) -> (Vec<Vec<(f32, f32)>>, f32) {
+        let shown = page_transform(page, 1.0);
+        let list = self.file.get(a, "InkList");
+        let points = |s: &Object| self.file.numbers(s).chunks_exact(2).map(|p| apply(shown, (p[0] as f32, p[1] as f32))).collect();
+        let style = self.file.get(a, "BS");
+        let width = style.dict().and_then(|s| self.file.get(s, "W").num()).unwrap_or(1.0) as f32;
+        (list.array().unwrap_or_default().iter().map(points).collect(), width)
+    }
+
+    /// What is shown inside a picture's box, and its extent in its own coordinates.
+    fn inner(&self, a: &Dict) -> Option<(Object, [f32; 4])> {
+        let form = self.normal_appearance(a)?;
+        if let Some(unit) = self.numbers(&form.dict, "PdfernUnit") {
+            let resources = self.file.get(&form.dict, "Resources");
+            let objects = self.file.get(resources.dict()?, "XObject");
+            return Some((objects.dict()?.raw("X").clone(), unit));
+        }
+        // From another program: wrap its appearance as it is, but without its turn, which the box has now.
+        let appearance = self.file.get(a, "AP");
+        let unit: [f32; 4] = self.numbers(&form.dict, "BBox")?;
+        let mut plain = (*form).clone();
+        let turned = plain.dict.0.remove("Matrix").is_some();
+        let original = appearance.dict()?.raw("N").clone();
+        let unit = bounds([(unit[0], unit[1]), (unit[2], unit[3])]);
+        Some((if turned { Object::Stream(plain.into()) } else { original }, unit))
+    }
+
+    /// A new document with a picture on a page of its size.
+    pub fn from_picture(picture: &Picture) -> Result<Document, Error> {
+        // As large as on a screen at 100%, but photos no larger than a sheet of A4.
+        let (w, h) = (picture.width as f32 * 0.75, picture.height as f32 * 0.75);
+        let scale = (842.0 / w.max(h)).min(1.0);
+        let (w, h) = ((w * scale).max(3.0), (h * scale).max(3.0));
+        let plain = format!(
+            "%PDF-1.7\n1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj 2 0 obj <</Type/Pages/Count 1/Kids[3 0 R]>> endobj\n\
+             3 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 {w:.2} {h:.2}]>> endobj\ntrailer <</Root 1 0 R/Size 4>>"
+        );
+        let empty = Document::open(plain.into_bytes())?;
+        let mut edit = Edit::new(&empty, 0)?;
+        let image = edit.add_picture(picture);
+        let content = edit.add(stream(Dict::default(), format!("q {w:.2} 0 0 {h:.2} 0 0 cm /Im Do Q").into_bytes()));
+        let objects = Object::Dict(Arc::new(dict([("Im", image)])));
+        let mut page = (*edit.page.dict).clone();
+        page.0.insert("Contents".into(), content);
+        page.0.insert("Resources".into(), Object::Dict(Arc::new(dict([("XObject", objects)]))));
+        edit.changes.push((edit.num, Object::Dict(page.into())));
+        Document::open(empty.with(edit.changes).save())
+    }
+}
+
+impl Edit<'_> {
+    fn add_picture(&mut self, picture: &Picture) -> Object {
+        let mut dict = picture.dict.clone();
+        if let Some(mask) = &picture.mask {
+            let mut about = Picture::base(picture.width, picture.height, "DeviceGray");
+            about.0.insert("Filter".into(), name("FlateDecode"));
+            about.0.insert("DecodeParms".into(), Picture::predictor(picture.width, 1));
+            let mask = self.add(stream(about, mask.clone()));
+            dict.0.insert("SMask".into(), mask);
+        }
+        self.add(stream(dict, picture.data.clone()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RED: Rgb = [220, 30, 30];
+
+    fn blank(rotate: i32) -> Document {
+        let file = format!(
+            "%PDF-1.7\n1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj 2 0 obj <</Type/Pages/Count 1/Kids[3 0 R]>> endobj\n\
+             3 0 obj <</Type/Page/Parent 2 0 R/MediaBox[10 20 310 220]/Rotate {rotate}>> endobj\ntrailer <</Root 1 0 R/Size 4>>"
+        );
+        Document::open(file.into_bytes()).unwrap()
+    }
+
+    fn near(a: Shape, b: Shape) -> bool {
+        let list = |s: Shape| [&[s.center.0, s.center.1, s.size.0, s.size.1, s.angle][..], &s.crop].concat();
+        list(a).iter().zip(list(b)).all(|(a, b)| (a - b).abs() < 0.05)
+    }
+
+    fn pixel(document: &Document, x: f32, y: f32) -> [u8; 3] {
+        let page = document.render(0, 2.0).unwrap();
+        let at = ((y * 2.0) as usize * page.width as usize + (x * 2.0) as usize) * 4;
+        page.rgba[at..at + 3].try_into().unwrap()
+    }
+
+    /// Red on the left and green on the right, with a blue bottom half.
+    fn picture() -> Picture {
+        let pixel = |i: usize| match (i % 40, i / 40) {
+            (_, 10..) => [0, 0, 255, 255],
+            (0..20, _) => [255, 0, 0, 255],
+            _ => [0, 255, 0, 255],
+        };
+        Picture::from_rgba(40, 20, &(0..800).flat_map(pixel).collect::<Vec<_>>()).unwrap()
+    }
+
+    #[test]
+    fn pictures_turn_and_crop_on_any_page() {
+        for rotate in [0, 90, 180, 270] {
+            let page = blank(rotate);
+            let shape = Shape::new([40.0, 50.0, 120.0, 90.0]);
+            let (one, id) = page.annotate(0, New::Picture { shape, picture: &picture() }).unwrap();
+            assert!(near(one.annotations(0)[id].shape, shape), "{rotate}: {:?}", one.annotations(0)[id].shape);
+            assert_eq!(pixel(&one, 50.0, 60.0), [255, 0, 0], "{rotate}");
+            assert_eq!(pixel(&one, 110.0, 60.0), [0, 255, 0], "{rotate}");
+            assert_eq!(pixel(&one, 80.0, 85.0), [0, 0, 255], "{rotate}");
+            assert_eq!(pixel(&page, 80.0, 85.0), [255; 3], "the old version stays");
+
+            // A quarter turn clockwise: the red corner is at the top right, and the blue half on the left.
+            let turned = Shape { angle: 90.0, ..shape };
+            let two = one.change_annotation(0, id, Change::Shape(turned)).unwrap();
+            assert!(near(two.annotations(0)[id].shape, turned), "{rotate}: {:?}", two.annotations(0)[id].shape);
+            assert_eq!(pixel(&two, 65.0, 50.0), [0, 0, 255], "{rotate}");
+            assert_eq!(pixel(&two, 95.0, 40.0), [255, 0, 0], "{rotate}");
+            assert_eq!(pixel(&two, 95.0, 100.0), [0, 255, 0], "{rotate}");
+
+            // Only the green quarter, turned back again, then moved and saved.
+            let cropped = Shape { crop: [0.5, 0.0, 1.0, 0.5], ..Shape::new([40.0, 50.0, 80.0, 70.0]) };
+            let three = two.change_annotation(0, id, Change::Shape(cropped)).unwrap();
+            let three = three.change_annotation(0, id, Change::Move(10.0, 5.0)).unwrap();
+            let three = Document::open(three.save()).unwrap();
+            let expected = Shape { center: (70.0, 65.0), ..cropped };
+            assert!(near(three.annotations(0)[id].shape, expected), "{rotate}: {:?}", three.annotations(0)[id].shape);
+            for (x, y) in [(52.0, 57.0), (88.0, 73.0)] {
+                assert_eq!(pixel(&three, x, y), [0, 255, 0], "{rotate}");
+            }
+            assert_eq!(pixel(&three, 48.0, 60.0), [255; 3], "{rotate}");
+        }
+    }
+
+    #[test]
+    fn text_boxes_wrap_and_can_change() {
+        for rotate in [0, 90] {
+            let shape = Shape::new([20.0, 30.0, 100.0, 40.0]);
+            let new = New::Text { shape, text: "Several words that need more lines\nl\u{e9}t \u{20ac}5", size: 10.0, color: RED };
+            let (page, id) = blank(rotate).annotate(0, new).unwrap();
+            let page = Document::open(page.save()).unwrap();
+            let added = page.annotations(0).remove(id);
+            assert_eq!((added.kind, added.color, added.text_size), (Kind::Text, RED, 10.0));
+            assert_eq!(added.text, "Several words that need more lines\nl\u{e9}t \u{20ac}5");
+            assert!((added.rect[1] - 30.0).abs() < 0.1 && added.rect[3] - added.rect[1] > 40.0, "{:?}", added.rect);
+            let shown = page.page_text(0);
+            assert_eq!(shown.find("l\u{e9}t \u{20ac}5").len(), 1, "it is on the page");
+            assert_eq!(shown.find("words that").len(), 1);
+
+            let page = page.change_annotation(0, id, Change::Text("Short")).unwrap();
+            let page = page.change_annotation(0, id, Change::TextSize(20.0)).unwrap();
+            let changed = page.annotations(0).remove(id);
+            assert_eq!((changed.text.as_str(), changed.text_size, changed.color), ("Short", 20.0, RED));
+            assert!((changed.rect[1] - 30.0).abs() < 0.1, "the top stays: {:?}", changed.rect);
+        }
+    }
+
+    #[test]
+    fn marks_comments_and_drawings() {
+        for rotate in [0, 90, 180, 270] {
+            let parts = [[20.0, 30.0, 100.0, 40.0], [20.0, 45.0, 60.0, 55.0]];
+            let yellow = [255, 220, 0];
+            let (page, a) = blank(rotate).annotate(0, New::Mark { mark: Mark::Highlight, parts: &parts, turn: 0, color: yellow }).unwrap();
+            let (page, b) = page.annotate(0, New::Comment { at: (150.0, 20.0), text: "", color: yellow }).unwrap();
+            let strokes = [vec![(100.0, 100.0), (150.0, 100.0), (150.0, 140.0)], vec![(20.0, 100.0)]];
+            let (page, c) = page.annotate(0, New::Drawing { strokes: &strokes, width: 4.0, color: RED }).unwrap();
+            let page = page.change_annotation(0, b, Change::Text("To \u{4f60}\nyou")).unwrap();
+            let page = Document::open(page.save()).unwrap();
+            let all = page.annotations(0);
+            assert_eq!([all[a].kind, all[b].kind, all[c].kind], [Kind::Mark(Mark::Highlight), Kind::Comment, Kind::Drawing]);
+            assert_eq!(all[b].text, "To \u{4f60}\nyou");
+            assert!(all[a].contains((50.0, 50.0)) && !all[a].contains((90.0, 50.0)));
+            assert_eq!(pixel(&page, 50.0, 50.0), yellow, "{rotate}");
+            assert_eq!(pixel(&page, 90.0, 50.0), [255; 3]);
+            assert_eq!(pixel(&page, 20.0, 100.0), RED, "a dot");
+            // Rounded around the corner.
+            assert_eq!(pixel(&page, 153.0, 120.0), RED);
+
+            let bigger = Shape::new([90.0, 90.0, 194.0, 174.0]);
+            let page = page.change_annotation(0, c, Change::Shape(bigger)).unwrap();
+            let rect = page.annotations(0)[c].rect;
+            assert!(rect.iter().zip([90.0, 90.0, 194.0, 174.0]).all(|(a, b)| (a - b).abs() < 4.5), "{rect:?}");
+
+            let page = page.remove_annotation(0, a).unwrap();
+            assert_eq!(page.annotations(0).len(), 2);
+            assert_eq!(pixel(&page, 50.0, 50.0), [255; 3]);
+        }
+    }
+
+    #[test]
+    fn versions_do_not_share_numbers() {
+        let page = blank(0);
+        let shape = Shape::new([10.0, 10.0, 50.0, 50.0]);
+        let solid = |c: [u8; 4]| Picture::from_rgba(4, 4, &c.repeat(16)).unwrap();
+        let (one, _) = page.annotate(0, New::Picture { shape, picture: &solid([255, 0, 0, 255]) }).unwrap();
+        assert_eq!(pixel(&one, 30.0, 30.0), [255, 0, 0]);
+        // As after undoing. The bitmap of the first must not show.
+        let (two, _) = page.annotate(0, New::Picture { shape, picture: &solid([0, 0, 255, 128]) }).unwrap();
+        assert_eq!(pixel(&two, 30.0, 30.0)[2], 255);
+        assert!(pixel(&two, 30.0, 30.0)[0].abs_diff(127) < 3);
+    }
+
+    #[test]
+    fn pictures_become_documents() {
+        let document = Document::from_picture(&picture()).unwrap();
+        assert_eq!((document.page_count(), document.page_size(0)), (1, (30.0, 15.0)));
+        assert_eq!(pixel(&document, 5.0, 3.0), [255, 0, 0]);
+    }
+}

@@ -22,6 +22,23 @@ pub struct PageText {
     text: String,
     chars: Vec<Char>,
     lines: Vec<Line>,
+    /// Which way most of the text runs, in quarter turns clockwise. Inside here, everything is turned back.
+    turn: u8,
+}
+
+/// Turns a point around the corner of the page, by quarters clockwise.
+fn turn_point((x, y): (f32, f32), quarters: u8) -> (f32, f32) {
+    match quarters % 4 {
+        1 => (-y, x),
+        2 => (-x, -y),
+        3 => (y, -x),
+        _ => (x, y),
+    }
+}
+
+fn turn_rect(r: Rect, quarters: u8) -> Rect {
+    let (a, b) = (turn_point((r[0], r[1]), quarters), turn_point((r[2], r[3]), quarters));
+    [a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)]
 }
 
 fn union(a: Rect, b: Rect) -> Rect {
@@ -30,16 +47,18 @@ fn union(a: Rect, b: Rect) -> Rect {
 
 impl PageText {
     pub fn new(source: Vec<TextChar>) -> PageText {
-        let mut page = PageText::default();
+        let count = |turn: u8| source.iter().filter(|c| c.turn == turn).count();
+        let turn = (0..4).rev().max_by_key(|t| count(*t)).unwrap_or(0);
+        let mut page = PageText { turn, ..Default::default() };
         let mut start = 0;
         let mut last: Option<(Rect, String)> = None;
         for c in source {
             if c.text.is_empty() || !(c.x + c.y + c.width + c.height).is_finite() {
                 continue;
             }
-            let rect = [c.x, c.y, c.x + c.width, c.y + c.height];
+            let rect = turn_rect([c.x, c.y, c.x + c.width, c.y + c.height], 4 - turn);
             if let Some((l, text)) = &last {
-                let height = c.height.max(l[3] - l[1]);
+                let height = (rect[3] - rect[1]).max(l[3] - l[1]);
                 // The same character drawn twice, slightly shifted, to look bold.
                 if *text == c.text && (l[0] - rect[0]).abs() < height * 0.1 && (l[1] - rect[1]).abs() < height * 0.1 {
                     continue;
@@ -76,6 +95,11 @@ impl PageText {
         }
     }
 
+    /// Which way the text runs, in quarter turns clockwise from left to right.
+    pub fn turn(&self) -> u8 {
+        self.turn
+    }
+
     pub fn len(&self) -> usize {
         self.chars.len()
     }
@@ -94,6 +118,7 @@ impl PageText {
 
     /// Whether the point is on a line of text.
     pub fn is_over(&self, x: f32, y: f32) -> bool {
+        let (x, y) = turn_point((x, y), 4 - self.turn);
         self.lines.iter().any(|l| x >= l.rect[0] && x <= l.rect[2] && y >= l.rect[1] && y <= l.rect[3])
     }
 
@@ -107,6 +132,7 @@ impl PageText {
 
     /// The position nearest to a point.
     pub fn position(&self, x: f32, y: f32) -> usize {
+        let (x, y) = turn_point((x, y), 4 - self.turn);
         let Some(line) = self.line_near(x, y) else { return 0 };
         let end = line.chars.end - self.ends_with_break(line) as usize;
         line.chars.clone().take_while(|i| *i < end).find(|i| x < (self.chars[*i].rect[0] + self.chars[*i].rect[2]) / 2.0).unwrap_or(end)
@@ -118,6 +144,7 @@ impl PageText {
 
     /// The word, or the run of other characters, at a point.
     pub fn word(&self, x: f32, y: f32) -> Range<usize> {
+        let (x, y) = turn_point((x, y), 4 - self.turn);
         let Some(line) = self.line_near(x, y) else { return 0..0 };
         let at = line.chars.clone().rev().find(|i| self.chars[*i].rect[0] <= x).unwrap_or(line.chars.start);
         let kind = |i: usize| {
@@ -132,6 +159,7 @@ impl PageText {
 
     /// The whole line at a point.
     pub fn line(&self, x: f32, y: f32) -> Range<usize> {
+        let (x, y) = turn_point((x, y), 4 - self.turn);
         self.line_near(x, y).map_or(0..0, |l| l.chars.clone())
     }
 
@@ -143,7 +171,7 @@ impl PageText {
                 let part = l.chars.start.max(range.start)..l.chars.end.min(range.end);
                 let r = self.chars[part].iter().map(|c| c.rect).reduce(union)?;
                 // Take the line's full height so that rectangles do not vary along it.
-                (r[2] > r[0]).then_some([r[0], l.rect[1], r[2], l.rect[3]])
+                (r[2] > r[0]).then(|| turn_rect([r[0], l.rect[1], r[2], l.rect[3]], self.turn))
             })
             .collect()
     }
@@ -186,8 +214,7 @@ mod tests {
                 x: i as f32 * 5.0,
                 y: row as f32 * 12.0,
                 width: 5.0,
-                height: 10.0,
-            };
+                height: 10.0, turn: 0 };
             // Spaces are left out, as many PDFs do.
             line.chars().enumerate().filter(|(_, c)| *c != ' ').map(at).collect()
         };
@@ -223,8 +250,23 @@ mod tests {
 
     #[test]
     fn drops_doubled_bold() {
-        let c = |x| TextChar { text: "a".into(), x, y: 0.0, width: 5.0, height: 10.0 };
+        let c = |x| TextChar { text: "a".into(), x, y: 0.0, width: 5.0, height: 10.0 , turn: 0 };
         let p = PageText::new(vec![c(0.0), c(0.3), c(5.0), c(5.3)]);
         assert_eq!(p.slice(0..p.len()), "aa");
+    }
+
+    #[test]
+    fn reads_sideways_text() {
+        // Down the right side of the page, then a second line to the left of it.
+        let line = |text: &str, x: f32| -> Vec<TextChar> {
+            let char = |(i, c): (usize, char)| TextChar { text: c.into(), x, y: 10.0 + 6.0 * i as f32, width: 10.0, height: 6.0, turn: 1 };
+            text.chars().enumerate().map(char).collect()
+        };
+        let page = PageText::new([line("one two", 100.0), line("three", 85.0)].concat());
+        assert_eq!(page.slice(0..page.len()), "one two\nthree");
+        assert_eq!(page.turn(), 1);
+        assert_eq!(page.slice(page.word(105.0, 36.0)), "two");
+        assert_eq!(page.rects(page.word(90.0, 12.0)), [[85.0, 10.0, 95.0, 40.0]]);
+        assert!(page.is_over(105.0, 12.0) && !page.is_over(12.0, 105.0));
     }
 }

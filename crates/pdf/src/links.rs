@@ -160,17 +160,22 @@ fn address(bytes: &[u8]) -> Option<String> {
 }
 
 /// Decodes a string meant for people: UTF-16 or UTF-8 if marked so, else PDFDocEncoding.
-fn text(bytes: &[u8]) -> String {
+pub(crate) fn decode_text(bytes: &[u8]) -> String {
     let utf16 = |bytes: &[u8], read: fn([u8; 2]) -> u16| {
         let units: Vec<u16> = bytes.chunks_exact(2).map(|b| read([b[0], b[1]])).collect();
         String::from_utf16_lossy(&units)
     };
-    let decoded = match bytes {
+    match bytes {
         [0xFE, 0xFF, rest @ ..] => utf16(rest, u16::from_be_bytes),
         [0xFF, 0xFE, rest @ ..] => utf16(rest, u16::from_le_bytes),
         [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
         _ => bytes.iter().map(|b| doc_char(*b)).collect(),
-    };
+    }
+}
+
+/// The same on one line.
+fn text(bytes: &[u8]) -> String {
+    let decoded = decode_text(bytes);
     // Some titles contain line breaks and other control characters.
     let words: Vec<&str> = decoded.split(|c: char| c.is_whitespace() || c.is_control()).filter(|w| !w.is_empty()).collect();
     words.join(" ")
@@ -191,7 +196,7 @@ fn doc_char(b: u8) -> char {
     char::from_u32(code as u32).unwrap_or('\u{FFFD}')
 }
 
-fn displayed(page: &Page, r: &[f64]) -> Option<[f32; 4]> {
+pub(crate) fn displayed(page: &Page, r: &[f64]) -> Option<[f32; 4]> {
     let [a, b, c, d] = *r else { return None };
     let (a, b, c, d) = (a as f32, b as f32, c as f32, d as f32);
     let rect = Rect::from_ltrb(a.min(c), b.min(d), a.max(c), b.max(d))?.transform(page_transform(page, 1.0))?;
