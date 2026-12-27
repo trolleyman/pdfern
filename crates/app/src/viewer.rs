@@ -102,7 +102,7 @@ enum Done {
 type Place = (usize, usize);
 
 struct Password {
-    file: Option<(String, Option<PathBuf>, Vec<u8>)>,
+    file: Option<edit::Opening>,
     wrong: bool,
 }
 
@@ -198,6 +198,8 @@ pub struct Viewer {
     clock: u64,
     /// Changes with the document, so that late results for an old one are dropped.
     generation: u64,
+    /// The number of the last file chosen to open.
+    opening: u64,
     sidebar: bool,
     /// The same for thumbnails and bookmarks, so that switching moves nothing.
     sidebar_size: f32,
@@ -289,6 +291,7 @@ impl Viewer {
             retired: vec![],
             clock: 0,
             generation: 0,
+            opening: 0,
             sidebar: Settings::of(cx).sidebar == Sidebar::Shown,
             sidebar_size: Settings::of(cx).sidebar_width,
             settings_open: false,
@@ -344,15 +347,10 @@ impl Viewer {
         self.unless_modified(edit::After::Open(file), window, cx);
     }
 
-    fn try_open(
-        &mut self,
-        name: String,
-        path: Option<PathBuf>,
-        data: Vec<u8>,
-        password: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn try_open(&mut self, mut opening: edit::Opening, password: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.opening += 1;
+        let number = self.opening;
+        let data = std::mem::take(&mut opening.file.data);
         let task = cx.background_executor().spawn(async move {
             // Opening takes the data, so keep a copy in case it needs a password.
             let encrypted = data.windows(8).any(|w| w == b"/Encrypt");
@@ -366,28 +364,28 @@ impl Viewer {
         cx.spawn_in(window, async move |this, cx| {
             let (result, data, password) = task.await;
             let _ = this.update_in(cx, |this, window, cx| match result {
+                // Another file was chosen since.
+                _ if this.opening != number => {}
                 Ok((document, bookmarks)) => {
-                    this.name = name.into();
-                    let folder = path.as_deref().and_then(platform::folder);
-                    if folder.is_some() && folder != Settings::of(cx).folder {
-                        // Not worth a message if it can not be stored.
-                        let _ = Settings::change(cx, |s| s.folder = folder);
-                    }
-                    this.path = path;
                     this.password = None;
-                    this.message = None;
-                    this.retitle(window);
-                    this.show(document, bookmarks, window, cx);
+                    let same = match (&this.document, &opening.instead_of) {
+                        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                        (a, b) => a.is_none() && b.is_none(),
+                    };
+                    let after = edit::After::Show(Box::new((opening.file, document, bookmarks)));
+                    // The changes there were at the start may go, but not any made since.
+                    if same { this.go_on(after, window, cx) } else { this.unless_modified(after, window, cx) }
                 }
                 Err(e) if e.needs_password() => {
-                    this.password = Some(Password { file: Some((name, path, data)), wrong: !password.is_empty() });
+                    opening.file.data = data;
+                    this.password = Some(Password { file: Some(opening), wrong: !password.is_empty() });
                     this.password_field.update(cx, |f, cx| {
                         f.set_text("", cx);
                         f.take_focus(window, cx);
                     });
                     cx.notify();
                 }
-                Err(e) => this.say(format!("Could not open {name}: {}", e.0), cx),
+                Err(e) => this.say(format!("Could not open {}: {}", opening.file.name, e.0), cx),
             });
         })
         .detach();
@@ -409,11 +407,20 @@ impl Viewer {
         self.widest = self.sizes.iter().map(|s| s.0).fold(0.0, f32::max);
     }
 
-    fn show(&mut self, document: Document, bookmarks: Vec<Bookmark>, window: &mut Window, cx: &mut Context<Self>) {
+    fn show(&mut self, file: Chosen, document: Document, bookmarks: Vec<Bookmark>, window: &mut Window, cx: &mut Context<Self>) {
+        self.name = file.name.into();
+        let folder = file.path.as_deref().and_then(platform::folder);
+        if folder.is_some() && folder != Settings::of(cx).folder {
+            // Not worth a message if it can not be stored.
+            let _ = Settings::change(cx, |s| s.folder = folder);
+        }
+        self.path = file.path;
+        self.message = None;
+        self.retitle(window);
         self.generation += 1;
         self.lay_out(&document);
         self.document = Some(Arc::new(document));
-        self.reset_versions();
+        self.reset_versions(file.stamp);
         let bitmaps = self.pages.drain().chain(self.details.drain()).chain(self.thumbs.drain());
         self.retired.extend(bitmaps.map(|(_, b)| b.image));
         self.texts.clear();
@@ -453,8 +460,8 @@ impl Viewer {
         if password.is_empty() {
             return;
         }
-        if let Some((name, path, data)) = self.password.as_mut().and_then(|p| p.file.take()) {
-            self.try_open(name, path, data, password, window, cx);
+        if let Some(opening) = self.password.as_mut().and_then(|p| p.file.take()) {
+            self.try_open(opening, password, window, cx);
         }
     }
 

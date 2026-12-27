@@ -48,7 +48,7 @@ fn start_app(file: Option<Result<Chosen, SharedString>>, bench: bool, cx: &mut A
                 platform::on_drop(move |name, data| {
                     let this = this.clone();
                     let _ = window.clone().update(|window, cx| {
-                        this.update(cx, |v, cx| v.load(Chosen { name, path: None, data }, window, cx))
+                        this.update(cx, |v, cx| v.load(Chosen { name, path: None, data, stamp: None }, window, cx))
                     });
                 });
             }
@@ -95,9 +95,9 @@ fn main() {
         libc::mallopt(libc::M_MMAP_THRESHOLD, 256 << 10);
     }
     pdfern_pdf::set_system_fonts(platform::system_font);
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let bench = args.iter().any(|a| a == "--bench");
-    let file = args.iter().find(|a| !a.starts_with("--")).map(|p| platform::read(p.as_ref()));
+    let file = args.iter().find(|a| !a.to_string_lossy().starts_with("--")).map(|p| platform::read(p.as_ref()));
     gpui_platform::application().with_assets(style::Assets).run(move |cx: &mut App| start_app(file, bench, cx));
 }
 
@@ -112,7 +112,7 @@ pub fn start() {
         let bench = get("bench").is_some();
         let file = match get("file") {
             Some(path) => Some(match fetch(&path).await {
-                Some(data) => Ok(Chosen { name: path.rsplit('/').next().unwrap_or_default().into(), path: None, data }),
+                Some(data) => Ok(Chosen { name: path.rsplit('/').next().unwrap_or_default().into(), path: None, data, stamp: None }),
                 None => Err(format!("Could not load {path}").into()),
             }),
             None => None,

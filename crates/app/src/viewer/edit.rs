@@ -11,6 +11,10 @@ pub(super) struct Versions {
     /// What the file looked like when it was last read or written here.
     stamp: Option<platform::Stamp>,
     saving: bool,
+    /// What waits for the end of saving.
+    waiting: Option<After>,
+    /// Tells documents apart, as another can be opened while one is saved.
+    file: Arc<()>,
     /// What waits for an answer about unsaved changes.
     pub(super) asking: Option<After>,
 }
@@ -19,6 +23,15 @@ pub(super) struct Versions {
 pub(super) enum After {
     Close,
     Open(Chosen),
+    /// Shows a file that is already open.
+    Show(Box<(Chosen, Document, Vec<Bookmark>)>),
+}
+
+/// A file being opened.
+pub(super) struct Opening {
+    pub(super) file: Chosen,
+    /// The version shown when its changes, if any, were given up for this file.
+    pub(super) instead_of: Option<Arc<Document>>,
 }
 
 impl Viewer {
@@ -38,8 +51,7 @@ impl Viewer {
     }
 
     /// Starts over with a document that was just opened.
-    pub(super) fn reset_versions(&mut self) {
-        let stamp = self.path.as_deref().and_then(platform::stamp);
+    pub(super) fn reset_versions(&mut self, stamp: Option<platform::Stamp>) {
         self.versions = Versions { saved: self.document.clone(), stamp, ..Default::default() };
     }
 
@@ -88,6 +100,13 @@ impl Viewer {
             self.retired.extend(bitmaps.into_iter().flatten().map(|b| b.image));
             self.texts.remove(page);
             self.links.remove(page);
+        }
+        // Links on other pages can lead to a place on a changed one, which may have moved.
+        let leads = |l: &Link| matches!(l.target, Target::Page(page, ..) if changed.contains(&page));
+        let stale: Vec<usize> = self.links.iter().filter(|(_, links)| links.iter().any(leads)).map(|(p, _)| *p).collect();
+        for page in stale {
+            self.links.remove(&page);
+            self.texts.remove(&page);
         }
         self.selection = None;
         self.drag = None;
@@ -142,21 +161,31 @@ impl Viewer {
             path = None;
         }
         self.versions.saving = true;
-        let folder = self.path.as_deref().and_then(|p| p.parent()).map(PathBuf::from);
+        self.versions.waiting = after;
+        let file = self.versions.file.clone();
+        let folder = self.path.as_deref().and_then(platform::folder);
         let written = platform::save(self.name.to_string(), folder, path, document.clone(), cx);
         cx.spawn_in(window, async move |this, cx| {
             let written = written.await;
             let _ = this.update_in(cx, |this, window, cx| {
+                if !Arc::ptr_eq(&this.versions.file, &file) {
+                    // Another file is open now.
+                    if let Err(e) = written {
+                        this.say(e, cx);
+                    }
+                    return;
+                }
                 this.versions.saving = false;
+                let waiting = this.versions.waiting.take();
                 match written {
                     Ok(Some(place)) => {
                         this.name = place.name.into();
                         this.path = place.path;
-                        this.versions.stamp = this.path.as_deref().and_then(platform::stamp);
+                        this.versions.stamp = place.stamp;
                         this.versions.saved = Some(document);
                         this.message = None;
                         this.retitle(window);
-                        if let Some(after) = after {
+                        if let Some(after) = waiting.or_else(|| this.versions.asking.take()) {
                             this.unless_modified(after, window, cx);
                         }
                     }
@@ -178,7 +207,10 @@ impl Viewer {
 
     /// Does something that gives up the document, or first asks what to do with its changes.
     pub(super) fn unless_modified(&mut self, after: After, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_modified() {
+        if self.versions.saving && self.versions.waiting.is_none() {
+            // Asking for the same again does not wait.
+            self.versions.waiting = Some(after);
+        } else if self.is_modified() {
             self.versions.asking = Some(after);
             self.focus.focus(window, cx);
             cx.notify();
@@ -187,24 +219,37 @@ impl Viewer {
         }
     }
 
-    fn go_on(&mut self, after: After, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn go_on(&mut self, after: After, window: &mut Window, cx: &mut Context<Self>) {
         match after {
             After::Close => window.remove_window(),
-            After::Open(file) => self.try_open(file.name, file.path, file.data, String::new(), window, cx),
+            After::Open(file) => {
+                let instead_of = self.document.clone();
+                self.try_open(Opening { file, instead_of }, String::new(), window, cx)
+            }
+            After::Show(ready) => {
+                let (file, document, bookmarks) = *ready;
+                self.show(file, document, bookmarks, window, cx);
+            }
         }
     }
 
     /// Whether the window can close at once. If not, this asks.
     pub(super) fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.is_modified() {
+        let wait = self.is_modified() || (self.versions.saving && self.versions.waiting.is_none());
+        if wait {
             self.unless_modified(After::Close, window, cx);
         }
-        !self.is_modified()
+        !wait
     }
 
     pub(super) fn answer_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(after) = self.versions.asking.take() {
-            self.save(false, Some(after), window, cx);
+            if self.is_modified() && !self.versions.saving {
+                self.save(false, Some(after), window, cx);
+            } else {
+                self.unless_modified(after, window, cx);
+            }
+            cx.notify();
         }
     }
 

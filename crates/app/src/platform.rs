@@ -9,12 +9,15 @@ pub struct Chosen {
     pub name: String,
     pub path: Option<PathBuf>,
     pub data: Vec<u8>,
+    /// What the file looked like just before it was read.
+    pub stamp: Option<Stamp>,
 }
 
 /// Where a document was saved. There is no path on the web.
 pub struct Saved {
     pub name: String,
     pub path: Option<PathBuf>,
+    pub stamp: Option<Stamp>,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -30,8 +33,9 @@ mod desktop {
 
     pub fn read(path: &Path) -> Result<Chosen, SharedString> {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let stamp = stamp(path);
         match std::fs::read(path) {
-            Ok(data) => Ok(Chosen { name, path: Some(path.into()), data }),
+            Ok(data) => Ok(Chosen { name, path: Some(path.into()), data, stamp }),
             Err(e) => Err(format!("Could not read {name}: {e}").into()),
         }
     }
@@ -100,23 +104,30 @@ mod desktop {
         Some(Stamp(about.len(), about.modified().ok()))
     }
 
-    /// Writes a file. One that exists is replaced in one step, so that it is never left half written.
+    /// Writes a file in one step, so that it is never left half written.
     fn write(path: &Path, data: &[u8]) -> std::io::Result<()> {
         // A link stays a link.
         let path = std::fs::canonicalize(path).unwrap_or(path.into());
-        let Ok(old) = std::fs::metadata(&path) else { return std::fs::write(path, data) };
-        if old.permissions().readonly() {
+        let old = std::fs::metadata(&path).ok().map(|m| m.permissions());
+        if old.as_ref().is_some_and(|p| p.readonly()) {
             return Err(Error::new(ErrorKind::PermissionDenied, "it is read-only"));
         }
         let folder = path.parent().unwrap_or(Path::new("."));
-        let mut new = match tempfile::Builder::new().prefix(".pdfern-").tempfile_in(folder) {
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(".pdfern-");
+        // What new files get, less what the user does not allow.
+        #[cfg(unix)]
+        builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
+        let mut new = match builder.tempfile_in(folder) {
             Ok(new) => new,
             // No new files are allowed there, but this one may still be.
             Err(e) if e.kind() == ErrorKind::PermissionDenied => return std::fs::write(path, data),
             Err(e) => return Err(e),
         };
         new.write_all(data)?;
-        new.as_file().set_permissions(old.permissions())?;
+        if let Some(old) = old {
+            new.as_file().set_permissions(old)?;
+        }
         new.as_file().sync_all()?;
         new.persist(path)?;
         Ok(())
@@ -146,7 +157,7 @@ mod desktop {
             };
             let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
             match write(&path, &document.save()) {
-                Ok(()) => Ok(Some(Saved { name, path: Some(path) })),
+                Ok(()) => Ok(Some(Saved { name, stamp: stamp(&path), path: Some(path) })),
                 Err(e) => Err(format!("Could not save {name}: {e}").into()),
             }
         })
@@ -338,7 +349,7 @@ mod web {
             }
             let pair: js_sys::Array = value.unchecked_into();
             let data = js_sys::Uint8Array::new(&pair.get(1)).to_vec();
-            Ok(Some(Chosen { name: pair.get(0).as_string().unwrap_or_default(), path: None, data }))
+            Ok(Some(Chosen { name: pair.get(0).as_string().unwrap_or_default(), path: None, data, stamp: None }))
         })
     }
 
@@ -364,7 +375,7 @@ mod web {
         _: &App,
     ) -> Task<Result<Option<Saved>, SharedString>> {
         save_file(&name, &document.save());
-        Task::ready(Ok(Some(Saved { name, path: None })))
+        Task::ready(Ok(Some(Saved { name, path: None, stamp: None })))
     }
 
     /// Calls `f` for every file dropped on the page.
