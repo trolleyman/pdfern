@@ -69,6 +69,7 @@ pub fn around(inner: Div, window: &mut Window, t: Theme) -> Div {
     let Some(tiling) = tiling(window) else { return inner };
     window.set_client_inset(SHADOW);
     let i = insets(window);
+    let on_edge = edge_at(window.mouse_position(), window).is_some();
     let cursor = canvas(
         |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
         |_, hitbox, window, _| {
@@ -108,8 +109,9 @@ pub fn around(inner: Div, window: &mut Window, t: Theme) -> Div {
         .pb(i.bottom)
         .pl(i.left)
         .child(cursor.absolute().top_0().left_0().size_full())
-        .on_mouse_move(|e, window, _| {
-            if edge_at(e.position, window).is_some() {
+        .on_mouse_move(move |e, window, _| {
+            // Also when leaving the edge, or its cursor would stay.
+            if on_edge || edge_at(e.position, window).is_some() {
                 window.refresh();
             }
         })
