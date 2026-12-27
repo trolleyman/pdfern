@@ -198,6 +198,10 @@ pub struct Viewer {
     /// The sidebar shows bookmarks rather than thumbnails.
     show_bookmarks: bool,
     page_field: Entity<Field>,
+    zoom_menu: bool,
+    /// The mouse is over the button of the zoom menu.
+    over_zoom: bool,
+    zoom_field: Entity<Field>,
     search_field: Entity<Field>,
     search: Search,
     selection: Option<(Place, Place)>,
@@ -221,6 +225,7 @@ pub struct Viewer {
 impl Viewer {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let page_field = cx.new(|cx| Field::new("", cx));
+        let zoom_field = cx.new(|cx| Field::new("Zoom in %", cx));
         let search_field = cx.new(|cx| Field::new("Find in document", cx));
         let password_field = cx.new(|cx| {
             let mut field = Field::new("Password", cx);
@@ -231,6 +236,7 @@ impl Viewer {
         focus.focus(window, cx);
         let subscriptions = vec![
             cx.subscribe_in(&page_field, window, Self::page_field_event),
+            cx.subscribe_in(&zoom_field, window, Self::zoom_field_event),
             cx.subscribe_in(&search_field, window, Self::search_event),
             cx.subscribe_in(&password_field, window, Self::password_event),
             cx.observe_window_appearance(window, |_, _, cx| cx.notify()),
@@ -273,6 +279,9 @@ impl Viewer {
             unfolded: HashSet::new(),
             show_bookmarks: false,
             page_field,
+            zoom_menu: false,
+            over_zoom: false,
+            zoom_field,
             search_field,
             search: Search::default(),
             selection: None,
@@ -384,6 +393,7 @@ impl Viewer {
         self.selection = None;
         self.drag = None;
         self.search = Search::default();
+        self.zoom_menu = false;
         self.scroll = (0.0, 0.0);
         let zoom = Settings::of(cx).zoom;
         self.fit_width = zoom == Zoom::Width;
@@ -1140,7 +1150,117 @@ impl Viewer {
         cx.notify();
     }
 
+    fn zoom_field_event(&mut self, _: &Entity<Field>, event: &FieldEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            FieldEvent::Enter { .. } => {
+                let text = self.zoom_field.read(cx).text().trim().trim_end_matches('%').trim_end().replace(',', ".");
+                match text.parse::<f32>() {
+                    Ok(percent) if percent.is_finite() && percent > 0.0 => self.choose_zoom(percent, window, cx),
+                    _ => {}
+                }
+            }
+            FieldEvent::Escape => self.close_zoom_menu(window, cx),
+            FieldEvent::Changed => {}
+        }
+    }
+
+    fn choose_zoom(&mut self, percent: f32, window: &mut Window, cx: &mut Context<Self>) {
+        self.fit_width = false;
+        self.zoom_to(percent / 100.0 * FULL, self.view.1 / 2.0);
+        self.close_zoom_menu(window, cx);
+    }
+
+    fn toggle_zoom_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.zoom_menu {
+            return self.close_zoom_menu(window, cx);
+        }
+        if self.document.is_some() {
+            self.zoom_menu = true;
+            let now = format!("{:.0}%", self.zoom / FULL * 100.0);
+            self.zoom_field.update(cx, |f, cx| {
+                f.set_text(now, cx);
+                f.take_focus(window, cx);
+            });
+            cx.notify();
+        }
+    }
+
+    fn close_zoom_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.zoom_menu = false;
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
     // Drawing
+
+    /// The zoom in percent, which opens a list to choose from.
+    fn zoom_button(&self, t: Theme, cx: &mut Context<Self>) -> Div {
+        let open = self.document.is_some();
+        let now = self.zoom / FULL * 100.0;
+        let button = div()
+            .id("zoom")
+            .w(px(56.0))
+            .py(px(5.0))
+            .text_center()
+            .rounded(px(6.0))
+            .map(|d| match () {
+                _ if !open => d.opacity(0.4),
+                _ if self.zoom_menu => d.bg(t.pressed),
+                _ => d.hover(|s| s.bg(t.hover)).active(|s| s.bg(t.pressed)),
+            })
+            .child(format!("{now:.0}%"))
+            // The toolbar can also be the title bar, and must not move the window from here.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_hover(cx.listener(|this, over: &bool, _, _| this.over_zoom = *over))
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_zoom_menu(window, cx)));
+        div().relative().child(button).when(self.zoom_menu, |d| d.child(deferred(self.draw_zoom_menu(t, cx))))
+    }
+
+    fn draw_zoom_menu(&self, t: Theme, cx: &mut Context<Self>) -> Div {
+        const CHOICES: [f32; 9] = [50.0, 75.0, 100.0, 125.0, 150.0, 200.0, 300.0, 400.0, 800.0];
+        let now = self.zoom / FULL * 100.0;
+        let row = |id: ElementId, on: bool| {
+            div()
+                .id(id)
+                .px_2()
+                .py(px(3.0))
+                .rounded(px(5.0))
+                .map(|d| if on { d.bg(t.pressed) } else { d.hover(|s| s.bg(t.hover)) })
+        };
+        let choices = CHOICES.map(|percent| {
+            row(("zoom", percent as usize).into(), !self.fit_width && (now - percent).abs() < 0.5)
+                .child(format!("{percent}%"))
+                .on_click(cx.listener(move |this, _, window, cx| this.choose_zoom(percent, window, cx)))
+        });
+        let fit = row("zoom-fit".into(), self.fit_width).child("Fit width").on_click(cx.listener(|this, _, window, cx| {
+            this.fit(cx);
+            this.close_zoom_menu(window, cx);
+        }));
+        div()
+            .absolute()
+            .top(px(36.0))
+            .left(px(-32.0))
+            .w(px(120.0))
+            .p(px(5.0))
+            .flex()
+            .flex_col()
+            .rounded(px(8.0))
+            .bg(t.panel)
+            .border_1()
+            .border_color(t.line)
+            .shadow_lg()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                // A click on the button closes it too, by itself.
+                if !this.over_zoom {
+                    this.close_zoom_menu(window, cx);
+                }
+            }))
+            .child(boxed(&self.zoom_field, t).mb(px(5.0)))
+            .child(fit)
+            .children(choices)
+    }
 
     fn draw_page(&mut self, page: usize) -> Div {
         let (left, top) = self.place(page);
@@ -1398,7 +1518,7 @@ impl Viewer {
                         icon_button("minus", "Zoom out (Ctrl+-)", look(false), t)
                             .on_click(cx.listener(|this, _, _, cx| this.zoom_step(false, cx))),
                     )
-                    .child(div().w(px(48.0)).text_center().when(!open, |d| d.opacity(0.4)).child(format!("{:.0}%", self.zoom / FULL * 100.0)))
+                    .child(self.zoom_button(t, cx))
                     .child(
                         icon_button("plus", "Zoom in (Ctrl+=)", look(false), t)
                             .on_click(cx.listener(|this, _, _, cx| this.zoom_step(true, cx))),
