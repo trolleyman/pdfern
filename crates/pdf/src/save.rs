@@ -1,0 +1,339 @@
+//! Writing documents. Changes go after the original bytes, which stay as they are, so that nothing we do not understand is
+//! lost and signatures stay valid. Damaged files and unlocked copies are written anew instead.
+use crate::crypt::Crypt;
+use crate::document::File;
+use crate::object::{Dict, Object, Stream};
+use crate::parser::{Parser, is_delim};
+use md5::{Digest, Md5};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+
+/// How to write what is inside one object.
+#[derive(Clone, Copy, Default)]
+struct Style<'a> {
+    /// Encrypts for the object with this number and generation.
+    crypt: Option<(&'a Crypt, u32, u16)>,
+    /// New object numbers. References to others become null.
+    numbers: Option<&'a HashMap<u32, u32>>,
+}
+
+fn write_name(out: &mut Vec<u8>, name: &str) {
+    out.push(b'/');
+    for byte in name.chars().map(|c| c as u32 as u8) {
+        if byte <= b' ' || byte > b'~' || byte == b'#' || is_delim(byte) {
+            out.extend(format!("#{byte:02X}").bytes());
+        } else {
+            out.push(byte);
+        }
+    }
+}
+
+fn write_string(out: &mut Vec<u8>, text: &[u8]) {
+    out.push(b'(');
+    for byte in text {
+        match byte {
+            b'(' | b')' | b'\\' => out.extend([b'\\', *byte]),
+            // Readers turn a plain carriage return into a line feed.
+            b'\r' => out.extend(b"\\r"),
+            _ => out.push(*byte),
+        }
+    }
+    out.push(b')');
+}
+
+fn write_dict(out: &mut Vec<u8>, dict: &Dict, style: Style) {
+    out.extend(b"<<");
+    for (key, value) in &dict.0 {
+        write_name(out, key);
+        out.push(b' ');
+        write_value(out, value, style);
+    }
+    out.extend(b">>");
+}
+
+fn write_value(out: &mut Vec<u8>, value: &Object, style: Style) {
+    match value {
+        Object::Bool(b) => out.extend(b.to_string().bytes()),
+        Object::Int(i) => out.extend(i.to_string().bytes()),
+        // Written without an exponent, which PDF does not have.
+        Object::Real(r) if r.is_finite() => out.extend(r.to_string().bytes()),
+        Object::Real(_) => out.push(b'0'),
+        Object::Str(s) => match style.crypt {
+            Some((crypt, num, generation)) => write_string(out, &crypt.encrypt_string(num, generation, s)),
+            None => write_string(out, s),
+        },
+        Object::Name(n) => write_name(out, n),
+        Object::Array(a) => {
+            out.push(b'[');
+            for (i, o) in a.iter().enumerate() {
+                if i > 0 {
+                    out.push(b' ');
+                }
+                write_value(out, o, style);
+            }
+            out.push(b']');
+        }
+        Object::Dict(d) => write_dict(out, d, style),
+        Object::Ref(num, generation) => match style.numbers.map(|n| n.get(num)) {
+            None => out.extend(format!("{num} {generation} R").bytes()),
+            Some(Some(num)) => out.extend(format!("{num} 0 R").bytes()),
+            Some(None) => out.extend(b"null"),
+        },
+        // Streams are always objects of their own.
+        Object::Null | Object::Stream(_) => out.extend(b"null"),
+    }
+}
+
+/// Runs of consecutive numbers.
+fn runs<T>(entries: &BTreeMap<u32, T>) -> Vec<Vec<(u32, &T)>> {
+    let mut runs: Vec<Vec<(u32, &T)>> = vec![];
+    for (num, entry) in entries {
+        match runs.last_mut() {
+            Some(run) if run.last().is_some_and(|(last, _)| last + 1 == *num) => run.push((*num, entry)),
+            _ => runs.push(vec![(*num, entry)]),
+        }
+    }
+    runs
+}
+
+/// Object numbers with their offset and generation.
+type Offsets = BTreeMap<u32, (usize, u16)>;
+
+fn write_table(out: &mut Vec<u8>, offsets: &Offsets) {
+    out.extend(b"xref\n");
+    for run in runs(offsets) {
+        out.extend(format!("{} {}\n", run[0].0, run.len()).bytes());
+        for (num, (offset, generation)) in run {
+            let kind = if num == 0 { 'f' } else { 'n' };
+            out.extend(format!("{offset:010} {generation:05} {kind} \n").bytes());
+        }
+    }
+}
+
+/// The filters of a stream without `Crypt`, which means nothing in a file that is not encrypted.
+fn without_crypt(file: &File, dict: &mut Dict) {
+    let filters = file.get(dict, "Filter");
+    let is_crypt = |o: &Object| file.resolve(o).name() == Some("Crypt");
+    let Some(list) = filters.array() else {
+        if is_crypt(&filters) {
+            dict.0.remove("Filter");
+            dict.0.remove("DecodeParms");
+        }
+        return;
+    };
+    let keep: Vec<bool> = list.iter().map(|o| !is_crypt(o)).collect();
+    if keep.iter().all(|k| *k) {
+        return;
+    }
+    let kept = |list: &[Object]| -> Object {
+        let kept = list.iter().enumerate().filter(|(i, _)| keep.get(*i).copied().unwrap_or(true));
+        Object::Array(kept.map(|(_, o)| o.clone()).collect::<Vec<_>>().into())
+    };
+    let params = file.get(dict, "DecodeParms").array().map(kept);
+    dict.0.insert("Filter".into(), kept(list));
+    if let Some(params) = params {
+        dict.0.insert("DecodeParms".into(), params);
+    }
+}
+
+impl File {
+    fn write_object(&self, out: &mut Vec<u8>, num: u32, generation: u16, object: &Object, style: Style) {
+        out.extend(format!("{num} {generation} obj\n").bytes());
+        if let Object::Stream(stream) = object {
+            let mut dict = stream.dict.clone();
+            let bytes = self.bytes(stream);
+            let encrypted = match style.crypt {
+                Some((crypt, num, generation)) if !crypt.skips(&dict) => Some(crypt.encrypt_stream(num, generation, bytes)),
+                Some(_) => None,
+                None => {
+                    if self.crypt.is_some() {
+                        without_crypt(self, &mut dict);
+                    }
+                    None
+                }
+            };
+            let bytes = encrypted.as_deref().unwrap_or(bytes);
+            dict.0.insert("Length".into(), Object::Int(bytes.len() as i64));
+            write_dict(out, &dict, style);
+            out.extend(b"\nstream\n");
+            out.extend(bytes);
+            out.extend(b"\nendstream");
+        } else {
+            write_value(out, object, style);
+        }
+        out.extend(b"\nendobj\n");
+    }
+
+    /// The document with its changes, locked with the same password as before.
+    pub fn save(&self) -> Vec<u8> {
+        if self.changes.is_empty() {
+            return self.data.to_vec();
+        }
+        match self.start().filter(|_| self.is_sound() || self.is_signed() && !self.rebuilt) {
+            Some(start) => self.append(start),
+            None => self.write_anew(self.crypt.as_deref()),
+        }
+    }
+
+    /// The document with its changes, without a password.
+    pub fn unlocked(&self) -> Vec<u8> {
+        if self.crypt.is_none() { self.save() } else { self.write_anew(None) }
+    }
+
+    /// The trailer for a new version of the file: without what belongs to the cross references, and with a new identifier.
+    fn new_trailer(&self, written: &[u8]) -> Dict {
+        const KEEP_OUT: [&str; 12] =
+            ["Prev", "XRefStm", "Size", "W", "Index", "Type", "Filter", "DecodeParms", "Length", "DL", "F", "FFilter"];
+        let mut trailer = self.trailer.clone();
+        trailer.0.retain(|k, _| !KEEP_OUT.contains(&&**k));
+        let new = Object::Str(Md5::digest(written).to_vec().into());
+        let first = match trailer.raw("ID") {
+            Object::Array(a) => a.first().filter(|o| o.str().is_some()).cloned(),
+            // The key depends on it, even on there being none.
+            _ if self.crypt.is_some() => None,
+            Object::Null => Some(new.clone()),
+            _ => None,
+        };
+        if let Some(first) = first {
+            trailer.0.insert("ID".into(), Object::Array(vec![first, new].into()));
+        }
+        trailer
+    }
+
+    fn append(&self, start: usize) -> Vec<u8> {
+        let mut out = self.data.to_vec();
+        if !out.ends_with(b"\n") {
+            out.push(b'\n');
+        }
+        let mut offsets = Offsets::new();
+        for (num, object) in &self.changes {
+            let generation = self.generation(*num);
+            offsets.insert(*num, (out.len(), generation));
+            let crypt = self.crypt.as_deref().map(|c| (c, *num, generation));
+            self.write_object(&mut out, *num, generation, object, Style { crypt, numbers: None });
+        }
+        let mut trailer = self.new_trailer(&out);
+        trailer.0.insert("Prev".into(), Object::Int(start as i64));
+        let size = self.next_number();
+        let at = out.len();
+        // The new section has to be of the same kind as the old one.
+        if Parser::new(&self.data, start).eat(b"xref") {
+            trailer.0.insert("Size".into(), Object::Int(size as i64));
+            write_table(&mut out, &offsets);
+            out.extend(b"trailer\n");
+            write_dict(&mut out, &trailer, Style::default());
+        } else {
+            offsets.insert(size, (at, 0));
+            let (mut index, mut rows) = (vec![], vec![]);
+            for run in runs(&offsets) {
+                index.extend([Object::Int(run[0].0 as i64), Object::Int(run.len() as i64)]);
+                for (_, (offset, generation)) in run {
+                    rows.push(1);
+                    rows.extend((*offset as u64).to_be_bytes());
+                    rows.extend(generation.to_be_bytes());
+                }
+            }
+            let entries = [
+                ("Type", Object::Name("XRef".into())),
+                ("Size", Object::Int(size as i64 + 1)),
+                ("Index", Object::Array(index.into())),
+                ("W", Object::Array(vec![Object::Int(1), Object::Int(8), Object::Int(2)].into())),
+            ];
+            trailer.0.extend(entries.map(|(k, v)| (k.into(), v)));
+            let stream = Stream { dict: trailer, data: crate::object::Data::Owned(rows.into()) };
+            self.write_plain(&mut out, size, stream);
+        }
+        out.extend(format!("\nstartxref\n{at}\n%%EOF\n").bytes());
+        out
+    }
+
+    /// Writes a stream that is never encrypted.
+    fn write_plain(&self, out: &mut Vec<u8>, num: u32, stream: Stream) {
+        self.write_object(out, num, 0, &Object::Stream(stream.into()), Style::default());
+    }
+
+    /// Writes every object that is still in use, numbered from 1.
+    fn write_anew(&self, crypt: Option<&Crypt>) -> Vec<u8> {
+        let mut trailer = self.trailer.clone();
+        if crypt.is_none() {
+            trailer.0.remove("Encrypt");
+        }
+        trailer.0.retain(|k, _| matches!(&**k, "Root" | "Info" | "ID" | "Encrypt"));
+        let locks = match trailer.raw("Encrypt") {
+            Object::Ref(num, _) => Some(*num),
+            _ => None,
+        };
+        let mut numbers = HashMap::new();
+        let mut queue = VecDeque::new();
+        let mut order = vec![];
+        self.collect_dict(&trailer, &mut numbers, &mut queue);
+        while let Some((num, object)) = queue.pop_front() {
+            match &object {
+                Object::Stream(s) => {
+                    let mut dict = s.dict.clone();
+                    dict.0.remove("Length");
+                    self.collect_dict(&dict, &mut numbers, &mut queue);
+                }
+                o => self.collect(o, &mut numbers, &mut queue),
+            }
+            order.push((num, object));
+        }
+
+        // The second line tells other programs that the file is not text.
+        let version = self.data.get(5..8).filter(|v| v[0].is_ascii_digit() && v[1] == b'.' && v[2].is_ascii_digit());
+        let mut out = [b"%PDF-", version.unwrap_or(b"1.7"), b"\n%\xE2\xE3\xCF\xD3\n"].concat();
+        let mut offsets = Offsets::from([(0, (0, 65535))]);
+        for (old, object) in &order {
+            let num = numbers[old];
+            offsets.insert(num, (out.len(), 0));
+            let crypt = crypt.filter(|_| Some(*old) != locks).map(|c| (c, num, 0));
+            self.write_object(&mut out, num, 0, object, Style { crypt, numbers: Some(&numbers) });
+        }
+        let id = self.new_trailer(&out).raw("ID").clone();
+        if !id.is_null() {
+            trailer.0.insert("ID".into(), id);
+        }
+        trailer.0.insert("Size".into(), Object::Int(order.len() as i64 + 1));
+        let at = out.len();
+        write_table(&mut out, &offsets);
+        out.extend(b"trailer\n");
+        write_dict(&mut out, &trailer, Style { crypt: None, numbers: Some(&numbers) });
+        out.extend(format!("\nstartxref\n{at}\n%%EOF\n").bytes());
+        out
+    }
+
+    /// Numbers the objects that a value refers to, and queues those not seen before.
+    fn collect(&self, value: &Object, numbers: &mut HashMap<u32, u32>, queue: &mut VecDeque<(u32, Object)>) {
+        match value {
+            Object::Ref(num, _) if !numbers.contains_key(num) => {
+                let object = self.object(*num);
+                if !object.is_null() {
+                    numbers.insert(*num, numbers.len() as u32 + 1);
+                    queue.push_back((*num, object));
+                }
+            }
+            Object::Array(a) => a.iter().for_each(|o| self.collect(o, numbers, queue)),
+            Object::Dict(d) => self.collect_dict(d, numbers, queue),
+            _ => {}
+        }
+    }
+
+    fn collect_dict(&self, dict: &Dict, numbers: &mut HashMap<u32, u32>, queue: &mut VecDeque<(u32, Object)>) {
+        dict.0.values().for_each(|o| self.collect(o, numbers, queue));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values_survive_writing() {
+        let source = b"<</A#20#28b (a\\(\\)\\\\\\r\\n\\000z)/N [1 -2.5 0.00001 true null 7 0 R]/D <</E <00ff>>>>>";
+        let object = Parser::new(source, 0).object();
+        let mut out = vec![];
+        write_value(&mut out, &object, Style::default());
+        let again = Parser::new(&out, 0).object();
+        assert_eq!(format!("{object:?}"), format!("{again:?}"));
+        assert!(format!("{again:?}").contains("Ref(7, 0)"));
+    }
+}

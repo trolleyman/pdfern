@@ -38,3 +38,38 @@ fn areas_match_the_whole_page() {
         .count();
     assert!(differing < 200, "{differing} differing samples");
 }
+
+/// Rotates the last page, saves, and compares what is read back. Covers files with a table and a stream of cross references,
+/// with every kind of encryption, and damaged ones.
+#[test]
+fn saved_changes_read_back() {
+    for (name, password) in [
+        ("pdfjs/tracemonkey.pdf", ""),
+        ("pdfjs/issue14847.pdf", ""),
+        ("pdfjs/freeculture.pdf", ""),
+        ("pdfjs/outline_goto_action.pdf", ""),
+        ("pdfjs/pr6531_1.pdf", "asdfasdf"),
+        ("pdfjs/pr6531_2.pdf", "asdfasdf"),
+        ("pdfjs/issue15893_reduced.pdf", "test"),
+    ] {
+        let Some(data) = read(name) else { continue };
+        let original = Document::open_with_password(data.clone(), password).expect(name);
+        assert!(original.save() == data, "{name}: unchanged documents are written as they were");
+        let last = original.page_count() - 1;
+        let turned = original.rotate_page(last, 1).expect(name);
+        let (w, h) = original.page_size(last);
+        assert_eq!(turned.page_size(last), (h, w), "{name}");
+        assert_eq!(original.page_size(last), (w, h), "{name}: the old version stays");
+
+        let saved = turned.save();
+        // Some have a password only for the owner, and open without one.
+        let locked = |data: &[u8]| Document::open(data.to_vec()).err().is_some_and(|e| e.needs_password());
+        assert_eq!(locked(&saved), locked(&data), "{name}: still locked");
+        for (bytes, password) in [(saved, password), (turned.save_unlocked(), "")] {
+            let again = Document::open_with_password(bytes, password).expect(name);
+            assert_eq!(again.page_count(), original.page_count(), "{name}");
+            assert!(again.render(last, 0.5).unwrap().rgba == turned.render(last, 0.5).unwrap().rgba, "{name}: looks the same");
+            assert_eq!(format!("{:?}", again.bookmarks()), format!("{:?}", turned.bookmarks()), "{name}");
+        }
+    }
+}

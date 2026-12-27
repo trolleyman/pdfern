@@ -4,7 +4,7 @@ use crate::crypt::{Crypt, PASSWORD};
 use crate::filter;
 use crate::object::{Data, Dict, Object, Stream};
 use crate::parser::{Item, Parser, find, is_space};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 
 #[derive(Clone, Copy, Debug)]
@@ -19,6 +19,7 @@ type Xref = HashMap<u32, Entry>;
 /// The decoded bytes of an object stream, and the (number, offset) of each object in it.
 type Unpacked = Arc<(Vec<u8>, Vec<(u32, usize)>)>;
 
+#[derive(Clone)]
 pub struct Page {
     /// Its object number, which links refer to.
     pub num: Option<u32>,
@@ -30,16 +31,23 @@ pub struct Page {
     pub rotate: u16,
 }
 
+/// A file and the changes made to it. Changed versions share everything else, including the caches.
+#[derive(Clone)]
 pub struct File {
-    pub(crate) data: Vec<u8>,
-    xref: RwLock<Xref>,
+    pub(crate) data: Arc<Vec<u8>>,
+    xref: Arc<RwLock<Xref>>,
     pub trailer: Dict,
-    crypt: Option<Crypt>,
-    cache: RwLock<HashMap<u32, Object>>,
-    unpacked: RwLock<HashMap<u32, Unpacked>>,
+    pub(crate) crypt: Option<Arc<Crypt>>,
+    /// The cross references were unusable, so the file can not be added to.
+    pub(crate) rebuilt: bool,
+    /// New and changed objects by number, which replace those in the file.
+    pub(crate) changes: BTreeMap<u32, Object>,
+    /// Objects as they are in the file.
+    cache: Arc<RwLock<HashMap<u32, Object>>>,
+    unpacked: Arc<RwLock<HashMap<u32, Unpacked>>>,
     pub pages: Vec<Page>,
     /// ICC profiles by object number, or `None` for those not worth applying.
-    pub(crate) profiles: RwLock<HashMap<u32, Option<Arc<crate::color::Profile>>>>,
+    pub(crate) profiles: Arc<RwLock<HashMap<u32, Option<Arc<crate::color::Profile>>>>>,
 }
 
 const MAX_PAGES: usize = 200_000;
@@ -51,10 +59,12 @@ impl File {
             data.drain(..start);
         }
         let mut file = File {
-            data,
+            data: data.into(),
             xref: Default::default(),
             trailer: Dict::default(),
             crypt: None,
+            rebuilt: false,
+            changes: BTreeMap::new(),
             cache: Default::default(),
             unpacked: Default::default(),
             pages: Vec::new(),
@@ -62,11 +72,12 @@ impl File {
         };
         let mut problem = None;
         if let Some((xref, trailer)) = file.read_xref() {
-            *file.xref.get_mut().unwrap() = xref;
+            *file.xref.write().unwrap() = xref;
             file.trailer = trailer;
             problem = file.load(password).err();
         }
         if file.pages.is_empty() && problem.is_none_or(|p| p != PASSWORD) {
+            file.rebuilt = true;
             file.rebuild(password);
             file.load(password).map_err(|e| Error(e.into()))?;
         }
@@ -89,7 +100,7 @@ impl File {
             let resolved = Dict(dict.0.iter().map(|(k, v)| (k.clone(), self.resolve_deep(v, 4))).collect());
             let id = self.get(&self.trailer, "ID");
             let id = id.array().and_then(|a| a.first()).map(|o| self.resolve(o)).unwrap_or_default();
-            self.crypt = Some(Crypt::new(&resolved, id.str().unwrap_or_default(), password)?);
+            self.crypt = Some(Crypt::new(&resolved, id.str().unwrap_or_default(), password)?.into());
             self.clear_caches();
         }
         self.pages = self.read_pages();
@@ -113,10 +124,15 @@ impl File {
 
     // Cross references
 
-    fn read_xref(&self) -> Option<(Xref, Dict)> {
+    /// Where the newest cross references are said to be.
+    pub(crate) fn start(&self) -> Option<usize> {
         let tail = self.data.len().saturating_sub(2048);
         let at = self.data[tail..].windows(9).rposition(|w| w == b"startxref")? + tail + 9;
-        let mut next = Parser::new(&self.data, at).uint()? as usize;
+        Some(Parser::new(&self.data, at).uint()? as usize)
+    }
+
+    fn read_xref(&self) -> Option<(Xref, Dict)> {
+        let mut next = self.start()?;
         let mut queue = Vec::new();
         let (mut xref, mut trailer, mut seen) = (Xref::new(), None, HashSet::new());
         loop {
@@ -204,7 +220,7 @@ impl File {
         let mut trailer = Dict::default();
         let mut packed = Vec::new();
         let mut catalog = None;
-        let data = &self.data;
+        let data = &self.data.clone();
         let mut pos = 0;
         while let Some(at) = find(data, b"obj", pos) {
             pos = at + 3;
@@ -215,7 +231,7 @@ impl File {
                 xref.insert(num, Entry::Offset(start));
             }
         }
-        *self.xref.get_mut().unwrap() = xref;
+        *self.xref.write().unwrap() = xref;
         self.crypt = None;
         self.clear_caches();
         let mut nums: Vec<u32> = self.xref.read().unwrap().keys().copied().collect();
@@ -306,7 +322,54 @@ impl File {
     }
 
     pub fn object(&self, num: u32) -> Object {
-        self.object_at_depth(num, 0)
+        self.changes.get(&num).cloned().unwrap_or_else(|| self.object_at_depth(num, 0))
+    }
+
+    /// The generation that references to an object of the file use.
+    pub(crate) fn generation(&self, num: u32) -> u16 {
+        let entry = self.xref.read().unwrap().get(&num).copied();
+        match entry {
+            Some(Entry::Offset(offset)) => Parser::new(&self.data, offset).object_header().map_or(0, |(_, g)| g),
+            _ => 0,
+        }
+    }
+
+    /// Whether the cross references are right, so that every reader finds the same objects through them.
+    pub(crate) fn is_sound(&self) -> bool {
+        let exact = |offset: usize| self.data.get(offset).is_some_and(|b| !is_space(*b));
+        let right = |num: u32, offset: usize| {
+            exact(offset) && Parser::new(&self.data, offset).object_header().is_some_and(|(n, _)| n == num)
+        };
+        !self.rebuilt
+            && self.start().is_some_and(exact)
+            && self.xref.read().unwrap().iter().all(|(num, entry)| match entry {
+                Entry::Offset(offset) => right(*num, *offset),
+                _ => true,
+            })
+    }
+
+    /// Whether adding to the file has to keep what is there, because it is signed.
+    pub(crate) fn is_signed(&self) -> bool {
+        let root = self.get(&self.trailer, "Root");
+        let form = root.dict().map(|r| self.get(r, "AcroForm")).unwrap_or_default();
+        form.dict().and_then(|f| self.get(f, "SigFlags").int()).is_some_and(|f| f & 1 != 0)
+    }
+
+    /// The first number that no object has.
+    pub(crate) fn next_number(&self) -> u32 {
+        let last = self.xref.read().unwrap().keys().copied().max().unwrap_or(0);
+        let last = last.max(self.changes.keys().copied().max().unwrap_or(0));
+        let size = self.trailer.raw("Size").int().and_then(|s| u32::try_from(s).ok()).unwrap_or(0);
+        last.saturating_add(1).max(size)
+    }
+
+    /// A version with some objects replaced. New objects must not reuse a number, and neither may changed fonts and
+    /// images, because caches go by number.
+    pub(crate) fn with(&self, changes: impl IntoIterator<Item = (u32, Object)>) -> File {
+        let mut file = self.clone();
+        file.changes.extend(changes);
+        file.pages = file.read_pages();
+        file
     }
 
     fn object_at_depth(&self, num: u32, depth: u32) -> Object {
@@ -360,15 +423,7 @@ impl File {
         }
         let object = crypt.strings(num, generation, object);
         let Object::Stream(s) = &object else { return object };
-        let kind = s.dict.raw("Type").name();
-        let own_filter = match s.dict.raw("Filter") {
-            Object::Array(a) => a.first().and_then(|o| o.name().map(str::to_string)),
-            o => o.name().map(str::to_string),
-        };
-        if kind == Some("XRef")
-            || kind == Some("Metadata") && !crypt.encrypt_metadata
-            || own_filter.as_deref() == Some("Crypt")
-        {
+        if crypt.skips(&s.dict) {
             return object;
         }
         let data = crypt.stream(num, generation, self.bytes(s));
@@ -421,7 +476,7 @@ impl File {
 
     // Streams
 
-    fn bytes<'a>(&'a self, stream: &'a Stream) -> &'a [u8] {
+    pub(crate) fn bytes<'a>(&'a self, stream: &'a Stream) -> &'a [u8] {
         match &stream.data {
             Data::File(range) => &self.data[range.clone()],
             Data::Owned(data) => data,

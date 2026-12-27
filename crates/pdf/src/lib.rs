@@ -10,6 +10,7 @@ mod interpret;
 mod links;
 pub mod object;
 mod parser;
+mod save;
 mod shading;
 mod tables;
 mod words;
@@ -50,9 +51,10 @@ pub struct TextChar {
     pub height: f32,
 }
 
+/// One version of a document. Changing it makes a new version, which shares most of its memory with this one.
 pub struct Document {
     file: document::File,
-    cache: interpret::Cache,
+    cache: std::sync::Arc<interpret::Cache>,
     targets: std::sync::OnceLock<links::Targets>,
 }
 
@@ -80,9 +82,36 @@ impl Document {
         Ok(Document { file: document::File::open(data, password)?, cache: Default::default(), targets: Default::default() })
     }
 
-    /// The file as it was opened.
-    pub fn data(&self) -> &[u8] {
-        &self.file.data
+    /// The contents of a file with this document and its changes, locked with the same password if there was one.
+    pub fn save(&self) -> Vec<u8> {
+        self.file.save()
+    }
+
+    /// The same without a password, for programs that can not ask for it.
+    pub fn save_unlocked(&self) -> Vec<u8> {
+        self.file.unlocked()
+    }
+
+    /// A version with a page turned by a number of quarter turns, clockwise. This version stays as it is.
+    pub fn rotate_page(&self, index: usize, turns: i32) -> Result<Document, Error> {
+        let page = self.page(index)?;
+        let num = page.num.ok_or_else(|| Error("this page is not an object of its own".into()))?;
+        let mut dict = (*page.dict).clone();
+        let angle = (page.rotate as i32 + turns.rem_euclid(4) * 90) % 360;
+        dict.0.insert("Rotate".into(), object::Object::Int(angle as i64));
+        Ok(self.with([(num, object::Object::Dict(dict.into()))]))
+    }
+
+    fn with(&self, changes: impl IntoIterator<Item = (u32, object::Object)>) -> Document {
+        Document { file: self.file.with(changes), cache: self.cache.clone(), targets: Default::default() }
+    }
+
+    /// Whether a page is the same in another version of this document.
+    pub fn same_page(&self, other: &Document, index: usize) -> bool {
+        match (self.file.pages.get(index), other.file.pages.get(index)) {
+            (Some(a), Some(b)) => std::sync::Arc::ptr_eq(&a.dict, &b.dict),
+            _ => false,
+        }
     }
 
     pub fn page_count(&self) -> usize {

@@ -24,7 +24,7 @@ pub struct Crypt {
     key: Vec<u8>,
     strings: Method,
     streams: Method,
-    pub encrypt_metadata: bool,
+    encrypt_metadata: bool,
 }
 
 fn rc4(key: &[u8], data: &[u8]) -> Vec<u8> {
@@ -55,6 +55,24 @@ fn aes_decrypt(key: &[u8], iv: &[u8], data: &[u8]) -> Vec<u8> {
             .is_ok_and(|c| c.decrypt_padded_mut::<NoPadding>(&mut buf).is_ok())
     };
     if ok { buf } else { Vec::new() }
+}
+
+/// Encrypts with a new initialisation vector, which goes first.
+fn aes_encrypt(key: &[u8], num: u32, data: &[u8]) -> Vec<u8> {
+    // Made from the key and the data, so it needs no random numbers yet can not be predicted from outside.
+    let iv = &Sha256::digest([key, &num.to_le_bytes(), data].concat())[..16];
+    let pad = 16 - data.len() % 16;
+    let mut out = [iv, data, &vec![pad as u8; pad]].concat();
+    let len = out.len() - 16;
+    let buf = &mut out[16..];
+    if key.len() == 32 {
+        let cipher = cbc::Encryptor::<aes::Aes256>::new_from_slices(key, iv).expect("fixed sizes");
+        cipher.encrypt_padded_mut::<NoPadding>(buf, len).expect("whole blocks");
+    } else {
+        let cipher = cbc::Encryptor::<aes::Aes128>::new_from_slices(key, iv).expect("fixed sizes");
+        cipher.encrypt_padded_mut::<NoPadding>(buf, len).expect("whole blocks");
+    }
+    out
 }
 
 /// The revision 6 hash (ISO 32000-2, algorithm 2.B). `user` is the /U string for owner passwords.
@@ -167,11 +185,19 @@ impl Crypt {
         Ok(Crypt { key, strings, streams, encrypt_metadata })
     }
 
-    fn apply(&self, method: Method, num: u32, generation: u16, data: &[u8]) -> Vec<u8> {
-        if method == Method::None {
-            return data.to_vec();
-        }
-        let key = if method == Method::Aes256 {
+    /// Whether a stream is never encrypted.
+    pub fn skips(&self, dict: &Dict) -> bool {
+        let first_filter = match dict.raw("Filter") {
+            Object::Array(a) => a.first().and_then(Object::name),
+            o => o.name(),
+        };
+        let kind = dict.raw("Type").name();
+        kind == Some("XRef") || kind == Some("Metadata") && !self.encrypt_metadata || first_filter == Some("Crypt")
+    }
+
+    /// The key for one object.
+    fn key_for(&self, method: Method, num: u32, generation: u16) -> Vec<u8> {
+        if method == Method::Aes256 {
             self.key.clone()
         } else {
             let mut h = Md5::new();
@@ -182,7 +208,31 @@ impl Crypt {
                 h.update(b"sAlT");
             }
             h.finalize()[..(self.key.len() + 5).min(16)].to_vec()
-        };
+        }
+    }
+
+    fn encrypt(&self, method: Method, num: u32, generation: u16, data: &[u8]) -> Vec<u8> {
+        let key = self.key_for(method, num, generation);
+        match method {
+            Method::None => data.to_vec(),
+            Method::Rc4 => rc4(&key, data),
+            Method::Aes128 | Method::Aes256 => aes_encrypt(&key, num, data),
+        }
+    }
+
+    pub fn encrypt_stream(&self, num: u32, generation: u16, data: &[u8]) -> Vec<u8> {
+        self.encrypt(self.streams, num, generation, data)
+    }
+
+    pub fn encrypt_string(&self, num: u32, generation: u16, data: &[u8]) -> Vec<u8> {
+        self.encrypt(self.strings, num, generation, data)
+    }
+
+    fn apply(&self, method: Method, num: u32, generation: u16, data: &[u8]) -> Vec<u8> {
+        if method == Method::None {
+            return data.to_vec();
+        }
+        let key = self.key_for(method, num, generation);
         if method == Method::Rc4 {
             return rc4(&key, data);
         }
