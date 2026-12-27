@@ -354,7 +354,9 @@ impl Profile {
             (4, DataColorSpace::Cmyk) => Layout::Rgba,
             _ => return None,
         };
-        let options = TransformOptions { rendering_intent: RenderingIntent::RelativeColorimetric, ..Default::default() };
+        // For print profiles, this turns the darkest ink into black rather than a dark grey.
+        let rendering_intent = if components == 4 { RenderingIntent::Perceptual } else { RenderingIntent::RelativeColorimetric };
+        let options = TransformOptions { rendering_intent, ..Default::default() };
         let transform = source.create_transform_8bit(layout, &ColorProfile::new_srgb(), Layout::Rgb, options).ok()?;
         let profile = Profile { components, transform };
         // Most RGB profiles are sRGB itself, which has a much faster path.
