@@ -88,6 +88,13 @@ fn samples(file: &File, stream: &Stream, warn: &mut dyn FnMut(&str)) -> Option<S
             } else {
                 (pixels, None)
             };
+            // Palette indices must not be stretched to the full 8 bit range.
+            let mut data: Vec<u8> = data;
+            let depth = image.original_bit_depth() as u32;
+            if colors == 1 && depth < 8 && file.get(dict, "ColorSpace").array().is_some() {
+                let max = (1u32 << depth) - 1;
+                data.iter_mut().for_each(|v| *v = ((*v as u32 * max + 127) / 255) as u8);
+            }
             Some(Samples { width: w, height: h, components: colors, bits: 8, data, space: Some(space), alpha })
         }
         "JBIG2Decode" => {

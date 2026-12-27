@@ -42,7 +42,10 @@ pub fn render(
 ) -> Option<Pixmap> {
     let dict = object.dict()?;
     let space = Space::new(file, dict.raw("ColorSpace"), &Dict::default(), 0)?;
-    let function = (!dict.raw("Function").is_null()).then(|| Function::new(file, dict.raw("Function"), 0)).flatten();
+    let function = match dict.raw("Function") {
+        Object::Null => None,
+        f => Some(Function::new(file, f, 0)?),
+    };
     let kind = file.get(dict, "ShadingType").int()?;
     let list = |k: &str| file.numbers(dict.raw(k));
     let mut map = Pixmap::new(w, h)?;

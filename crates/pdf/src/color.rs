@@ -314,11 +314,51 @@ pub enum Space {
     Gray,
     Rgb,
     Cmyk,
+    /// CalRGB and CalGray, with the matrix that gives XYZ relative to white.
+    Cal { gray: bool, gamma: [f64; 3], matrix: [f64; 9], white: [f64; 3] },
     Lab { white: [f64; 3], range: [f64; 4] },
     Indexed { base: Arc<Space>, table: Arc<Vec<u8>> },
     /// Separation and DeviceN.
     Tint { inputs: usize, alternate: Arc<Space>, function: Arc<Function>, none: bool },
     Pattern(Option<Arc<Space>>),
+}
+
+fn srgb_gamma(v: f64) -> f32 {
+    let v = v.clamp(0.0, 1.0);
+    (if v <= 0.0031308 { 12.92 * v } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }) as f32
+}
+
+/// Converts XYZ under the given white to sRGB, scaling to its D65 white.
+fn xyz_to_rgb(xyz: [f64; 3], white: [f64; 3]) -> [f32; 3] {
+    let (x, y, z) = (xyz[0] / white[0] * 0.9505, xyz[1] / white[1], xyz[2] / white[2] * 1.089);
+    [
+        srgb_gamma(3.2406 * x - 1.5372 * y - 0.4986 * z),
+        srgb_gamma(-0.9689 * x + 1.8758 * y + 0.0415 * z),
+        srgb_gamma(0.0557 * x - 0.2040 * y + 1.0570 * z),
+    ]
+}
+
+/// Print-like CMYK, interpolated from a 9x9x9x9 table of RGB bytes (K fastest, then Y, M, C).
+fn cmyk(c: [f32; 4]) -> [f32; 3] {
+    static TABLE: &[u8; 9 * 9 * 9 * 9 * 3] = include_bytes!("../assets/cmyk.bin");
+    const STEP: [usize; 4] = [729 * 3, 81 * 3, 9 * 3, 3];
+    let low = c.map(|v| ((v * 8.0) as usize).min(7));
+    let part: [f32; 4] = std::array::from_fn(|i| c[i] * 8.0 - low[i] as f32);
+    let mut out = [0f32; 3];
+    for corner in 0..16usize {
+        let (mut weight, mut index) = (1.0, 0);
+        for i in 0..4 {
+            let up = corner >> i & 1;
+            weight *= if up == 1 { part[i] } else { 1.0 - part[i] };
+            index += (low[i] + up) * STEP[i];
+        }
+        if weight > 0.0 {
+            for (j, o) in out.iter_mut().enumerate() {
+                *o += weight * TABLE[index + j] as f32 / 255.0;
+            }
+        }
+    }
+    out
 }
 
 impl Space {
@@ -356,6 +396,18 @@ impl Space {
                     _ => Space::new(file, dict.raw("Alternate"), resources, depth + 1),
                 }
             }
+            kind @ ("CalRGB" | "CalGray") => {
+                let dict = file.resolve(array.get(1)?);
+                let dict = dict.dict()?;
+                let gray = kind == "CalGray";
+                let gamma = file.get(dict, "Gamma").num().map(|g| [g; 3]);
+                Some(Space::Cal {
+                    gray,
+                    gamma: gamma.or_else(|| file.numbers(dict.raw("Gamma")).try_into().ok()).unwrap_or([1.0; 3]),
+                    matrix: file.numbers(dict.raw("Matrix")).try_into().unwrap_or([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]),
+                    white: file.numbers(dict.raw("WhitePoint")).try_into().unwrap_or([0.9505, 1.0, 1.089]),
+                })
+            }
             "Lab" => {
                 let dict = file.resolve(array.get(1)?);
                 let dict = dict.dict()?;
@@ -386,6 +438,7 @@ impl Space {
     pub fn components(&self) -> usize {
         match self {
             Space::Gray | Space::Indexed { .. } => 1,
+            Space::Cal { gray, .. } => if *gray { 1 } else { 3 },
             Space::Rgb | Space::Lab { .. } => 3,
             Space::Cmyk => 4,
             Space::Tint { inputs, .. } => *inputs,
@@ -415,10 +468,7 @@ impl Space {
         match self {
             Space::Gray => [at(0); 3],
             Space::Rgb => [at(0), at(1), at(2)],
-            Space::Cmyk => {
-                let k = 1.0 - at(3);
-                [(1.0 - at(0)) * k, (1.0 - at(1)) * k, (1.0 - at(2)) * k]
-            }
+            Space::Cmyk => cmyk([at(0), at(1), at(2), at(3)]),
             Space::Lab { white, range } => {
                 let get = |i: usize| c.get(i).copied().unwrap_or(0.0);
                 let l = (get(0).clamp(0.0, 100.0) + 16.0) / 116.0;
@@ -426,17 +476,16 @@ impl Space {
                 let x = white[0] * g(l + get(1).max(range[0]).min(range[1]) / 500.0);
                 let y = white[1] * g(l);
                 let z = white[2] * g(l - get(2).max(range[2]).min(range[3]) / 200.0);
-                // Scale to the D65 white of sRGB before converting.
-                let (x, y, z) = (x / white[0] * 0.9505, y / white[1], z / white[2] * 1.089);
-                let gamma = |v: f64| {
-                    let v = v.clamp(0.0, 1.0);
-                    (if v <= 0.0031308 { 12.92 * v } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }) as f32
-                };
-                [
-                    gamma(3.2406 * x - 1.5372 * y - 0.4986 * z),
-                    gamma(-0.9689 * x + 1.8758 * y + 0.0415 * z),
-                    gamma(0.0557 * x - 0.2040 * y + 1.0570 * z),
-                ]
+                xyz_to_rgb([x, y, z], *white)
+            }
+            Space::Cal { gray: true, gamma, .. } => {
+                let y = (at(0) as f64).powf(gamma[0]);
+                [srgb_gamma(y); 3]
+            }
+            Space::Cal { gamma, matrix: m, white, .. } => {
+                let v: [f64; 3] = std::array::from_fn(|i| (at(i) as f64).powf(gamma[i]));
+                let xyz = std::array::from_fn(|i| m[i] * v[0] + m[i + 3] * v[1] + m[i + 6] * v[2]);
+                xyz_to_rgb(xyz, *white)
             }
             Space::Indexed { base, table } => {
                 let n = base.components();

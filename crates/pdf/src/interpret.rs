@@ -451,6 +451,9 @@ impl<'a> Interpreter<'a> {
                 // Patterns repaint the canvas themselves, so it must not be borrowed here.
                 let visible = intersect(area, self.state.clip.rect);
                 if let Some((tile, place, mode)) = self.pattern(&pattern, color, visible) {
+                    // tiny-skia applies the path's transform to the shader too, so undo that.
+                    let Some(inverse) = transform.invert() else { return };
+                    let place = place.post_concat(inverse);
                     let shader = Pattern::new(tile.as_ref(), mode, FilterQuality::Bilinear, alpha, place);
                     let paint = Paint { shader, blend_mode, ..Default::default() };
                     if let Some(canvas) = &mut self.canvas {
@@ -546,16 +549,14 @@ impl<'a> Interpreter<'a> {
         let quality = if target.0 > w * 3.0 && target.1 > h * 3.0 { FilterQuality::Nearest } else { FilterQuality::Bilinear };
         let shader = Pattern::new((*map).as_ref(), SpreadMode::Pad, quality, self.state.fill_alpha, place);
         let paint = Paint { shader, blend_mode: self.state.blend, ..Default::default() };
-        let mut path = rect_path([0.0, 0.0, 1.0, 1.0]);
-        let mut transform = ctm;
+        let mut path = rect_path([0.0, 0.0, 1.0, 1.0]).and_then(|p| p.transform(ctm));
         // Cover whole pixels when upright, so that strips of one picture meet without seams.
         if (ctm.kx.abs() < 1e-3 && ctm.ky.abs() < 1e-3) || (ctm.sx.abs() < 1e-3 && ctm.sy.abs() < 1e-3) {
             let r = [(area[0] + 0.01).floor(), (area[1] + 0.01).floor(), (area[2] - 0.01).ceil(), (area[3] - 0.01).ceil()];
             path = rect_path([r[0], r[1], r[2].max(r[0] + 1.0), r[3].max(r[1] + 1.0)]);
-            transform = Transform::identity();
         }
         if let (Some(path), Some(canvas)) = (path, &mut self.canvas) {
-            canvas.fill_path(&path, &paint, FillRule::Winding, transform, mask.as_deref());
+            canvas.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), mask.as_deref());
         }
     }
 
@@ -951,7 +952,8 @@ impl<'a> Interpreter<'a> {
                         if matches!(op[0], b'f' | b'F' | b'B' | b'b') {
                             self.paint(path, ctm, rule, None);
                         }
-                        if matches!(op[0], b'S' | b's' | b'B' | b'b') {
+                        let valid_dash = self.state.dash.0.iter().all(|d| *d >= 0.0);
+                        if matches!(op[0], b'S' | b's' | b'B' | b'b') && valid_dash {
                             let stroke = self.stroke_style();
                             self.paint(path, ctm, rule, Some(&stroke));
                         }
