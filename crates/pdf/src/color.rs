@@ -104,6 +104,19 @@ impl Function {
         })
     }
 
+    /// Whether it takes this many inputs and can calculate something from them.
+    pub fn accepts(&self, inputs: usize) -> bool {
+        match self {
+            Function::Identity | Function::Power { .. } | Function::Stitch { .. } => inputs == 1,
+            Function::Each(parts) => parts.iter().all(|f| f.accepts(inputs)),
+            Function::Sampled { domain, .. } => domain.len() / 2 == inputs,
+            Function::PostScript { domain, range, code } => {
+                let mut stack: Vec<f64> = domain.iter().step_by(2).copied().collect();
+                stack.len() == inputs && run_ps(code, &mut stack).is_some() && stack.len() >= range.len() / 2
+            }
+        }
+    }
+
     pub fn eval(&self, input: &[f64]) -> Vec<f64> {
         match self {
             Function::Identity => input.to_vec(),

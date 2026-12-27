@@ -47,6 +47,11 @@ pub fn render(
         f => Some(Function::new(file, f, 0)?),
     };
     let kind = file.get(dict, "ShadingType").int()?;
+    // Other viewers draw nothing either, rather than a black area.
+    if function.as_ref().is_some_and(|f| !f.accepts(if kind == 1 { 2 } else { 1 })) {
+        warn("unusable shading function");
+        return None;
+    }
     let list = |k: &str| file.numbers(dict.raw(k));
     let mut map = Pixmap::new(w, h)?;
     let color = |v: &[f64]| {
