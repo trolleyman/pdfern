@@ -72,6 +72,9 @@ impl Program {
             .map(|g| g.to_u32())
             .filter(|g| *g != 0)
     }
+    fn has_cmap(&self, platform: u16, encoding: u16) -> bool {
+        self.font.charmap().encodings().any(|e| e.sfnt_ids() == Some((platform, encoding)))
+    }
     fn cff(&self) -> Option<&CffFontRef<'_>> {
         self.font.outline_glyphs_with(GlyphSourceOrder::new(&[GlyphSource::Cff])).cff_font()
     }
@@ -288,6 +291,8 @@ impl Font {
         if let Some(p) = &program {
             let truetype = p.is_sfnt() && p.cff().is_none();
             let symbolic = flags & 4 != 0;
+            // The font numbers its characters itself, so names would find the wrong ones.
+            let own_codes = p.has_cmap(3, 0) && !p.has_cmap(3, 1);
             for code in 0..=255u8 {
                 let i = code as usize;
                 if let Some(s) = &sub {
@@ -338,7 +343,7 @@ impl Font {
                         .or_else(|| p.by_char(code as char))
                         .or_else(|| (p.font.charmap().encodings().next().is_none()).then_some(c))
                 };
-                let glyph = if truetype && symbolic && !different[i] {
+                let glyph = if truetype && symbolic && (!different[i] || own_codes) {
                     by_code().or_else(by_name)
                 } else {
                     by_name().or_else(by_code)
