@@ -117,6 +117,22 @@ impl Search {
     }
 }
 
+/// Where the scroll bar of a list is, if not everything fits.
+fn scrollbar_of(list: &ScrollHandle) -> Option<Bounds<Pixels>> {
+    let (area, most) = (list.bounds(), list.max_offset().y);
+    if most <= px(0.0) || area.size.height <= px(0.0) {
+        return None;
+    }
+    let view = area.size.height;
+    let height = (view * (view / (view + most))).max(px(36.0));
+    let top = area.top() + (view - height) * (-list.offset().y / most).clamp(0.0, 1.0);
+    Some(Bounds::new(point(area.right() - px(SCROLLBAR), top), size(px(SCROLLBAR), height)))
+}
+
+fn scrollbar_color(held: bool, t: Theme) -> Hsla {
+    t.text.opacity(if held { 0.5 } else { 0.28 })
+}
+
 /// What a drag selects: single, double and triple clicks.
 #[derive(Clone, Copy, PartialEq)]
 enum Unit {
@@ -131,6 +147,8 @@ enum Drag {
     Select(Unit, (Place, Place)),
     /// Dragging the scroll bar, holding it this far below its top.
     Scrollbar(f32),
+    /// The same for the sidebar's.
+    SidebarScrollbar(f32),
 }
 
 pub struct Viewer {
@@ -171,6 +189,7 @@ pub struct Viewer {
     generation: u64,
     sidebar: bool,
     thumb_scroll: UniformListScrollHandle,
+    bookmark_scroll: UniformListScrollHandle,
     thumb_range: Range<usize>,
     shown_page: usize,
     bookmarks: Vec<Bookmark>,
@@ -247,6 +266,7 @@ impl Viewer {
             sidebar: Settings::of(cx).sidebar == Sidebar::Shown,
             settings_open: false,
             thumb_scroll: UniformListScrollHandle::new(),
+            bookmark_scroll: UniformListScrollHandle::new(),
             thumb_range: 0..0,
             shown_page: 0,
             bookmarks: vec![],
@@ -902,6 +922,14 @@ impl Viewer {
                 }
             }
             Some(Drag::Scrollbar(grip)) => self.drag_scrollbar(self.local(self.mouse).1 - grip),
+            Some(Drag::SidebarScrollbar(grip)) => {
+                let list = self.sidebar_scroll();
+                if let Some(bar) = scrollbar_of(&list) {
+                    let (area, most) = (list.bounds(), list.max_offset().y);
+                    let part = (self.mouse.y - px(grip) - area.top()) / (area.size.height - bar.size.height);
+                    list.set_offset(point(list.offset().x, -most * part.clamp(0.0, 1.0)));
+                }
+            }
             None => {}
         }
     }
@@ -963,6 +991,42 @@ impl Viewer {
             let part = top / (self.view.1 - height).max(1.0);
             self.scroll_to(self.scroll.0, part * (self.height() - self.view.1));
         }
+    }
+
+    fn sidebar_scroll(&self) -> ScrollHandle {
+        let list = if self.show_bookmarks { &self.bookmark_scroll } else { &self.thumb_scroll };
+        list.0.borrow().base_handle.clone()
+    }
+
+    fn draw_sidebar_scrollbar(&self, t: Theme, cx: &mut Context<Self>) -> Div {
+        let list = self.sidebar_scroll();
+        let color = scrollbar_color(matches!(self.drag, Some(Drag::SidebarScrollbar(_))), t);
+        // Painted after the list, whose size is only known by then.
+        let paint = move |_: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
+            if let Some(bar) = scrollbar_of(&list) {
+                window.paint_quad(fill(bar.inset(px(2.0)), color).corner_radii(px(SCROLLBAR / 2.0 - 2.0)));
+            }
+        };
+        div()
+            .absolute()
+            .top_0()
+            .right_0()
+            .h_full()
+            .w(px(SCROLLBAR))
+            .child(canvas(|_, _, _| (), paint).size_full())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                    let Some(bar) = scrollbar_of(&this.sidebar_scroll()) else { return };
+                    cx.stop_propagation();
+                    this.mouse = e.position;
+                    let on_it = (bar.top()..bar.bottom()).contains(&e.position.y);
+                    let grip = if on_it { e.position.y - bar.top() } else { bar.size.height / 2.0 };
+                    this.drag = Some(Drag::SidebarScrollbar(grip.into()));
+                    this.update_drag();
+                    cx.notify();
+                }),
+            )
     }
 
     // Searching
@@ -1223,7 +1287,7 @@ impl Viewer {
                 .w_full()
                 .h(px(28.0))
                 .pl(px(6.0 + 14.0 * b.depth.min(8) as f32))
-                .pr_2()
+                .pr(px(SCROLLBAR + 2.0))
                 .flex()
                 .items_center()
                 .gap_1()
@@ -1270,7 +1334,7 @@ impl Viewer {
         });
         let list = if bookmarks {
             self.thumb_range = 0..0;
-            uniform_list("bookmarks", self.shown_bookmarks().len(), cx.processor(Self::draw_bookmarks)).size_full()
+            uniform_list("bookmarks", self.shown_bookmarks().len(), cx.processor(Self::draw_bookmarks)).size_full().track_scroll(&self.bookmark_scroll)
         } else {
             uniform_list("thumbs", self.sizes.len(), cx.processor(Self::draw_thumbs)).size_full().track_scroll(&self.thumb_scroll)
         };
@@ -1284,7 +1348,7 @@ impl Viewer {
             .border_r_1()
             .border_color(t.line)
             .children(tabs)
-            .child(div().flex_1().min_h_0().child(list))
+            .child(div().relative().flex_1().min_h_0().child(list).child(self.draw_sidebar_scrollbar(t, cx)))
     }
 
     fn toolbar(&mut self, window: &Window, t: Theme, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1543,7 +1607,7 @@ impl Viewer {
                 .w(px(SCROLLBAR - 4.0))
                 .h(px(height - 4.0))
                 .rounded_full()
-                .bg(t.text.opacity(if matches!(self.drag, Some(Drag::Scrollbar(_))) { 0.5 } else { 0.28 }))
+                .bg(scrollbar_color(matches!(self.drag, Some(Drag::Scrollbar(_))), t))
         });
         let pages = div()
             .id("pages")
