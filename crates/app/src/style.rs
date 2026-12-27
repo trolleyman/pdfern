@@ -65,7 +65,7 @@ macro_rules! icons {
         }
     };
 }
-icons!["sidebar", "open", "search", "print", "plus", "minus", "up", "down", "close", "width"];
+icons!["sidebar", "open", "search", "print", "plus", "minus", "up", "down", "close", "width", "minimize", "maximize", "restore"];
 
 struct Tip(SharedString);
 
@@ -88,8 +88,17 @@ impl Render for Tip {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum Look {
+    Normal,
+    /// What it shows is open.
+    On,
+    /// Greyed out. The click handler has to do nothing.
+    Disabled,
+}
+
 /// A square button with an icon, and its name in a tooltip.
-pub fn icon_button(name: &'static str, tip: &'static str, active: bool, t: Theme) -> Stateful<Div> {
+pub fn icon_button(name: &'static str, tip: &'static str, look: Look, t: Theme) -> Stateful<Div> {
     div()
         .id(tip)
         .flex_none()
@@ -98,9 +107,13 @@ pub fn icon_button(name: &'static str, tip: &'static str, active: bool, t: Theme
         .flex()
         .items_center()
         .justify_center()
-        .when(active, |d| d.bg(t.pressed))
-        .hover(|s| s.bg(t.hover))
-        .active(|s| s.bg(t.pressed))
+        .when(look == Look::On, |d| d.bg(t.pressed))
+        .map(|d| match look {
+            Look::Disabled => d.opacity(0.4),
+            _ => d.hover(|s| s.bg(t.hover)).active(|s| s.bg(t.pressed)),
+        })
+        // The toolbar can also be the title bar, and must not move the window from here.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .tooltip(move |_, cx| cx.new(|_| Tip(tip.into())).into())
         .child(svg().path(name).size(px(20.0)).text_color(t.text))
 }

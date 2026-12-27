@@ -1,8 +1,9 @@
 //! The main window: page view, thumbnails, search, selection and the toolbar.
 use crate::bench::Bench;
 use crate::field::{Field, FieldEvent};
+use crate::frame;
 use crate::platform::{self, Chosen};
-use crate::style::{Theme, bind, boxed, icon_button, text_button};
+use crate::style::{Look, Theme, bind, boxed, icon_button, text_button};
 use gpui::{prelude::FluentBuilder, *};
 use pdfern_pdf::{Document, PageText};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -18,7 +19,7 @@ actions!(
     pdfern,
     [
         Open, Print, Find, FindNext, FindPrevious, CopyText, SelectAll, ZoomIn, ZoomOut, ActualSize, FitWidth, ToggleSidebar,
-        LineUp, LineDown, ScrollLeft, ScrollRight, PageUp, PageDown, FirstPage, LastPage, Dismiss
+        LineUp, LineDown, ScrollLeft, ScrollRight, PageUp, PageDown, FirstPage, LastPage, Dismiss, Close
     ]
 );
 
@@ -32,6 +33,8 @@ pub fn keys(cx: &App) -> Vec<KeyBinding> {
         "secondary-+" ZoomIn, "secondary--" ZoomOut, "secondary-0" ActualSize, "secondary-1" ActualSize,
         "secondary-2" FitWidth, "f4" ToggleSidebar,
     ];
+    #[cfg(not(target_family = "wasm"))]
+    keys.extend(bind![None, "secondary-q" Close, "secondary-w" Close]);
     keys.extend(bind![
         Some("Pages"), "secondary-c" CopyText, "secondary-a" SelectAll, "up" LineUp, "down" LineDown,
         "left" ScrollLeft, "right" ScrollRight, "pageup" PageUp, "pagedown" PageDown, "shift-space" PageUp,
@@ -134,6 +137,12 @@ pub struct Viewer {
     pub zoom: f32,
     fit_width: bool,
     scroll: (f32, f32),
+    /// The corner of the window's content, inside any frame drawn here.
+    corner: (f32, f32),
+    /// The size of the window's content.
+    content: (f32, f32),
+    /// The toolbar is held, and moving the mouse moves the window.
+    title_held: bool,
     /// The size of the page area, as of the last frame.
     view: (f32, f32),
     pixels: f32,
@@ -197,6 +206,9 @@ impl Viewer {
             zoom: FULL,
             fit_width: false,
             scroll: (0.0, 0.0),
+            corner: (0.0, 0.0),
+            content: (0.0, 0.0),
+            title_held: false,
             view: (0.0, 0.0),
             pixels: 1.0,
             pages: HashMap::new(),
@@ -311,6 +323,7 @@ impl Viewer {
         self.search = Search::default();
         self.scroll = (0.0, 0.0);
         self.fit_width = false;
+        self.measure();
         self.zoom = self.width_zoom().min(FULL);
         self.thumb_scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.focus.focus(window, cx);
@@ -395,8 +408,17 @@ impl Viewer {
         (snap(x), snap(self.top(page) - self.scroll.1))
     }
 
+    fn sidebar_width(&self) -> f32 {
+        if self.sidebar && self.document.is_some() { SIDEBAR } else { 0.0 }
+    }
+
+    /// Works out the size of the page area.
+    fn measure(&mut self) {
+        self.view = ((self.content.0 - self.sidebar_width()).max(1.0), (self.content.1 - TOOLBAR).max(1.0));
+    }
+
     fn origin(&self) -> (f32, f32) {
-        (if self.sidebar { SIDEBAR } else { 0.0 }, TOOLBAR)
+        (self.corner.0 + self.sidebar_width(), self.corner.1 + TOOLBAR)
     }
 
     /// A window position within the page area.
@@ -1031,11 +1053,15 @@ impl Viewer {
         range.map(row).collect()
     }
 
-    fn toolbar(&mut self, t: Theme, cx: &mut Context<Self>) -> Div {
+    fn toolbar(&mut self, window: &Window, t: Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         let open = self.document.is_some();
         let group = || div().flex().items_center().gap_1();
-        let dim = |d: Div| d.when(!open, |d| d.opacity(0.4));
-        div()
+        let look = |on: bool| match (open, on) {
+            (false, _) => Look::Disabled,
+            (true, true) => Look::On,
+            (true, false) => Look::Normal,
+        };
+        let bar = div()
             .h(px(TOOLBAR))
             .flex_none()
             .px(px(7.0))
@@ -1048,57 +1074,76 @@ impl Viewer {
                 group()
                     .flex_1()
                     .min_w_0()
+                    .children(frame::buttons(true, window, t, cx))
                     .child(
-                        icon_button("sidebar", "Page thumbnails (F4)", open && self.sidebar, t)
+                        icon_button("sidebar", "Sidebar (F4)", look(self.sidebar), t)
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
                     )
                     .child(
-                        icon_button("open", "Open a PDF (Ctrl+O)", false, t)
+                        icon_button("open", "Open a PDF (Ctrl+O)", Look::Normal, t)
                             .on_click(cx.listener(|this, _, window, cx| this.choose(window, cx))),
                     )
                     .child(div().pl_2().min_w_0().truncate().child(self.name.clone())),
             )
             .child(
-                dim(group())
+                group()
                     .flex_none()
-                    .child(div().w(px(52.0)).child(boxed(&self.page_field, t)))
+                    .child(
+                        div()
+                            .w(px(52.0))
+                            .when(!open, |d| d.opacity(0.4))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(boxed(&self.page_field, t)),
+                    )
                     .child(div().w(px(72.0)).pl_1().text_color(t.faint).when(open, |d| d.child(format!("of {}", self.sizes.len()))))
                     .child(
-                        icon_button("minus", "Zoom out (Ctrl+-)", false, t)
+                        icon_button("minus", "Zoom out (Ctrl+-)", look(false), t)
                             .on_click(cx.listener(|this, _, _, cx| this.zoom_step(false, cx))),
                     )
-                    .child(div().w(px(48.0)).text_center().child(format!("{:.0}%", self.zoom / FULL * 100.0)))
+                    .child(div().w(px(48.0)).text_center().when(!open, |d| d.opacity(0.4)).child(format!("{:.0}%", self.zoom / FULL * 100.0)))
                     .child(
-                        icon_button("plus", "Zoom in (Ctrl+=)", false, t)
+                        icon_button("plus", "Zoom in (Ctrl+=)", look(false), t)
                             .on_click(cx.listener(|this, _, _, cx| this.zoom_step(true, cx))),
                     )
                     .child(
-                        icon_button("width", "Fit width (Ctrl+2)", open && self.fit_width, t)
+                        icon_button("width", "Fit width (Ctrl+2)", look(self.fit_width), t)
                             .on_click(cx.listener(|this, _, _, cx| this.fit(cx))),
                     ),
             )
             .child(
-                dim(group())
-                    .flex_1()
-                    .justify_end()
+                group().flex_1().justify_end().child(group()
                     .child(
-                        icon_button("search", "Find (Ctrl+F)", self.search.open, t)
+                        icon_button("search", "Find (Ctrl+F)", look(self.search.open), t)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if this.search.open { this.close_search(window, cx) } else { this.find(window, cx) }
                             })),
                     )
                     .child(
-                        icon_button("print", "Print (Ctrl+P)", false, t).on_click(cx.listener(|this, _, _, cx| this.print(cx))),
-                    ),
-            )
+                        icon_button("print", "Print (Ctrl+P)", look(false), t).on_click(cx.listener(|this, _, _, cx| this.print(cx))),
+                    ))
+                    .children(frame::buttons(false, window, t, cx)),
+            );
+        // Moving starts with the first movement rather than the click, so that double clicks still arrive.
+        frame::title_bar(frame::round_top(bar, window), window)
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, _| this.title_held = true))
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, window, _| {
+                if std::mem::take(&mut this.title_held) && e.pressed_button == Some(MouseButton::Left) {
+                    window.start_window_move();
+                }
+            }))
     }
 
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
-        self.sidebar = !self.sidebar;
-        cx.notify();
+        if self.document.is_some() {
+            self.sidebar = !self.sidebar;
+            cx.notify();
+        }
     }
 
     fn fit(&mut self, cx: &mut Context<Self>) {
+        if self.document.is_none() {
+            return;
+        }
         self.fit_width = true;
         self.zoom_to(self.width_zoom(), 0.0);
         cx.notify();
@@ -1134,14 +1179,14 @@ impl Viewer {
             .child(boxed(&self.search_field, t).flex_1().min_w_0())
             .child(div().w(px(92.0)).flex_none().text_center().text_color(t.faint).child(status))
             .child(
-                icon_button("up", "Previous (Shift+Enter)", false, t)
+                icon_button("up", "Previous (Shift+Enter)", Look::Normal, t)
                     .on_click(cx.listener(|this, _, _, cx| this.next_hit(false, cx))),
             )
             .child(
-                icon_button("down", "Next (Enter)", false, t).on_click(cx.listener(|this, _, _, cx| this.next_hit(true, cx))),
+                icon_button("down", "Next (Enter)", Look::Normal, t).on_click(cx.listener(|this, _, _, cx| this.next_hit(true, cx))),
             )
             .child(
-                icon_button("close", "Close (Escape)", false, t)
+                icon_button("close", "Close (Escape)", Look::Normal, t)
                     .on_click(cx.listener(|this, _, window, cx| this.close_search(window, cx))),
             )
     }
@@ -1177,7 +1222,8 @@ impl Viewer {
                             .on_click(cx.listener(|this, _, window, cx| this.unlock(window, cx))),
                     ),
             );
-        div().absolute().size_full().occlude().bg(rgba(0x00000060)).flex().items_center().justify_center().child(panel)
+        // Below the toolbar, so that the window can still be moved and closed.
+        div().absolute().top(px(TOOLBAR)).bottom_0().w_full().occlude().bg(rgba(0x00000060)).flex().items_center().justify_center().child(panel)
     }
 
     fn welcome(&self, t: Theme, cx: &mut Context<Self>) -> Div {
@@ -1266,12 +1312,15 @@ impl Render for Viewer {
         let t = Theme::of(window);
         self.clock += 1;
         self.pixels = window.scale_factor();
-        let size = window.viewport_size();
+        let content = frame::content(window);
+        self.corner = (content.origin.x.into(), content.origin.y.into());
+        let size = content.size;
         let sidebar = self.sidebar && self.document.is_some();
-        let view = (f32::from(size.width) - if sidebar { SIDEBAR } else { 0.0 }, f32::from(size.height) - TOOLBAR);
-        if view != self.view {
-            let first = self.view.0 == 0.0;
-            self.view = view;
+        let old = self.view;
+        self.content = (size.width.into(), size.height.into());
+        self.measure();
+        if old != self.view {
+            let first = old.0 == 0.0;
             if self.fit_width {
                 self.zoom_to(self.width_zoom(), 0.0);
             } else if first && self.document.is_some() {
@@ -1328,7 +1377,7 @@ impl Render for Viewer {
                         .shadow_lg()
                         .occlude()
                         .child(div().min_w_0().child(m))
-                        .child(icon_button("close", "Dismiss", false, t).on_click(cx.listener(|this, _, _, cx| {
+                        .child(icon_button("close", "Dismiss", Look::Normal, t).on_click(cx.listener(|this, _, _, cx| {
                             this.message = None;
                             cx.notify();
                         }))),
@@ -1336,7 +1385,7 @@ impl Render for Viewer {
         });
         let password = self.password.as_ref().map(|p| p.wrong).map(|wrong| self.password_panel(wrong, t, cx));
 
-        div()
+        let content = div()
             .relative()
             .size_full()
             .flex()
@@ -1345,6 +1394,7 @@ impl Render for Viewer {
             .line_height(px(20.0))
             .text_color(t.text)
             .on_action(cx.listener(|this, _: &Open, window, cx| this.choose(window, cx)))
+            .on_action(|_: &Close, window, _| window.remove_window())
             .on_action(cx.listener(|this, _: &Print, _, cx| this.print(cx)))
             .on_action(cx.listener(|this, _: &Find, window, cx| this.find(window, cx)))
             .on_action(cx.listener(|this, _: &FindNext, _, cx| this.next_hit(true, cx)))
@@ -1381,15 +1431,17 @@ impl Render for Viewer {
                     this.mouse_move(e, window, cx);
                 }
             }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.title_held = false))
             .on_drag_move(cx.listener(|this, e: &DragMoveEvent<ExternalPaths>, _, cx| {
                 this.dropping = e.drag(cx).paths().first().cloned();
             }))
-            .child(self.toolbar(t, cx))
+            .child(self.toolbar(window, t, cx))
             .child(div().flex_1().min_h_0().w_full().flex().children(thumbs).child(self.draw_pages(t, cx)))
             .children(message)
             .children(password)
             .when(self.drag.is_some(), |d| d.child(Self::follow_drag(cx)))
-            .when(cx.has_active_drag(), |d| d.child(Self::catch_drop(cx)))
+            .when(cx.has_active_drag(), |d| d.child(Self::catch_drop(cx)));
+        frame::around(content, window, t)
     }
 }
 
