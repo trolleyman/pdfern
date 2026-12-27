@@ -124,7 +124,13 @@ pub fn around(inner: Div, window: &mut Window, t: Theme) -> Div {
 }
 
 /// The minimise, maximise and close buttons for one side of the title bar, as set in the desktop's settings.
-pub fn buttons(left: bool, window: &Window, t: Theme, cx: &App) -> Option<Div> {
+pub fn buttons(
+    left: bool,
+    window: &Window,
+    t: Theme,
+    cx: &App,
+    close: impl Fn(&mut Window, &mut App) + Clone + 'static,
+) -> Option<Div> {
     tiling(window)?;
     let layout = cx.button_layout();
     let side = match &layout {
@@ -145,7 +151,10 @@ pub fn buttons(left: bool, window: &Window, t: Theme, cx: &App) -> Option<Div> {
                 let (icon, tip) = if window.is_maximized() { ("restore", "Restore") } else { ("maximize", "Maximise") };
                 icon_button(icon, tip, Look::Normal, t).on_click(|_, w, _| w.zoom_window())
             }),
-            WindowButton::Close => Some(icon_button("close", "Close", Look::Normal, t).on_click(|_, w, _| w.remove_window())),
+            WindowButton::Close => {
+                let close = close.clone();
+                Some(icon_button("close", "Close", Look::Normal, t).on_click(move |_, w, cx| close(w, cx)))
+            }
         })
         .collect();
     let row = div().flex_none().flex().items_center().gap_1().when(!window.is_window_active(), |d| d.opacity(0.55));

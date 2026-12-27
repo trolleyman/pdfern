@@ -1,4 +1,6 @@
 //! The main window: page view, thumbnails, search, selection and the toolbar.
+mod edit;
+
 use crate::bench::Bench;
 use crate::field::{Field, FieldEvent};
 use crate::frame;
@@ -20,7 +22,8 @@ actions!(
     pdfern,
     [
         Open, Print, Find, FindNext, FindPrevious, CopyText, SelectAll, ZoomIn, ZoomOut, ActualSize, FitWidth, ToggleSidebar,
-        LineUp, LineDown, ScrollLeft, ScrollRight, PageUp, PageDown, FirstPage, LastPage, Dismiss, Close, Back, ShowSettings
+        LineUp, LineDown, ScrollLeft, ScrollRight, PageUp, PageDown, FirstPage, LastPage, Dismiss, Close, Back, ShowSettings,
+        Save, SaveAs, Undo, Redo, RotateRight, RotateLeft, Confirm
     ]
 );
 
@@ -33,6 +36,7 @@ pub fn keys(cx: &App) -> Vec<KeyBinding> {
         "secondary-shift-g" FindPrevious, "f3" FindNext, "shift-f3" FindPrevious, "secondary-=" ZoomIn,
         "secondary-+" ZoomIn, "secondary--" ZoomOut, "secondary-0" ActualSize, "secondary-1" ActualSize,
         "secondary-2" FitWidth, "f4" ToggleSidebar, "secondary-," ShowSettings,
+        "secondary-s" Save, "secondary-shift-s" SaveAs, "secondary-]" RotateRight, "secondary-[" RotateLeft,
     ];
     #[cfg(not(target_family = "wasm"))]
     keys.extend(bind![None, "secondary-q" Close, "secondary-w" Close]);
@@ -40,7 +44,7 @@ pub fn keys(cx: &App) -> Vec<KeyBinding> {
         Some("Pages"), "secondary-c" CopyText, "secondary-a" SelectAll, "up" LineUp, "down" LineDown,
         "left" ScrollLeft, "right" ScrollRight, "pageup" PageUp, "pagedown" PageDown, "shift-space" PageUp,
         "space" PageDown, "home" FirstPage, "end" LastPage, "secondary-home" FirstPage, "secondary-end" LastPage,
-        "escape" Dismiss, "alt-left" Back,
+        "escape" Dismiss, "alt-left" Back, "secondary-z" Undo, "secondary-shift-z" Redo, "secondary-y" Redo, "enter" Confirm,
     ]);
     keys
 }
@@ -49,7 +53,9 @@ const TOOLBAR: f32 = 44.0;
 const GAP: f32 = 16.0;
 const SCROLLBAR: f32 = 12.0;
 /// How much of the sidebar's width is not for thumbnails, and of the height of each of its rows.
-const THUMB_MARGIN: (f32, f32) = (56.0, 40.0);
+const THUMB_MARGIN: (f32, f32) = (56.0, 38.0);
+/// Taller pages than this, for their width, get a narrower thumbnail.
+const THUMB_TALLEST: f32 = 1.5;
 /// How wide the edge of the sidebar is for the mouse.
 const EDGE: f32 = 6.0;
 /// Pixels per point at 100%.
@@ -154,6 +160,9 @@ enum Drag {
 pub struct Viewer {
     focus: FocusHandle,
     document: Option<Arc<Document>>,
+    versions: edit::Versions,
+    /// What the browser was last told about unsaved changes.
+    unsaved: bool,
     name: SharedString,
     path: Option<PathBuf>,
     message: Option<SharedString>,
@@ -162,6 +171,8 @@ pub struct Viewer {
     /// Page sizes in points, and the top of each page without gaps.
     sizes: Vec<(f32, f32)>,
     tops: Vec<f32>,
+    /// The top of each thumbnail in units of their width, without margins, and the bottom of the last.
+    thumb_tops: Vec<f32>,
     widest: f32,
     /// Logical pixels per point.
     pub zoom: f32,
@@ -190,7 +201,7 @@ pub struct Viewer {
     sidebar: bool,
     /// The same for thumbnails and bookmarks, so that switching moves nothing.
     sidebar_size: f32,
-    thumb_scroll: UniformListScrollHandle,
+    thumb_scroll: ScrollHandle,
     bookmark_scroll: UniformListScrollHandle,
     thumb_range: Range<usize>,
     shown_page: usize,
@@ -236,6 +247,10 @@ impl Viewer {
         });
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        let this = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            this.update(cx, |this, cx| this.may_close(window, cx)).unwrap_or(true)
+        });
         let subscriptions = vec![
             cx.subscribe_in(&page_field, window, Self::page_field_event),
             cx.subscribe_in(&zoom_field, window, Self::zoom_field_event),
@@ -246,6 +261,8 @@ impl Viewer {
         Viewer {
             focus,
             document: None,
+            versions: Default::default(),
+            unsaved: false,
             name: "".into(),
             path: None,
             message: None,
@@ -253,6 +270,7 @@ impl Viewer {
             password_field,
             sizes: vec![],
             tops: vec![],
+            thumb_tops: vec![0.0],
             widest: 0.0,
             zoom: FULL,
             fit_width: false,
@@ -274,7 +292,7 @@ impl Viewer {
             sidebar: Settings::of(cx).sidebar == Sidebar::Shown,
             sidebar_size: Settings::of(cx).sidebar_width,
             settings_open: false,
-            thumb_scroll: UniformListScrollHandle::new(),
+            thumb_scroll: ScrollHandle::new(),
             bookmark_scroll: UniformListScrollHandle::new(),
             thumb_range: 0..0,
             shown_page: 0,
@@ -323,7 +341,7 @@ impl Viewer {
     }
 
     pub fn load(&mut self, file: Chosen, window: &mut Window, cx: &mut Context<Self>) {
-        self.try_open(file.name, file.path, file.data, String::new(), window, cx);
+        self.unless_modified(edit::After::Open(file), window, cx);
     }
 
     fn try_open(
@@ -353,7 +371,7 @@ impl Viewer {
                     this.path = path;
                     this.password = None;
                     this.message = None;
-                    window.set_window_title(&format!("{} - PDFern", this.name));
+                    this.retitle(window);
                     this.show(document, bookmarks, window, cx);
                 }
                 Err(e) if e.needs_password() => {
@@ -370,8 +388,8 @@ impl Viewer {
         .detach();
     }
 
-    fn show(&mut self, document: Document, bookmarks: Vec<Bookmark>, window: &mut Window, cx: &mut Context<Self>) {
-        self.generation += 1;
+    /// Works out where the pages go.
+    fn lay_out(&mut self, document: &Document) {
         self.sizes = (0..document.page_count()).map(|i| document.page_size(i)).collect();
         let mut top = 0.0;
         self.tops = Vec::with_capacity(self.sizes.len());
@@ -379,8 +397,18 @@ impl Viewer {
             self.tops.push(top);
             top += size.1;
         }
+        self.thumb_tops = vec![0.0];
+        for (w, h) in &self.sizes {
+            self.thumb_tops.push(self.thumb_tops.last().unwrap_or(&0.0) + (h / w.max(1.0)).min(THUMB_TALLEST));
+        }
         self.widest = self.sizes.iter().map(|s| s.0).fold(0.0, f32::max);
+    }
+
+    fn show(&mut self, document: Document, bookmarks: Vec<Bookmark>, window: &mut Window, cx: &mut Context<Self>) {
+        self.generation += 1;
+        self.lay_out(&document);
         self.document = Some(Arc::new(document));
+        self.reset_versions();
         let bitmaps = self.pages.drain().chain(self.details.drain()).chain(self.thumbs.drain());
         self.retired.extend(bitmaps.map(|(_, b)| b.image));
         self.texts.clear();
@@ -402,7 +430,7 @@ impl Viewer {
         self.fit_width = zoom == Zoom::Width;
         self.measure();
         self.zoom = self.first_zoom(zoom);
-        self.thumb_scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.thumb_scroll.set_offset(Point::default());
         self.focus.focus(window, cx);
         cx.notify();
     }
@@ -433,7 +461,7 @@ impl Viewer {
 
     fn print(&mut self, cx: &mut Context<Self>) {
         let Some(document) = &self.document else { return };
-        let done = platform::print(self.name.to_string(), document.data().to_vec(), cx);
+        let done = platform::print(self.name.to_string(), document.clone(), cx);
         cx.spawn(async move |this, cx| {
             if let Err(e) = done.await {
                 let _ = this.update(cx, |this, cx| this.say(e, cx));
@@ -493,17 +521,44 @@ impl Viewer {
 
     /// Changes the width of the sidebar, keeping the same thumbnails in view.
     fn resize_sidebar(&mut self, width: f32) {
-        let row = self.thumb_box().1 + THUMB_MARGIN.1;
+        let above = -f32::from(self.thumb_scroll.offset().y);
+        let first = self.thumb_at(above);
+        let part = (above - self.thumb_top(first)) / (self.thumb_top(first + 1) - self.thumb_top(first)).max(1.0);
         self.sidebar_size = width.min(self.content.0 / 2.0).clamp(*SIDEBAR_WIDTHS.start(), *SIDEBAR_WIDTHS.end()).round();
-        let list = self.thumb_scroll.0.borrow().base_handle.clone();
-        let offset = list.offset();
-        list.set_offset(point(offset.x, offset.y * ((self.thumb_box().1 + THUMB_MARGIN.1) / row)));
+        let above = self.thumb_top(first) + part * (self.thumb_top(first + 1) - self.thumb_top(first));
+        self.thumb_scroll.set_offset(point(px(0.0), px(-above)));
     }
 
-    /// The box each thumbnail fits in.
-    fn thumb_box(&self) -> (f32, f32) {
-        let width = (self.sidebar_width() - THUMB_MARGIN.0).max(40.0);
-        (width, width * 1.25)
+    /// How wide thumbnails are.
+    fn thumb_width(&self) -> f32 {
+        (self.sidebar_width() - THUMB_MARGIN.0).max(40.0)
+    }
+
+    /// The top of a thumbnail's row in the list. For the number of pages, the bottom of the last.
+    fn thumb_top(&self, page: usize) -> f32 {
+        let page = page.min(self.sizes.len());
+        self.thumb_tops[page] * self.thumb_width() + page as f32 * THUMB_MARGIN.1
+    }
+
+    /// The page whose thumbnail is at a height in the list.
+    fn thumb_at(&self, y: f32) -> usize {
+        let (mut low, mut high) = (0, self.sizes.len());
+        while high - low > 1 {
+            let middle = (low + high) / 2;
+            if self.thumb_top(middle) <= y { low = middle } else { high = middle }
+        }
+        low
+    }
+
+    /// Scrolls the thumbnails as little as needed to show one.
+    fn show_thumb(&self, page: usize) {
+        let above = -f32::from(self.thumb_scroll.offset().y);
+        let view = f32::from(self.thumb_scroll.bounds().size.height);
+        let (top, bottom) = (self.thumb_top(page), self.thumb_top(page + 1));
+        if view > 0.0 && !(top >= above && bottom <= above + view) {
+            let above = if top < above { top } else { (bottom - view).min(top) };
+            self.thumb_scroll.set_offset(point(px(0.0), px(-above)));
+        }
     }
 
     /// The zoom to open a document with.
@@ -657,8 +712,7 @@ impl Viewer {
 
     fn thumb_scale(&self, page: usize) -> f32 {
         let (w, h) = self.sizes[page];
-        let most = self.thumb_box();
-        (most.0 / w.max(1.0)).min(most.1 / h.max(1.0)) * self.pixels
+        (self.thumb_width() / w.max(1.0)).min(self.thumb_width() * THUMB_TALLEST / h.max(1.0)) * self.pixels
     }
 
     fn is_sharp(&self, page: usize) -> bool {
@@ -1025,8 +1079,7 @@ impl Viewer {
     }
 
     fn sidebar_scroll(&self) -> ScrollHandle {
-        let list = if self.show_bookmarks { &self.bookmark_scroll } else { &self.thumb_scroll };
-        list.0.borrow().base_handle.clone()
+        if self.show_bookmarks { self.bookmark_scroll.0.borrow().base_handle.clone() } else { self.thumb_scroll.clone() }
     }
 
     fn keep_sidebar_size(&mut self, cx: &mut Context<Self>) {
@@ -1347,7 +1400,8 @@ impl Viewer {
             let [x, y, w, h] = b.area;
             img(b.image.clone()).absolute().left(size(x)).top(size(y)).w(size(w)).h(size(h)).object_fit(ObjectFit::Fill)
         };
-        let whole = self.pages.get_mut(&page).map(bitmap);
+        // Until the page is drawn, its thumbnail is better than nothing.
+        let whole = self.pages.get_mut(&page).or_else(|| self.thumbs.get_mut(&page)).map(bitmap);
         let detail = self.details.get_mut(&page).map(bitmap);
         div()
             .absolute()
@@ -1360,12 +1414,13 @@ impl Viewer {
             .child(div().absolute().size_full().overflow_hidden().children(whole).children(detail).children(marks))
     }
 
-    fn draw_thumbs(&mut self, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
-        let t = Theme::of(window, cx);
+    fn draw_thumbs(&mut self, t: Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+        let above = -f32::from(self.thumb_scroll.offset().y);
+        let range = self.thumb_at(above)..(self.thumb_at(above + self.content.1) + 1).min(self.sizes.len());
         self.thumb_range = range.clone();
         self.request(cx);
         let clock = self.clock;
-        let most = self.thumb_box().1;
+        let height = self.thumb_top(self.sizes.len());
         let row = |page: usize| {
             let scale = self.thumb_scale(page) / self.pixels;
             let (w, h) = (self.sizes[page].0 * scale, self.sizes[page].1 * scale);
@@ -1376,8 +1431,10 @@ impl Viewer {
             });
             div()
                 .id(page)
+                .absolute()
+                .top(px(self.thumb_top(page)))
+                .left_0()
                 .w_full()
-                .h(px(most + THUMB_MARGIN.1))
                 .pt_3()
                 .flex()
                 .flex_col()
@@ -1387,23 +1444,21 @@ impl Viewer {
                     this.go_to(page, cx);
                 }))
                 .child(
-                    div().h(px(most)).flex().items_center().child(
-                        div()
-                            .w(px(w))
-                            .h(px(h))
-                            .bg(white())
-                            .shadow_sm()
-                            .when(current, |d| {
-                                d.shadow(vec![BoxShadow {
-                                    color: t.accent,
-                                    offset: point(px(0.0), px(0.0)),
-                                    blur_radius: px(0.0),
-                                    spread_radius: px(2.0),
-                                    inset: false,
-                                }])
-                            })
-                            .children(image),
-                    ),
+                    div()
+                        .w(px(w))
+                        .h(px(h))
+                        .bg(white())
+                        .shadow_sm()
+                        .when(current, |d| {
+                            d.shadow(vec![BoxShadow {
+                                color: t.accent,
+                                offset: point(px(0.0), px(0.0)),
+                                blur_radius: px(0.0),
+                                spread_radius: px(2.0),
+                                inset: false,
+                            }])
+                        })
+                        .children(image),
                 )
                 .child(
                     div()
@@ -1413,7 +1468,13 @@ impl Viewer {
                         .child(format!("{}", page + 1)),
                 )
         };
-        range.map(row).collect()
+        let rows: Vec<_> = range.map(row).collect();
+        div()
+            .id("thumbs")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.thumb_scroll)
+            .child(div().relative().w_full().h(px(height)).children(rows))
     }
 
     /// The indices of the bookmarks not hidden inside a folded one.
@@ -1509,9 +1570,9 @@ impl Viewer {
         });
         let list = if bookmarks {
             self.thumb_range = 0..0;
-            uniform_list("bookmarks", self.shown_bookmarks().len(), cx.processor(Self::draw_bookmarks)).size_full().track_scroll(&self.bookmark_scroll)
+            uniform_list("bookmarks", self.shown_bookmarks().len(), cx.processor(Self::draw_bookmarks)).size_full().track_scroll(&self.bookmark_scroll).into_any_element()
         } else {
-            uniform_list("thumbs", self.sizes.len(), cx.processor(Self::draw_thumbs)).size_full().track_scroll(&self.thumb_scroll)
+            self.draw_thumbs(t, cx).into_any_element()
         };
         div()
             .w(px(self.sidebar_width()))
@@ -1534,6 +1595,11 @@ impl Viewer {
             (true, true) => Look::On,
             (true, false) => Look::Normal,
         };
+        let able = |on: bool| if on { Look::Normal } else { Look::Disabled };
+        let this = cx.weak_entity();
+        let close = move |window: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| this.unless_modified(edit::After::Close, window, cx));
+        };
         let bar = div()
             .h(px(TOOLBAR))
             .flex_none()
@@ -1547,7 +1613,7 @@ impl Viewer {
                 group()
                     .flex_1()
                     .min_w_0()
-                    .children(frame::buttons(true, window, t, cx))
+                    .children(frame::buttons(true, window, t, cx, close.clone()))
                     .child(
                         icon_button("sidebar", "Sidebar (F4)", look(self.sidebar), t)
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
@@ -1556,7 +1622,12 @@ impl Viewer {
                         icon_button("open", "Open a PDF (Ctrl+O)", Look::Normal, t)
                             .on_click(cx.listener(|this, _, window, cx| this.choose(window, cx))),
                     )
-                    .child(div().pl_2().min_w_0().truncate().child(self.name.clone())),
+                    .child(
+                        icon_button("save", "Save (Ctrl+S)", able(self.is_modified()), t)
+                            .on_click(cx.listener(|this, _, window, cx| this.save(false, None, window, cx))),
+                    )
+                    .child(div().pl_2().min_w_0().truncate().child(self.name.clone()))
+                    .when(self.is_modified(), |d| d.child(div().pl_1().flex_none().text_color(t.faint).child("Edited"))),
             )
             .child(
                 group()
@@ -1586,6 +1657,18 @@ impl Viewer {
             .child(
                 group().flex_1().justify_end().child(group()
                     .child(
+                        icon_button("undo", "Undo (Ctrl+Z)", able(self.can_undo()), t)
+                            .on_click(cx.listener(|this, _, _, cx| this.undo(cx))),
+                    )
+                    .child(
+                        icon_button("redo", "Redo (Ctrl+Shift+Z)", able(self.can_redo()), t)
+                            .on_click(cx.listener(|this, _, _, cx| this.redo(cx))),
+                    )
+                    .child(
+                        icon_button("rotate", "Rotate this page (Ctrl+])", look(false), t)
+                            .on_click(cx.listener(|this, _, _, cx| this.rotate(1, cx))),
+                    )
+                    .child(
                         icon_button("search", "Find (Ctrl+F)", look(self.search.open), t)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if this.search.open { this.close_search(window, cx) } else { this.find(window, cx) }
@@ -1598,7 +1681,7 @@ impl Viewer {
                         icon_button("settings", "Settings (Ctrl+,)", if self.settings_open { Look::On } else { Look::Normal }, t)
                             .on_click(cx.listener(|this, _, window, cx| this.toggle_settings(window, cx))),
                     ))
-                    .children(frame::buttons(false, window, t, cx)),
+                    .children(frame::buttons(false, window, t, cx, close)),
             );
         // Moving starts with the first movement rather than the click, so that double clicks still arrive.
         frame::title_bar(frame::round_top(bar, window), window)
@@ -1722,17 +1805,17 @@ impl Viewer {
         div().absolute().top(px(TOOLBAR)).bottom_0().w_full().occlude().bg(rgba(0x00000060)).flex().items_center().justify_center()
     }
 
+    fn panel(t: Theme) -> Div {
+        div().w(px(360.0)).p_5().flex().flex_col().gap_3().rounded(px(10.0)).bg(t.panel).shadow_xl()
+    }
+
+    fn panel_title(title: &'static str) -> Div {
+        div().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).child(title)
+    }
+
     fn password_panel(&self, wrong: bool, t: Theme, cx: &mut Context<Self>) -> Div {
-        let panel = div()
-            .w(px(360.0))
-            .p_5()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .rounded(px(10.0))
-            .bg(t.panel)
-            .shadow_xl()
-            .child(div().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).child("This PDF is locked"))
+        let panel = Self::panel(t)
+            .child(Self::panel_title("This PDF is locked"))
             .child(
                 div()
                     .text_color(t.faint)
@@ -1893,7 +1976,7 @@ impl Render for Viewer {
         let page = if self.sizes.is_empty() { 0 } else { self.current_page() };
         if page != self.shown_page {
             self.shown_page = page;
-            self.thumb_scroll.scroll_to_item(page, ScrollStrategy::Nearest);
+            self.show_thumb(page);
         }
         let label = if self.document.is_some() { (page + 1).to_string() } else { String::new() };
         if !self.page_field.read(cx).is_focused(window) && self.page_field.read(cx).text() != label {
@@ -1932,6 +2015,13 @@ impl Render for Viewer {
         });
         let password = self.password.as_ref().map(|p| p.wrong).map(|wrong| self.password_panel(wrong, t, cx));
 
+        let asking = self.versions.asking.is_some().then(|| self.save_panel(t, cx));
+        if self.unsaved != self.is_modified() {
+            self.unsaved = !self.unsaved;
+            window.set_window_edited(self.unsaved);
+            platform::set_unsaved(self.unsaved);
+        }
+
         let settings = (self.settings_open && password.is_none()).then(|| self.settings_panel(t, cx));
 
         let content = div()
@@ -1943,7 +2033,14 @@ impl Render for Viewer {
             .line_height(px(20.0))
             .text_color(t.text)
             .on_action(cx.listener(|this, _: &Open, window, cx| this.choose(window, cx)))
-            .on_action(|_: &Close, window, _| window.remove_window())
+            .on_action(cx.listener(|this, _: &Close, window, cx| this.unless_modified(edit::After::Close, window, cx)))
+            .on_action(cx.listener(|this, _: &Save, window, cx| this.save(false, None, window, cx)))
+            .on_action(cx.listener(|this, _: &SaveAs, window, cx| this.save(true, None, window, cx)))
+            .on_action(cx.listener(|this, _: &Undo, _, cx| this.undo(cx)))
+            .on_action(cx.listener(|this, _: &Redo, _, cx| this.redo(cx)))
+            .on_action(cx.listener(|this, _: &RotateRight, _, cx| this.rotate(1, cx)))
+            .on_action(cx.listener(|this, _: &RotateLeft, _, cx| this.rotate(-1, cx)))
+            .on_action(cx.listener(|this, _: &Confirm, window, cx| this.answer_save(window, cx)))
             .on_action(cx.listener(|this, _: &Print, _, cx| this.print(cx)))
             .on_action(cx.listener(|this, _: &Find, window, cx| this.find(window, cx)))
             .on_action(cx.listener(|this, _: &FindNext, _, cx| this.next_hit(true, cx)))
@@ -1973,6 +2070,9 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &LastPage, _, cx| this.nudge(0.0, f32::MAX, cx)))
             .on_action(cx.listener(|this, _: &ShowSettings, window, cx| this.toggle_settings(window, cx)))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
+                if this.versions.asking.is_some() {
+                    return this.answer_cancel(cx);
+                }
                 if this.settings_open {
                     return this.toggle_settings(window, cx);
                 }
@@ -2004,6 +2104,7 @@ impl Render for Viewer {
             .children(message)
             .children(settings)
             .children(password)
+            .children(asking)
             .when(self.drag.is_some(), |d| d.child(Self::follow_drag(cx)))
             .when(cx.has_active_drag(), |d| d.child(Self::catch_drop(cx)));
         frame::around(content, window, t)

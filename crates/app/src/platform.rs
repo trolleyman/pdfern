@@ -1,6 +1,8 @@
 //! Choosing, saving and printing files, which work differently on the desktop and the web.
 use gpui::{App, SharedString, Task};
-use std::path::PathBuf;
+use pdfern_pdf::Document;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// A file the user chose. There is no path on the web.
 pub struct Chosen {
@@ -9,13 +11,19 @@ pub struct Chosen {
     pub data: Vec<u8>,
 }
 
+/// Where a document was saved. There is no path on the web.
+pub struct Saved {
+    pub name: String,
+    pub path: Option<PathBuf>,
+}
+
 #[cfg(not(target_family = "wasm"))]
 mod desktop {
     use super::*;
     use pdfern_pdf::{Script, SystemFont, Wanted};
     use std::collections::BTreeMap;
-    use std::path::Path;
-    use std::sync::{Arc, LazyLock, Mutex};
+    use std::io::{Error, ErrorKind, Write};
+    use std::sync::{LazyLock, Mutex};
 
     pub fn read(path: &Path) -> Result<Chosen, SharedString> {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -36,6 +44,70 @@ mod desktop {
             }
         })
     }
+
+    /// The size and time of a file, by which to notice that another program changed it.
+    #[derive(PartialEq)]
+    pub struct Stamp(u64, Option<std::time::SystemTime>);
+
+    pub fn stamp(path: &Path) -> Option<Stamp> {
+        let about = std::fs::metadata(path).ok()?;
+        Some(Stamp(about.len(), about.modified().ok()))
+    }
+
+    /// Writes a file. One that exists is replaced in one step, so that it is never left half written.
+    fn write(path: &Path, data: &[u8]) -> std::io::Result<()> {
+        // A link stays a link.
+        let path = std::fs::canonicalize(path).unwrap_or(path.into());
+        let Ok(old) = std::fs::metadata(&path) else { return std::fs::write(path, data) };
+        if old.permissions().readonly() {
+            return Err(Error::new(ErrorKind::PermissionDenied, "it is read-only"));
+        }
+        let folder = path.parent().unwrap_or(Path::new("."));
+        let mut new = match tempfile::Builder::new().prefix(".pdfern-").tempfile_in(folder) {
+            Ok(new) => new,
+            // No new files are allowed there, but this one may still be.
+            Err(e) if e.kind() == ErrorKind::PermissionDenied => return std::fs::write(path, data),
+            Err(e) => return Err(e),
+        };
+        new.write_all(data)?;
+        new.as_file().set_permissions(old.permissions())?;
+        new.as_file().sync_all()?;
+        new.persist(path)?;
+        Ok(())
+    }
+
+    /// Saves to a file, or asks where if there is no path. `None` if the user cancelled.
+    pub fn save(
+        name: String,
+        folder: Option<PathBuf>,
+        path: Option<PathBuf>,
+        document: Arc<Document>,
+        cx: &App,
+    ) -> Task<Result<Option<Saved>, SharedString>> {
+        let asked = path.is_none().then(|| {
+            let folder = folder.and_then(|f| std::path::absolute(f).ok()).or_else(std::env::home_dir).unwrap_or("/".into());
+            cx.prompt_for_new_path(&folder, Some(&name))
+        });
+        cx.background_executor().spawn(async move {
+            let path = match (path, asked) {
+                (Some(path), _) => path,
+                (None, Some(asked)) => match asked.await {
+                    Ok(Ok(Some(path))) => path,
+                    Ok(Err(e)) => return Err(format!("Could not show the file chooser: {e}").into()),
+                    _ => return Ok(None),
+                },
+                (None, None) => return Ok(None),
+            };
+            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            match write(&path, &document.save()) {
+                Ok(()) => Ok(Some(Saved { name, path: Some(path) })),
+                Err(e) => Err(format!("Could not save {name}: {e}").into()),
+            }
+        })
+    }
+
+    /// The desktop asks when the window closes, so there is nothing to do.
+    pub fn set_unsaved(_: bool) {}
 
     /// Finds a font of the system for East Asian text whose document lacks one.
     pub fn system_font(wanted: Wanted) -> Option<SystemFont> {
@@ -88,12 +160,12 @@ mod desktop {
 
     /// Shows the print dialog of the system for a PDF.
     #[cfg(target_os = "linux")]
-    pub fn print(name: String, data: Vec<u8>, cx: &App) -> Task<Result<(), SharedString>> {
+    pub fn print(name: String, document: Arc<Document>, cx: &App) -> Task<Result<(), SharedString>> {
         use ashpd::desktop::print::{PrintOptions, PrintProxy};
-        use std::io::{Seek, Write};
+        use std::io::Seek;
         cx.background_executor().spawn(async move {
             let mut file = tempfile::tempfile().map_err(|e| format!("Could not print: {e}"))?;
-            file.write_all(&data).and_then(|_| file.rewind()).map_err(|e| format!("Could not print: {e}"))?;
+            file.write_all(&document.save_unlocked()).and_then(|_| file.rewind()).map_err(|e| format!("Could not print: {e}"))?;
             let shown = async {
                 let proxy = PrintProxy::new().await?;
                 proxy.print(None, &name, &file, PrintOptions::default()).await?.response()
@@ -107,7 +179,7 @@ mod desktop {
     }
 
     #[cfg(not(target_os = "linux"))]
-    pub fn print(_: String, _: Vec<u8>, _: &App) -> Task<Result<(), SharedString>> {
+    pub fn print(_: String, _: Arc<Document>, _: &App) -> Task<Result<(), SharedString>> {
         Task::ready(Err("Printing does not work on this system yet".into()))
     }
 }
@@ -151,6 +223,17 @@ mod web {
             frame.src = url;
             document.body.append(frame);
         }
+        export function save_file(name, data) {
+            const url = URL.createObjectURL(new Blob([data], { type: "application/pdf" }));
+            const link = document.createElement("a");
+            link.href = url;
+            link.download = name;
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(url), 60000);
+        }
+        export function set_unsaved(unsaved) {
+            window.onbeforeunload = unsaved ? (event) => event.preventDefault() : null;
+        }
         export function on_file_drop(callback) {
             addEventListener("drop", async (event) => {
                 const file = event.dataTransfer?.files[0];
@@ -163,6 +246,9 @@ mod web {
     extern "C" {
         fn choose_file(accept: &str) -> js_sys::Promise;
         fn print_pdf(data: &[u8]);
+        fn save_file(name: &str, data: &[u8]);
+        /// Whether the browser should ask before leaving the page.
+        pub fn set_unsaved(unsaved: bool);
         fn on_file_drop(callback: &Closure<dyn FnMut(String, Vec<u8>)>);
     }
 
@@ -179,9 +265,29 @@ mod web {
         })
     }
 
-    pub fn print(_: String, data: Vec<u8>, _: &App) -> Task<Result<(), SharedString>> {
-        print_pdf(&data);
+    pub fn print(_: String, document: Arc<Document>, _: &App) -> Task<Result<(), SharedString>> {
+        print_pdf(&document.save_unlocked());
         Task::ready(Ok(()))
+    }
+
+    /// Files have no path here, so none can be changed by others.
+    #[derive(PartialEq)]
+    pub struct Stamp;
+
+    pub fn stamp(_: &Path) -> Option<Stamp> {
+        None
+    }
+
+    /// Downloads the document.
+    pub fn save(
+        name: String,
+        _: Option<PathBuf>,
+        _: Option<PathBuf>,
+        document: Arc<Document>,
+        _: &App,
+    ) -> Task<Result<Option<Saved>, SharedString>> {
+        save_file(&name, &document.save());
+        Task::ready(Ok(Some(Saved { name, path: None })))
     }
 
     /// Calls `f` for every file dropped on the page.
