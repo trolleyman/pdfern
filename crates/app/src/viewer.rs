@@ -116,9 +116,18 @@ impl Search {
     }
 }
 
+/// What a drag selects: single, double and triple clicks.
+#[derive(Clone, Copy, PartialEq)]
+enum Unit {
+    Character,
+    Word,
+    Line,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Drag {
-    Select,
+    /// Selecting text in whole units, starting with this one.
+    Select(Unit, (Place, Place)),
     /// Dragging the scroll bar, holding it this far below its top.
     Scrollbar(f32),
 }
@@ -734,9 +743,19 @@ impl Viewer {
         start..end
     }
 
-    fn text_position(&self, p: Point<Pixels>) -> Option<Place> {
+    /// The start and end of the character position, word or line nearest to a point.
+    fn unit_at(&self, unit: Unit, p: Point<Pixels>) -> Option<(Place, Place)> {
         let (page, x, y) = self.point_on_page(p);
-        self.texts.get(&page).map(|t| (page, t.position(x, y)))
+        let text = self.texts.get(&page)?;
+        let range = match unit {
+            Unit::Character => {
+                let at = text.position(x, y);
+                at..at
+            }
+            Unit::Word => text.word(x, y),
+            Unit::Line => text.line(x, y),
+        };
+        Some(((page, range.start), (page, range.end)))
     }
 
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -758,15 +777,16 @@ impl Viewer {
             let (page, x, y) = self.point_on_page(e.position);
             let Some(text) = self.texts.get(&page) else { return };
             let position = (page, text.position(x, y));
-            let whole = |r: Range<usize>| Some(((page, r.start), (page, r.end)));
-            self.selection = match (e.click_count, self.selection) {
-                (2, _) if text.is_over(x, y) => whole(text.word(x, y)),
-                (3, _) if text.is_over(x, y) => whole(text.line(x, y)),
-                (_, Some((anchor, _))) if e.modifiers.shift => Some((anchor, position)),
-                _ => Some((position, position)),
+            let over = text.is_over(x, y);
+            let (unit, from) = match (e.click_count, self.selection) {
+                (2, _) if over => (Unit::Word, None),
+                (3.., _) if over => (Unit::Line, None),
+                (_, Some((anchor, _))) if e.modifiers.shift => (Unit::Character, Some((anchor, anchor))),
+                _ => (Unit::Character, Some((position, position))),
             };
-            if e.click_count == 1 {
-                self.drag = Some(Drag::Select);
+            if let Some(from) = from.or_else(|| self.unit_at(unit, e.position)) {
+                self.drag = Some(Drag::Select(unit, from));
+                self.update_drag();
             }
         }
         cx.notify();
@@ -862,9 +882,10 @@ impl Viewer {
 
     fn update_drag(&mut self) {
         match self.drag {
-            Some(Drag::Select) => {
-                if let (Some((anchor, _)), Some(head)) = (self.selection, self.text_position(self.mouse)) {
-                    self.selection = Some((anchor, head));
+            Some(Drag::Select(unit, from)) => {
+                if let Some(to) = self.unit_at(unit, self.mouse) {
+                    // What the drag started on stays selected in both directions.
+                    self.selection = Some(if to.0 < from.0 { (from.1, to.0) } else { (from.0, to.1.max(from.1)) });
                 }
             }
             Some(Drag::Scrollbar(grip)) => self.drag_scrollbar(self.local(self.mouse).1 - grip),
@@ -876,7 +897,7 @@ impl Viewer {
     fn autoscroll(&mut self, window: &mut Window) {
         let y = self.local(self.mouse).1;
         let past = if y < 0.0 { y } else { (y - self.view.1).max(0.0) };
-        if self.drag != Some(Drag::Select) || past == 0.0 {
+        if !matches!(self.drag, Some(Drag::Select(..))) || past == 0.0 {
             self.autoscrolled = None;
             return;
         }
@@ -1463,7 +1484,7 @@ impl Viewer {
             .bg(t.desk)
             .map(|d| match () {
                 _ if self.drag.is_none() && self.over_link.is_some() => d.cursor(CursorStyle::PointingHand),
-                _ if self.over_text || self.drag == Some(Drag::Select) => d.cursor(CursorStyle::IBeam),
+                _ if self.over_text || matches!(self.drag, Some(Drag::Select(..))) => d.cursor(CursorStyle::IBeam),
                 _ => d,
             })
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
