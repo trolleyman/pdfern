@@ -80,7 +80,8 @@ impl Settings {
 
     /// Applies the change to all windows, and stores it.
     pub fn change(cx: &mut App, f: impl FnOnce(&mut Settings)) -> Result<(), String> {
-        let mut settings = Self::of(cx).clone();
+        // Another window may have changed something else since.
+        let mut settings = store::load().map_or_else(|| Self::of(cx).clone(), |text| Self::read(&text));
         f(&mut settings);
         let text = settings.text();
         cx.set_global(settings);
