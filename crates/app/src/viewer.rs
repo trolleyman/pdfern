@@ -3,7 +3,7 @@ use crate::bench::Bench;
 use crate::field::{Field, FieldEvent};
 use crate::frame;
 use crate::platform::{self, Chosen};
-use crate::settings::{Appearance, Settings, Sidebar, Zoom};
+use crate::settings::{Appearance, SIDEBAR_WIDTH, SIDEBAR_WIDTHS, Settings, Sidebar, Zoom};
 use crate::style::{Look, Theme, bind, boxed, icon_button, options, text_button};
 use gpui::{prelude::FluentBuilder, *};
 use pdfern_pdf::{Bookmark, Document, Link, PageText, Target};
@@ -46,14 +46,12 @@ pub fn keys(cx: &App) -> Vec<KeyBinding> {
 }
 
 const TOOLBAR: f32 = 44.0;
-const SIDEBAR: f32 = 176.0;
-/// The sidebar's width while it shows bookmarks.
-const BOOKMARKS: f32 = 280.0;
 const GAP: f32 = 16.0;
 const SCROLLBAR: f32 = 12.0;
-/// The box each thumbnail fits in, and the height of its row.
-const THUMB: (f32, f32) = (120.0, 150.0);
-const THUMB_ROW: f32 = 190.0;
+/// How much of the sidebar's width is not for thumbnails, and of the height of each of its rows.
+const THUMB_MARGIN: (f32, f32) = (56.0, 40.0);
+/// How wide the edge of the sidebar is for the mouse.
+const EDGE: f32 = 6.0;
 /// Pixels per point at 100%.
 const FULL: f32 = 96.0 / 72.0;
 /// Bitmap memory to keep, for pages and for thumbnails.
@@ -149,6 +147,8 @@ enum Drag {
     Scrollbar(f32),
     /// The same for the sidebar's.
     SidebarScrollbar(f32),
+    /// Changing the width of the sidebar, holding it this far left of its edge.
+    SidebarEdge(f32),
 }
 
 pub struct Viewer {
@@ -188,6 +188,8 @@ pub struct Viewer {
     /// Changes with the document, so that late results for an old one are dropped.
     generation: u64,
     sidebar: bool,
+    /// The same for thumbnails and bookmarks, so that switching moves nothing.
+    sidebar_size: f32,
     thumb_scroll: UniformListScrollHandle,
     bookmark_scroll: UniformListScrollHandle,
     thumb_range: Range<usize>,
@@ -270,6 +272,7 @@ impl Viewer {
             clock: 0,
             generation: 0,
             sidebar: Settings::of(cx).sidebar == Sidebar::Shown,
+            sidebar_size: Settings::of(cx).sidebar_width,
             settings_open: false,
             thumb_scroll: UniformListScrollHandle::new(),
             bookmark_scroll: UniformListScrollHandle::new(),
@@ -483,11 +486,24 @@ impl Viewer {
     }
 
     fn sidebar_width(&self) -> f32 {
-        match () {
-            _ if !self.sidebar || self.document.is_none() => 0.0,
-            _ if self.show_bookmarks => BOOKMARKS,
-            _ => SIDEBAR,
-        }
+        // In a small window it takes at most half, but gets its size back when the window grows.
+        let size = self.sidebar_size.min(self.content.0 / 2.0);
+        if self.sidebar && self.document.is_some() { size } else { 0.0 }
+    }
+
+    /// Changes the width of the sidebar, keeping the same thumbnails in view.
+    fn resize_sidebar(&mut self, width: f32) {
+        let row = self.thumb_box().1 + THUMB_MARGIN.1;
+        self.sidebar_size = width.min(self.content.0 / 2.0).clamp(*SIDEBAR_WIDTHS.start(), *SIDEBAR_WIDTHS.end()).round();
+        let list = self.thumb_scroll.0.borrow().base_handle.clone();
+        let offset = list.offset();
+        list.set_offset(point(offset.x, offset.y * ((self.thumb_box().1 + THUMB_MARGIN.1) / row)));
+    }
+
+    /// The box each thumbnail fits in.
+    fn thumb_box(&self) -> (f32, f32) {
+        let width = (self.sidebar_width() - THUMB_MARGIN.0).max(40.0);
+        (width, width * 1.25)
     }
 
     /// The zoom to open a document with.
@@ -641,7 +657,8 @@ impl Viewer {
 
     fn thumb_scale(&self, page: usize) -> f32 {
         let (w, h) = self.sizes[page];
-        (THUMB.0 / w.max(1.0)).min(THUMB.1 / h.max(1.0)) * self.pixels
+        let most = self.thumb_box();
+        (most.0 / w.max(1.0)).min(most.1 / h.max(1.0)) * self.pixels
     }
 
     fn is_sharp(&self, page: usize) -> bool {
@@ -662,7 +679,8 @@ impl Viewer {
         jobs.extend(visible.clone().filter(|p| !page_ready(*p)).map(Job::Page));
         jobs.extend(visible.clone().filter(|p| page_ready(*p) && !self.is_sharp(*p)).map(Job::Detail));
         jobs.extend(visible.clone().filter(|p| !self.texts.contains_key(p)).map(Job::Text));
-        if self.sidebar {
+        // Until its size is settled, the old thumbnails are shown at the new size.
+        if self.sidebar && !matches!(self.drag, Some(Drag::SidebarEdge(_))) {
             let ready = |p: &usize| self.thumbs.get(p).is_some_and(|b| b.scale == self.thumb_scale(*p));
             jobs.extend(self.thumb_range.clone().filter(|p| *p < self.sizes.len() && !ready(p)).map(Job::Thumb));
         }
@@ -915,7 +933,9 @@ impl Viewer {
     }
 
     fn end_drag(&mut self, cx: &mut Context<Self>) {
-        self.drag = None;
+        if let Some(Drag::SidebarEdge(_)) = self.drag.take() {
+            self.keep_sidebar_size(cx);
+        }
         if let Some((link, _)) = self.pressed_link.take() {
             self.selection = None;
             self.follow(&link.target, cx);
@@ -940,6 +960,7 @@ impl Viewer {
                     list.set_offset(point(list.offset().x, -most * part.clamp(0.0, 1.0)));
                 }
             }
+            Some(Drag::SidebarEdge(grip)) => self.resize_sidebar(f32::from(self.mouse.x) + grip - self.corner.0),
             None => {}
         }
     }
@@ -1006,6 +1027,39 @@ impl Viewer {
     fn sidebar_scroll(&self) -> ScrollHandle {
         let list = if self.show_bookmarks { &self.bookmark_scroll } else { &self.thumb_scroll };
         list.0.borrow().base_handle.clone()
+    }
+
+    fn keep_sidebar_size(&mut self, cx: &mut Context<Self>) {
+        let width = self.sidebar_size;
+        if let Err(e) = Settings::change(cx, |s| s.sidebar_width = width) {
+            self.say(e, cx);
+        }
+    }
+
+    /// The edge of the sidebar, which can be dragged. A double click brings back the usual width.
+    fn draw_sidebar_edge(&self, cx: &mut Context<Self>) -> Div {
+        div()
+            .absolute()
+            .top_0()
+            .left(px(self.sidebar_width() - EDGE / 2.0))
+            .h_full()
+            .w(px(EDGE))
+            .cursor(CursorStyle::ResizeLeftRight)
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    if e.click_count == 2 {
+                        this.resize_sidebar(SIDEBAR_WIDTH);
+                        this.keep_sidebar_size(cx);
+                    } else {
+                        this.mouse = e.position;
+                        this.drag = Some(Drag::SidebarEdge(this.corner.0 + this.sidebar_width() - f32::from(e.position.x)));
+                    }
+                    cx.notify();
+                }),
+            )
     }
 
     fn draw_sidebar_scrollbar(&self, t: Theme, cx: &mut Context<Self>) -> Div {
@@ -1311,6 +1365,7 @@ impl Viewer {
         self.thumb_range = range.clone();
         self.request(cx);
         let clock = self.clock;
+        let most = self.thumb_box().1;
         let row = |page: usize| {
             let scale = self.thumb_scale(page) / self.pixels;
             let (w, h) = (self.sizes[page].0 * scale, self.sizes[page].1 * scale);
@@ -1322,7 +1377,7 @@ impl Viewer {
             div()
                 .id(page)
                 .w_full()
-                .h(px(THUMB_ROW))
+                .h(px(most + THUMB_MARGIN.1))
                 .pt_3()
                 .flex()
                 .flex_col()
@@ -1332,7 +1387,7 @@ impl Viewer {
                     this.go_to(page, cx);
                 }))
                 .child(
-                    div().h(px(THUMB.1)).flex().items_center().child(
+                    div().h(px(most)).flex().items_center().child(
                         div()
                             .w(px(w))
                             .h(px(h))
@@ -1935,7 +1990,17 @@ impl Render for Viewer {
                 this.dropping = e.drag(cx).paths().first().cloned();
             }))
             .child(self.toolbar(window, t, cx))
-            .child(div().flex_1().min_h_0().w_full().flex().children(sidebar).child(self.draw_pages(t, cx)))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .children(sidebar)
+                    .child(self.draw_pages(t, cx))
+                    .when(self.sidebar && self.document.is_some(), |d| d.child(self.draw_sidebar_edge(cx))),
+            )
             .children(message)
             .children(settings)
             .children(password)

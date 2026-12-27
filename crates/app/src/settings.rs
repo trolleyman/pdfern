@@ -35,17 +35,29 @@ pub struct Settings {
     pub zoom: Zoom,
     /// Whether the sidebar is there when the app starts.
     pub sidebar: Sidebar,
+    /// Set by dragging its edge.
+    pub sidebar_width: f32,
 }
+
+/// How wide the sidebar can be, and is at first.
+pub const SIDEBAR_WIDTHS: std::ops::RangeInclusive<f32> = 140.0..=480.0;
+pub const SIDEBAR_WIDTH: f32 = 200.0;
 
 impl Global for Settings {}
 
 impl Settings {
     fn read(text: &str) -> Settings {
-        Settings { appearance: Appearance::read(text), zoom: Zoom::read(text), sidebar: Sidebar::read(text) }
+        let width = text.lines().rev().find_map(|l| l.trim().strip_prefix("sidebar-width=")?.parse().ok());
+        Settings {
+            appearance: Appearance::read(text),
+            zoom: Zoom::read(text),
+            sidebar: Sidebar::read(text),
+            sidebar_width: width.filter(|w| SIDEBAR_WIDTHS.contains(w)).unwrap_or(SIDEBAR_WIDTH),
+        }
     }
 
     fn text(self) -> String {
-        self.appearance.line() + &self.zoom.line() + &self.sidebar.line()
+        self.appearance.line() + &self.zoom.line() + &self.sidebar.line() + &format!("sidebar-width={}\n", self.sidebar_width)
     }
 
     pub fn load(cx: &mut App) {
@@ -118,13 +130,15 @@ mod tests {
 
     #[test]
     fn reads_back_what_it_writes() {
-        let settings = Settings { appearance: Appearance::Dark, zoom: Zoom::Width, sidebar: Sidebar::Hidden };
+        let settings = Settings { appearance: Appearance::Dark, zoom: Zoom::Width, sidebar: Sidebar::Hidden, sidebar_width: 312.0 };
         assert_eq!(Settings::read(&settings.text()), settings);
     }
 
     #[test]
     fn uses_defaults_for_what_it_does_not_know() {
-        let settings = Settings::read("appearance=purple\nnonsense\nzoom=actual");
-        assert_eq!(settings, Settings { appearance: Appearance::System, zoom: Zoom::Actual, sidebar: Sidebar::Shown });
+        let settings = Settings::read("appearance=purple\nnonsense\nzoom=actual\nsidebar-width=1e9");
+        let expected =
+            Settings { appearance: Appearance::System, zoom: Zoom::Actual, sidebar: Sidebar::Shown, sidebar_width: SIDEBAR_WIDTH };
+        assert_eq!(settings, expected);
     }
 }
