@@ -17,7 +17,7 @@ For the web, run `scripts/build-web-app.sh` (needs the `wasm-bindgen` command, v
 | Step | What | State |
 | --- | --- | --- |
 | 1 | Viewer: open, thumbnails, bookmarks, links, search, select and copy, passwords, printing, settings | Done on Linux |
-| 2 | Saving PDFs, with undo | Done on Linux; being reviewed |
+| 2 | Saving PDFs, with undo | Done on Linux |
 | 3 | Marking up: see [below](#step-3-in-parts) | In progress |
 | 4 | Filling in forms (AcroForm; the older XFA format is left out) | Not started |
 | 5 | Moving, deleting and rotating pages, appending other PDFs | Not started |

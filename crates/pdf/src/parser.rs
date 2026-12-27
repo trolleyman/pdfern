@@ -2,7 +2,8 @@
 use crate::object::{Dict, Object};
 use std::sync::Arc;
 
-const MAX_DEPTH: u32 = 64;
+/// What is nested deeper than this is left out.
+const MAX_DEPTH: u32 = 256;
 
 pub fn is_space(b: u8) -> bool {
     matches!(b, 0 | 9 | 10 | 12 | 13 | 32)
@@ -119,6 +120,8 @@ impl<'a> Parser<'a> {
                             Item::Word(_) => {}
                         }
                     }
+                } else {
+                    self.skip_nested();
                 }
                 Item::Obj(Object::Array(Arc::new(out)))
             }
@@ -145,10 +148,36 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Goes to the end of an array or dictionary, after its opening bracket.
+    fn skip_nested(&mut self) {
+        let mut open = 1;
+        while open > 0 {
+            self.skip_space();
+            let Some(b) = self.peek() else { return };
+            let double = self.data.get(self.pos + 1) == Some(&b);
+            match b {
+                b'(' => drop(self.string()),
+                b'/' => drop(self.name()),
+                b'<' if !double => drop(self.hex_string()),
+                b'<' | b'[' => {
+                    open += 1;
+                    self.pos += if b == b'<' { 2 } else { 1 };
+                }
+                b'>' | b']' => {
+                    open -= 1;
+                    self.pos += if b == b'>' && double { 2 } else { 1 };
+                }
+                _ if [&b"endobj"[..], b"stream", b"endstream"].iter().any(|w| self.data[self.pos..].starts_with(w)) => return,
+                _ => self.pos += 1,
+            }
+        }
+    }
+
     /// Parses dictionary entries after the opening `<<`.
     fn dict(&mut self, depth: u32) -> Dict {
         let mut out = Dict::default();
         if depth >= MAX_DEPTH {
+            self.skip_nested();
             return out;
         }
         loop {

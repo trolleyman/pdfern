@@ -142,8 +142,7 @@ impl File {
             let mut dict = stream.dict.clone();
             let bytes = self.bytes(stream);
             let encrypted = match style.crypt {
-                Some((crypt, num, generation)) if !crypt.skips(&dict) => Some(crypt.encrypt_stream(num, generation, bytes)),
-                Some(_) => None,
+                Some((crypt, num, generation)) => crypt.encrypt_stream(num, generation, &dict, bytes),
                 None => {
                     if self.crypt.is_some() {
                         without_crypt(self, &mut dict);
@@ -265,6 +264,13 @@ impl File {
         let mut numbers = HashMap::new();
         let mut queue = VecDeque::new();
         let mut order = vec![];
+        if let Some(locks) = locks {
+            // Readers need what is in it before they can decrypt anything, so it refers to nothing.
+            numbers.insert(locks, 1);
+            order.push((locks, Object::Dict(self.locks.clone().into())));
+        } else if trailer.has("Encrypt") {
+            trailer.0.insert("Encrypt".into(), Object::Dict(self.locks.clone().into()));
+        }
         self.collect_dict(&trailer, &mut numbers, &mut queue);
         while let Some((num, object)) = queue.pop_front() {
             match &object {
@@ -335,5 +341,33 @@ mod tests {
         let again = Parser::new(&out, 0).object();
         assert_eq!(format!("{object:?}"), format!("{again:?}"));
         assert!(format!("{again:?}").contains("Ref(7, 0)"));
+    }
+
+    /// A file of one page without usable cross references.
+    fn damaged(middle: &str) -> File {
+        let page = |name: &str| format!("3 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]/{name} true>> endobj\n");
+        let start = "%PDF-1.7\n1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj\n2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj\n";
+        let text = format!("{start}{}{middle}trailer <</Root 1 0 R>>\n", page("Outer"));
+        File::open(text.into_bytes(), "").unwrap()
+    }
+
+    #[test]
+    fn repairs_keep_the_newest_objects() {
+        // A newer version of the page inside an object stream.
+        let page = "3 0 <</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]/New true>>";
+        let stream = format!("5 0 obj <</Type/ObjStm/N 1/First 4/Length {}>> stream\n{page}\nendstream endobj\n", page.len());
+        assert!(damaged(&stream).pages[0].dict.has("New"));
+        // An attached document with objects and a trailer of its own.
+        let inner = "3 0 obj <</Type/Page/Inner true>> endobj trailer <</Root 9 0 R>>";
+        let stream = format!("5 0 obj <</Length {}>> stream\n{inner}\nendstream endobj\n", inner.len());
+        assert!(damaged(&stream).pages[0].dict.has("Outer"));
+    }
+
+    #[test]
+    fn deep_nesting_does_not_spill() {
+        let source = format!("[{}(]){} /Next]", "[".repeat(900), "]".repeat(900));
+        let object = Parser::new(source.as_bytes(), 0).object();
+        let list = object.array().unwrap();
+        assert_eq!((list.len(), list[1].name()), (2, Some("Next")));
     }
 }

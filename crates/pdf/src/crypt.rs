@@ -24,6 +24,10 @@ pub struct Crypt {
     key: Vec<u8>,
     strings: Method,
     streams: Method,
+    /// For attached files.
+    files: Method,
+    /// Those that streams can choose by name.
+    named: Vec<(String, Method)>,
     encrypt_metadata: bool,
 }
 
@@ -108,8 +112,7 @@ impl Crypt {
         if dict.raw("Filter").name().is_some_and(|f| f != "Standard") {
             return Err("unsupported security handler");
         }
-        let method = |which: &str| {
-            let name = dict.raw(which).name().unwrap_or("Identity");
+        let by_name = |name: &str| {
             let filter = dict.raw("CF").dict().map(|d| d.raw(name).clone()).unwrap_or_default();
             match filter.dict().and_then(|d| d.raw("CFM").name().map(str::to_string)).as_deref() {
                 Some("V2") => Method::Rc4,
@@ -118,7 +121,11 @@ impl Crypt {
                 _ => Method::None,
             }
         };
+        let method = |which: &str| by_name(dict.raw(which).name().unwrap_or("Identity"));
         let (strings, streams) = if v >= 4 { (method("StrF"), method("StmF")) } else { (Method::Rc4, Method::Rc4) };
+        let files = if v >= 4 && dict.has("EFF") { method("EFF") } else { streams };
+        let names = dict.raw("CF").dict().map(|d| d.0.keys().map(|k| k.to_string()).collect()).unwrap_or_else(Vec::new);
+        let named = names.into_iter().map(|n| (by_name(&n), n)).map(|(m, n)| (n, m)).collect();
 
         let key = if r >= 5 {
             let ue = bytes("UE");
@@ -182,17 +189,26 @@ impl Crypt {
             };
             user_key(&pad(&password)).or_else(owner).ok_or(PASSWORD)?
         };
-        Ok(Crypt { key, strings, streams, encrypt_metadata })
+        Ok(Crypt { key, strings, streams, files, named, encrypt_metadata })
     }
 
-    /// Whether a stream is never encrypted.
-    pub fn skips(&self, dict: &Dict) -> bool {
-        let first_filter = match dict.raw("Filter") {
-            Object::Array(a) => a.first().and_then(Object::name),
-            o => o.name(),
+    /// How a stream is encrypted.
+    fn method_of(&self, dict: &Dict) -> Method {
+        let first = |key: &str| match dict.raw(key) {
+            Object::Array(a) => a.first().cloned().unwrap_or_default(),
+            o => o.clone(),
         };
-        let kind = dict.raw("Type").name();
-        kind == Some("XRef") || kind == Some("Metadata") && !self.encrypt_metadata || first_filter == Some("Crypt")
+        match dict.raw("Type").name() {
+            Some("XRef") => Method::None,
+            _ if first("Filter").name() == Some("Crypt") => {
+                let params = first("DecodeParms");
+                let name = params.dict().and_then(|d| d.raw("Name").name()).unwrap_or("Identity");
+                self.named.iter().find(|(n, _)| n == name).map_or(Method::None, |(_, method)| *method)
+            }
+            Some("Metadata") if !self.encrypt_metadata => Method::None,
+            Some("EmbeddedFile") => self.files,
+            _ => self.streams,
+        }
     }
 
     /// The key for one object.
@@ -220,8 +236,10 @@ impl Crypt {
         }
     }
 
-    pub fn encrypt_stream(&self, num: u32, generation: u16, data: &[u8]) -> Vec<u8> {
-        self.encrypt(self.streams, num, generation, data)
+    /// `None` if the stream stays as it is.
+    pub fn encrypt_stream(&self, num: u32, generation: u16, dict: &Dict, data: &[u8]) -> Option<Vec<u8>> {
+        let method = self.method_of(dict);
+        (method != Method::None).then(|| self.encrypt(method, num, generation, data))
     }
 
     pub fn encrypt_string(&self, num: u32, generation: u16, data: &[u8]) -> Vec<u8> {
@@ -246,8 +264,10 @@ impl Crypt {
         out
     }
 
-    pub fn stream(&self, num: u32, generation: u16, data: &[u8]) -> Vec<u8> {
-        self.apply(self.streams, num, generation, data)
+    /// `None` if the stream is not encrypted.
+    pub fn stream(&self, num: u32, generation: u16, dict: &Dict, data: &[u8]) -> Option<Vec<u8>> {
+        let method = self.method_of(dict);
+        (method != Method::None).then(|| self.apply(method, num, generation, data))
     }
 
     /// Decrypts every string inside `object`.

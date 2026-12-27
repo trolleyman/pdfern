@@ -39,6 +39,8 @@ pub struct File {
     xref: Arc<RwLock<Xref>>,
     pub trailer: Dict,
     pub(crate) crypt: Option<Arc<Crypt>>,
+    /// The encryption dictionary with everything in it, which is itself never encrypted.
+    pub(crate) locks: Dict,
     /// The cross references were unusable, so the file can not be added to.
     pub(crate) rebuilt: bool,
     /// New and changed objects by number, which replace those in the file.
@@ -47,9 +49,9 @@ pub struct File {
     cache: Arc<RwLock<HashMap<u32, Object>>>,
     unpacked: Arc<RwLock<HashMap<u32, Unpacked>>>,
     pub pages: Vec<Page>,
-    /// ICC profiles by object number, or `None` for those not worth applying.
     /// The first number not given to a new object in any version.
     numbers: Arc<AtomicU32>,
+    /// ICC profiles by object number, or `None` for those not worth applying.
     pub(crate) profiles: Arc<RwLock<HashMap<u32, Option<Arc<crate::color::Profile>>>>>,
 }
 
@@ -66,6 +68,7 @@ impl File {
             xref: Default::default(),
             trailer: Dict::default(),
             crypt: None,
+            locks: Dict::default(),
             rebuilt: false,
             changes: BTreeMap::new(),
             cache: Default::default(),
@@ -102,8 +105,13 @@ impl File {
         let encrypt = self.resolve(self.trailer.raw("Encrypt"));
         if let Some(dict) = encrypt.dict() {
             let resolved = Dict(dict.0.iter().map(|(k, v)| (k.clone(), self.resolve_deep(v, 4))).collect());
-            let id = self.get(&self.trailer, "ID");
-            let id = id.array().and_then(|a| a.first()).map(|o| self.resolve(o)).unwrap_or_default();
+            let ids = self.resolve_deep(self.trailer.raw("ID"), 2);
+            let id = ids.array().and_then(|a| a.first()).cloned().unwrap_or_default();
+            // Elsewhere, its strings would be taken for encrypted ones.
+            if ids.array().is_some() {
+                self.trailer.0.insert("ID".into(), ids);
+            }
+            self.locks = resolved.clone();
             self.crypt = Some(Crypt::new(&resolved, id.str().unwrap_or_default(), password)?.into());
             self.clear_caches();
         }
@@ -122,6 +130,9 @@ impl File {
             Object::Dict(d) if depth > 0 => Object::Dict(
                 Dict(d.0.iter().map(|(k, v)| (k.clone(), self.resolve_deep(v, depth - 1))).collect()).into(),
             ),
+            Object::Array(a) if depth > 0 => {
+                Object::Array(a.iter().map(|v| self.resolve_deep(v, depth - 1)).collect::<Vec<_>>().into())
+            }
             _ => o,
         }
     }
@@ -141,10 +152,24 @@ impl File {
         let (mut xref, mut trailer, mut seen) = (Xref::new(), None, HashSet::new());
         loop {
             if seen.insert(next) {
-                let dict = self.read_section(next, &mut xref)?;
-                // Popped in reverse, so the hybrid stream is read before older sections.
+                let mut section = Xref::new();
+                let dict = self.read_section(next, &mut section)?;
+                if let Some(offset) = dict.raw("XRefStm").int().and_then(|o| usize::try_from(o).ok())
+                    && seen.insert(offset)
+                {
+                    // Objects that older readers should not see are free in the table and only used here.
+                    let mut hidden = Xref::new();
+                    self.read_section(offset, &mut hidden)?;
+                    for (num, entry) in hidden {
+                        if matches!(section.get(&num), None | Some(Entry::Free)) {
+                            section.insert(num, entry);
+                        }
+                    }
+                }
+                for (num, entry) in section {
+                    xref.entry(num).or_insert(entry);
+                }
                 queue.extend(dict.raw("Prev").int());
-                queue.extend(dict.raw("XRefStm").int());
                 trailer.get_or_insert(dict);
             }
             match queue.pop() {
@@ -220,55 +245,82 @@ impl File {
 
     /// Finds objects by scanning the whole file, for when the cross references are unusable.
     fn rebuild(&mut self, password: &str) {
-        let mut xref = Xref::new();
-        let mut trailer = Dict::default();
-        let mut packed = Vec::new();
-        let mut catalog = None;
         let data = &self.data.clone();
+        let next_header = |pos: &mut usize| {
+            while let Some(at) = find(data, b"obj", *pos) {
+                *pos = at + 3;
+                if !data[..at].ends_with(b"end")
+                    && let Some(header) = header_before(data, at)
+                {
+                    return Some(header);
+                }
+            }
+            None
+        };
+        // First everything that looks like an object, by which to find the lengths of streams.
         let mut pos = 0;
-        while let Some(at) = find(data, b"obj", pos) {
-            pos = at + 3;
-            if data[..at].ends_with(b"end") {
-                continue;
-            }
-            if let Some((num, start)) = header_before(data, at) {
-                xref.insert(num, Entry::Offset(start));
-            }
+        while let Some((num, start)) = next_header(&mut pos) {
+            self.xref.write().unwrap().insert(num, Entry::Offset(start));
         }
-        *self.xref.write().unwrap() = xref;
         self.crypt = None;
         self.clear_caches();
-        let mut nums: Vec<u32> = self.xref.read().unwrap().keys().copied().collect();
-        nums.sort();
-        for num in nums {
-            let object = self.object(num);
+
+        // Then again without looking inside streams, as an attached document has objects of its own. The last one counts.
+        let mut places: HashMap<u32, usize> = HashMap::new();
+        let mut trailers: Vec<(usize, Dict)> = vec![];
+        let mut packed = vec![];
+        let mut catalog = None;
+        let mut streams: Vec<std::ops::Range<usize>> = vec![];
+        pos = 0;
+        while let Some((num, start)) = next_header(&mut pos) {
+            places.insert(num, start);
+            let Some((_, _, object)) = self.parse_at(start, 0) else { continue };
             let Some(dict) = object.dict() else { continue };
             match dict.raw("Type").name() {
                 Some("Catalog") => catalog = Some(num),
-                Some("ObjStm") => packed.push(num),
-                Some("XRef") => {
-                    for (k, v) in &dict.0 {
-                        if matches!(&**k, "Root" | "Encrypt" | "ID" | "Info") {
-                            trailer.0.insert(k.clone(), v.clone());
-                        }
-                    }
-                }
+                Some("ObjStm") => packed.push((start, num)),
+                Some("XRef") => trailers.push((start, dict.clone())),
                 _ => {}
             }
-        }
-        pos = 0;
-        while let Some(at) = find(&self.data, b"trailer", pos) {
-            pos = at + 7;
-            if let Some(d) = Parser::new(&self.data, pos).object().dict() {
-                trailer.0.extend(d.0.iter().map(|(k, v)| (k.clone(), v.clone())));
+            if let Object::Stream(stream) = &object
+                && let Data::File(range) = &stream.data
+                && self.get(dict, "Length").int() == Some(range.len() as i64)
+            {
+                streams.push(range.clone());
+                pos = pos.max(range.end);
             }
+        }
+        *self.xref.write().unwrap() = places.iter().map(|(num, start)| (*num, Entry::Offset(*start))).collect();
+        self.clear_caches();
+        pos = 0;
+        while let Some(at) = find(data, b"trailer", pos) {
+            pos = at + 7;
+            let after = streams.partition_point(|r| r.end <= at);
+            if streams.get(after).is_none_or(|r| r.start > at)
+                && let Some(d) = Parser::new(data, pos).object().dict()
+            {
+                trailers.push((at, d.clone()));
+            }
+        }
+        trailers.sort_by_key(|t| t.0);
+        let mut trailer = Dict::default();
+        for (_, dict) in trailers {
+            let wanted = |k: &str| matches!(k, "Root" | "Encrypt" | "ID" | "Info" | "Size");
+            trailer.0.extend(dict.0.into_iter().filter(|(k, _)| wanted(k)));
         }
         // Object streams may be encrypted, so set that up before unpacking them.
         self.trailer = trailer;
         let _ = self.load(password);
-        for stream in packed {
+        for (start, stream) in packed {
+            // Replaced by a later object with the same number.
+            if places.get(&stream) != Some(&start) {
+                continue;
+            }
             for (i, (num, _)) in self.unpack(stream).map(|u| u.1.clone()).unwrap_or_default().into_iter().enumerate() {
-                self.xref.write().unwrap().entry(num).or_insert(Entry::Packed(stream, i));
+                if places.get(&num).is_none_or(|place| *place < start) {
+                    places.insert(num, start);
+                    self.xref.write().unwrap().insert(num, Entry::Packed(stream, i));
+                }
             }
         }
         self.clear_caches();
@@ -344,12 +396,14 @@ impl File {
         let right = |num: u32, offset: usize| {
             exact(offset) && Parser::new(&self.data, offset).object_header().is_some_and(|(n, _)| n == num)
         };
-        !self.rebuilt
-            && self.start().is_some_and(exact)
-            && self.xref.read().unwrap().iter().all(|(num, entry)| match entry {
-                Entry::Offset(offset) => right(*num, *offset),
-                _ => true,
-            })
+        if self.rebuilt || !self.start().is_some_and(exact) {
+            return false;
+        }
+        let entries = self.xref.read().unwrap().clone();
+        let wrong = entries.iter().filter(|(num, entry)| matches!(entry, Entry::Offset(offset) if !right(**num, *offset)));
+        let wrong: Vec<u32> = wrong.map(|(num, _)| *num).take(20).collect();
+        // Entries of objects that are nowhere in the file do no harm.
+        wrong.len() < 20 && wrong.iter().all(|num| self.search(*num, 0).is_none())
     }
 
     /// Whether adding to the file has to keep what is there, because it is signed.
@@ -357,6 +411,8 @@ impl File {
         let root = self.get(&self.trailer, "Root");
         let form = root.dict().map(|r| self.get(r, "AcroForm")).unwrap_or_default();
         form.dict().and_then(|f| self.get(f, "SigFlags").int()).is_some_and(|f| f & 1 != 0)
+            || root.dict().is_some_and(|r| r.has("Perms"))
+            || find(&self.data, b"/ByteRange", 0).is_some()
     }
 
     /// The first number that no object has.
@@ -433,10 +489,7 @@ impl File {
         }
         let object = crypt.strings(num, generation, object);
         let Object::Stream(s) = &object else { return object };
-        if crypt.skips(&s.dict) {
-            return object;
-        }
-        let data = crypt.stream(num, generation, self.bytes(s));
+        let Some(data) = crypt.stream(num, generation, &s.dict, self.bytes(s)) else { return object };
         Object::Stream(Stream { dict: s.dict.clone(), data: Data::Owned(data.into()) }.into())
     }
 
