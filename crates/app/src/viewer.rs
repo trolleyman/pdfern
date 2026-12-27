@@ -1,0 +1,1344 @@
+//! The main window: page view, thumbnails, search, selection and the toolbar.
+use crate::bench::Bench;
+use crate::field::{Field, FieldEvent};
+use crate::platform::{self, Chosen};
+use crate::style::{Theme, bind, boxed, icon_button, text_button};
+use gpui::{prelude::FluentBuilder, *};
+use pdfern_pdf::{Document, PageText};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::Range;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+actions!(
+    pdfern,
+    [
+        Open, Print, Find, FindNext, FindPrevious, CopyText, SelectAll, ZoomIn, ZoomOut, ActualSize, FitWidth, ToggleSidebar,
+        LineUp, LineDown, ScrollLeft, ScrollRight, PageUp, PageDown, FirstPage, LastPage, Dismiss
+    ]
+);
+
+pub fn keys(cx: &App) -> Vec<KeyBinding> {
+    macro_rules! bind {
+        ($context:expr, $($key:literal $action:ident),* $(,)?) => { vec![$(bind($key, Box::new($action), $context, cx)),*] };
+    }
+    let mut keys = bind![
+        None, "secondary-o" Open, "secondary-p" Print, "secondary-f" Find, "secondary-g" FindNext,
+        "secondary-shift-g" FindPrevious, "f3" FindNext, "shift-f3" FindPrevious, "secondary-=" ZoomIn,
+        "secondary-+" ZoomIn, "secondary--" ZoomOut, "secondary-0" ActualSize, "secondary-1" ActualSize,
+        "secondary-2" FitWidth, "f4" ToggleSidebar,
+    ];
+    keys.extend(bind![
+        Some("Pages"), "secondary-c" CopyText, "secondary-a" SelectAll, "up" LineUp, "down" LineDown,
+        "left" ScrollLeft, "right" ScrollRight, "pageup" PageUp, "pagedown" PageDown, "shift-space" PageUp,
+        "space" PageDown, "home" FirstPage, "end" LastPage, "secondary-home" FirstPage, "secondary-end" LastPage,
+        "escape" Dismiss,
+    ]);
+    keys
+}
+
+const TOOLBAR: f32 = 44.0;
+const SIDEBAR: f32 = 176.0;
+const GAP: f32 = 16.0;
+const SCROLLBAR: f32 = 12.0;
+/// The box each thumbnail fits in, and the height of its row.
+const THUMB: (f32, f32) = (120.0, 150.0);
+const THUMB_ROW: f32 = 190.0;
+/// Pixels per point at 100%.
+const FULL: f32 = 96.0 / 72.0;
+/// Bitmap memory to keep, for pages and for thumbnails.
+const PAGE_CACHE: usize = 256 << 20;
+const THUMB_CACHE: usize = 48 << 20;
+/// Pages that would need more pixels than this get a sharper bitmap of just the visible part.
+const MAX_PIXELS: f32 = 12e6;
+/// Renders to run at once. On the web they run on the main thread, one between frames.
+const JOBS: usize = if cfg!(target_family = "wasm") { 1 } else { 4 };
+
+struct Bitmap {
+    image: Arc<RenderImage>,
+    /// Pixels per point.
+    scale: f32,
+    /// The part of the page shown, in pixels at `scale`: x, y, width, height.
+    area: [u32; 4],
+    used: u64,
+}
+
+impl Bitmap {
+    fn bytes(&self) -> usize {
+        self.area[2] as usize * self.area[3] as usize * 4
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Job {
+    Page(usize),
+    /// The visible part of a page that is too large to render whole.
+    Detail(usize),
+    Thumb(usize),
+    Text(usize),
+}
+
+enum Done {
+    Bitmap(Bitmap),
+    Text(PageText),
+    Failed,
+}
+
+/// A place between two characters: page, then position on it.
+type Place = (usize, usize);
+
+struct Password {
+    file: Option<(String, Option<PathBuf>, Vec<u8>)>,
+    wrong: bool,
+}
+
+#[derive(Default)]
+struct Search {
+    open: bool,
+    hits: BTreeMap<usize, Vec<Range<usize>>>,
+    /// The page and index of the hit being shown.
+    current: Option<(usize, usize)>,
+    running: Option<Task<()>>,
+}
+
+impl Search {
+    fn count(&self) -> usize {
+        self.hits.values().map(Vec::len).sum()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Drag {
+    Select,
+    /// Dragging the scroll bar, holding it this far below its top.
+    Scrollbar(f32),
+}
+
+pub struct Viewer {
+    focus: FocusHandle,
+    document: Option<Arc<Document>>,
+    name: SharedString,
+    path: Option<PathBuf>,
+    message: Option<SharedString>,
+    password: Option<Password>,
+    password_field: Entity<Field>,
+    /// Page sizes in points, and the top of each page without gaps.
+    sizes: Vec<(f32, f32)>,
+    tops: Vec<f32>,
+    widest: f32,
+    /// Logical pixels per point.
+    pub zoom: f32,
+    fit_width: bool,
+    scroll: (f32, f32),
+    /// The size of the page area, as of the last frame.
+    view: (f32, f32),
+    pixels: f32,
+    pages: HashMap<usize, Bitmap>,
+    details: HashMap<usize, Bitmap>,
+    thumbs: HashMap<usize, Bitmap>,
+    texts: HashMap<usize, Arc<PageText>>,
+    pending: HashSet<Job>,
+    failed: HashSet<Job>,
+    retired: Vec<Arc<RenderImage>>,
+    clock: u64,
+    /// Changes with the document, so that late results for an old one are dropped.
+    generation: u64,
+    sidebar: bool,
+    thumb_scroll: UniformListScrollHandle,
+    thumb_range: Range<usize>,
+    shown_page: usize,
+    page_field: Entity<Field>,
+    search_field: Entity<Field>,
+    search: Search,
+    selection: Option<(Place, Place)>,
+    drag: Option<Drag>,
+    mouse: Point<Pixels>,
+    over_text: bool,
+    pub bench: Option<Bench>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Viewer {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let page_field = cx.new(|cx| Field::new("", cx));
+        let search_field = cx.new(|cx| Field::new("Find in document", cx));
+        let password_field = cx.new(|cx| {
+            let mut field = Field::new("Password", cx);
+            field.masked = true;
+            field
+        });
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        let subscriptions = vec![
+            cx.subscribe_in(&page_field, window, Self::page_field_event),
+            cx.subscribe_in(&search_field, window, Self::search_event),
+            cx.subscribe_in(&password_field, window, Self::password_event),
+            cx.observe_window_appearance(window, |_, _, cx| cx.notify()),
+        ];
+        Viewer {
+            focus,
+            document: None,
+            name: "".into(),
+            path: None,
+            message: None,
+            password: None,
+            password_field,
+            sizes: vec![],
+            tops: vec![],
+            widest: 0.0,
+            zoom: FULL,
+            fit_width: false,
+            scroll: (0.0, 0.0),
+            view: (0.0, 0.0),
+            pixels: 1.0,
+            pages: HashMap::new(),
+            details: HashMap::new(),
+            thumbs: HashMap::new(),
+            texts: HashMap::new(),
+            pending: HashSet::new(),
+            failed: HashSet::new(),
+            retired: vec![],
+            clock: 0,
+            generation: 0,
+            sidebar: true,
+            thumb_scroll: UniformListScrollHandle::new(),
+            thumb_range: 0..0,
+            shown_page: 0,
+            page_field,
+            search_field,
+            search: Search::default(),
+            selection: None,
+            drag: None,
+            mouse: Point::default(),
+            over_text: false,
+            bench: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    // Opening
+
+    fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = platform::choose(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let chosen = chosen.await;
+            let _ = this.update_in(cx, |this, window, cx| match chosen {
+                Ok(Some(file)) => this.load(file, window, cx),
+                Ok(None) => {}
+                Err(e) => this.say(e, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn say(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.message = Some(message.into());
+        cx.notify();
+    }
+
+    pub fn load(&mut self, file: Chosen, window: &mut Window, cx: &mut Context<Self>) {
+        self.try_open(file.name, file.path, file.data, String::new(), window, cx);
+    }
+
+    fn try_open(
+        &mut self,
+        name: String,
+        path: Option<PathBuf>,
+        data: Vec<u8>,
+        password: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let task = cx.background_executor().spawn(async move {
+            // Opening takes the data, so keep a copy in case it needs a password.
+            let encrypted = data.windows(8).any(|w| w == b"/Encrypt");
+            let copy = if encrypted { data.clone() } else { vec![] };
+            (Document::open_with_password(data, &password), copy, password)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (result, data, password) = task.await;
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(document) => {
+                    this.name = name.into();
+                    this.path = path;
+                    this.password = None;
+                    this.message = None;
+                    window.set_window_title(&format!("{} - PDFern", this.name));
+                    this.show(document, window, cx);
+                }
+                Err(e) if e.needs_password() => {
+                    this.password = Some(Password { file: Some((name, path, data)), wrong: !password.is_empty() });
+                    this.password_field.update(cx, |f, cx| {
+                        f.set_text("", cx);
+                        f.take_focus(window, cx);
+                    });
+                    cx.notify();
+                }
+                Err(e) => this.say(format!("Could not open {name}: {}", e.0), cx),
+            });
+        })
+        .detach();
+    }
+
+    fn show(&mut self, document: Document, window: &mut Window, cx: &mut Context<Self>) {
+        self.generation += 1;
+        self.sizes = (0..document.page_count()).map(|i| document.page_size(i)).collect();
+        let mut top = 0.0;
+        self.tops = Vec::with_capacity(self.sizes.len());
+        for size in &self.sizes {
+            self.tops.push(top);
+            top += size.1;
+        }
+        self.widest = self.sizes.iter().map(|s| s.0).fold(0.0, f32::max);
+        self.document = Some(Arc::new(document));
+        let bitmaps = self.pages.drain().chain(self.details.drain()).chain(self.thumbs.drain());
+        self.retired.extend(bitmaps.map(|(_, b)| b.image));
+        self.texts.clear();
+        self.pending.clear();
+        self.failed.clear();
+        self.selection = None;
+        self.drag = None;
+        self.search = Search::default();
+        self.scroll = (0.0, 0.0);
+        self.fit_width = false;
+        self.zoom = self.width_zoom().min(FULL);
+        self.thumb_scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn password_event(&mut self, _: &Entity<Field>, event: &FieldEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            FieldEvent::Enter { .. } => self.unlock(window, cx),
+            FieldEvent::Escape => self.close_password(window, cx),
+            FieldEvent::Changed => {}
+        }
+    }
+
+    fn unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let password = self.password_field.read(cx).text().to_string();
+        if password.is_empty() {
+            return;
+        }
+        if let Some((name, path, data)) = self.password.as_mut().and_then(|p| p.file.take()) {
+            self.try_open(name, path, data, password, window, cx);
+        }
+    }
+
+    fn close_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.password = None;
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn print(&mut self, cx: &mut Context<Self>) {
+        let Some(document) = &self.document else { return };
+        let done = platform::print(self.name.to_string(), document.data().to_vec(), cx);
+        cx.spawn(async move |this, cx| {
+            if let Err(e) = done.await {
+                let _ = this.update(cx, |this, cx| this.say(e, cx));
+            }
+        })
+        .detach();
+    }
+
+    // Where things are
+
+    fn top(&self, page: usize) -> f32 {
+        self.tops[page] * self.zoom + (page + 1) as f32 * GAP
+    }
+
+    fn height(&self) -> f32 {
+        self.sizes.last().map_or(0.0, |s| self.top(self.sizes.len() - 1) + s.1 * self.zoom + GAP)
+    }
+
+    fn page_at(&self, y: f32) -> usize {
+        let (mut low, mut high) = (0, self.sizes.len());
+        while high - low > 1 {
+            let middle = (low + high) / 2;
+            if self.top(middle) <= y { low = middle } else { high = middle }
+        }
+        low
+    }
+
+    fn visible(&self) -> Range<usize> {
+        if self.sizes.is_empty() {
+            return 0..0;
+        }
+        self.page_at(self.scroll.1)..self.page_at(self.scroll.1 + self.view.1) + 1
+    }
+
+    /// The page in the middle of the view.
+    fn current_page(&self) -> usize {
+        self.page_at(self.scroll.1 + self.view.1 / 2.0)
+    }
+
+    /// The left and top of a page within the view, on whole device pixels so it stays sharp.
+    fn place(&self, page: usize) -> (f32, f32) {
+        let snap = |v: f32| (v * self.pixels).round() / self.pixels;
+        let x = (self.view.0 - self.sizes[page].0 * self.zoom) / 2.0 - self.scroll.0;
+        (snap(x), snap(self.top(page) - self.scroll.1))
+    }
+
+    fn origin(&self) -> (f32, f32) {
+        (if self.sidebar { SIDEBAR } else { 0.0 }, TOOLBAR)
+    }
+
+    /// A window position within the page area.
+    fn local(&self, p: Point<Pixels>) -> (f32, f32) {
+        let o = self.origin();
+        (f32::from(p.x) - o.0, f32::from(p.y) - o.1)
+    }
+
+    /// The page nearest to a window position, and the point on it.
+    fn point_on_page(&self, p: Point<Pixels>) -> (usize, f32, f32) {
+        let (x, y) = self.local(p);
+        let page = self.page_at(self.scroll.1 + y.clamp(0.0, self.view.1));
+        let (left, top) = self.place(page);
+        (page, (x - left) / self.zoom, (y - top) / self.zoom)
+    }
+
+    pub fn scroll_to(&mut self, x: f32, y: f32) {
+        let spare = ((self.widest * self.zoom + 2.0 * GAP - self.view.0) / 2.0).max(0.0);
+        self.scroll = (x.clamp(-spare, spare), y.clamp(0.0, (self.height() - self.view.1).max(0.0)));
+    }
+
+    pub fn scroll_by(&mut self, x: f32, y: f32) {
+        self.scroll_to(self.scroll.0 + x, self.scroll.1 + y);
+    }
+
+    /// Zooms while keeping the document point under `y`, in the middle of the view, in place.
+    pub fn zoom_to(&mut self, zoom: f32, y: f32) {
+        self.zoom_about(zoom, self.view.0 / 2.0, y);
+    }
+
+    /// Zooms while keeping the document point under a point of the view in place.
+    fn zoom_about(&mut self, zoom: f32, x: f32, y: f32) {
+        if self.sizes.is_empty() {
+            return;
+        }
+        let zoom = zoom.clamp(0.1, 64.0 / 3.0);
+        let page = self.page_at(self.scroll.1 + y);
+        let within = (self.scroll.1 + y - self.top(page)) / self.zoom;
+        let x = x - self.view.0 / 2.0;
+        let x = (self.scroll.0 + x) * zoom / self.zoom - x;
+        self.zoom = zoom;
+        self.scroll_to(x, self.top(page) + within * zoom - y);
+    }
+
+    /// The zoom at which the widest page fills the view.
+    fn width_zoom(&self) -> f32 {
+        ((self.view.0 - 2.0 * GAP - 2.0 * SCROLLBAR) / self.widest.max(1.0)).clamp(0.1, 8.0)
+    }
+
+    fn zoom_step(&mut self, up: bool, cx: &mut Context<Self>) {
+        const STEPS: [f32; 17] =
+            [0.1, 0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 16.0];
+        let now = self.zoom / FULL;
+        let step = if up {
+            STEPS.iter().find(|s| **s > now * 1.01)
+        } else {
+            STEPS.iter().rev().find(|s| **s < now * 0.99)
+        };
+        if let Some(step) = step {
+            self.fit_width = false;
+            self.zoom_to(step * FULL, self.view.1 / 2.0);
+            cx.notify();
+        }
+    }
+
+    fn go_to(&mut self, page: usize, cx: &mut Context<Self>) {
+        if page < self.sizes.len() {
+            self.scroll_to(self.scroll.0, self.top(page) - GAP / 2.0);
+            cx.notify();
+        }
+    }
+
+    // Rendering and text in the background
+
+    fn detail_area(&self, page: usize) -> Option<(f32, [u32; 4])> {
+        let scale = self.zoom * self.pixels;
+        if self.page_scale(page) >= scale {
+            return None;
+        }
+        let (left, top) = self.place(page);
+        let (w, h) = (self.sizes[page].0 * scale, self.sizes[page].1 * scale);
+        let side = |start: f32, view: f32, whole: f32| {
+            let a = (-start * self.pixels).max(0.0);
+            let b = ((view - start) * self.pixels).min(whole);
+            (a.floor(), b.ceil())
+        };
+        let (x, y) = (side(left, self.view.0, w), side(top, self.view.1, h));
+        (x.1 > x.0 && y.1 > y.0).then(|| (scale, [x.0 as u32, y.0 as u32, (x.1 - x.0) as u32, (y.1 - y.0) as u32]))
+    }
+
+    /// The scale to render a whole page at.
+    fn page_scale(&self, page: usize) -> f32 {
+        let (w, h) = self.sizes[page];
+        (self.zoom * self.pixels).min((MAX_PIXELS / (w * h).max(1.0)).sqrt())
+    }
+
+    fn thumb_scale(&self, page: usize) -> f32 {
+        let (w, h) = self.sizes[page];
+        (THUMB.0 / w.max(1.0)).min(THUMB.1 / h.max(1.0)) * self.pixels
+    }
+
+    fn is_sharp(&self, page: usize) -> bool {
+        self.pages.get(&page).is_some_and(|b| b.scale == self.page_scale(page))
+            && self.detail_area(page).is_none_or(|(scale, area)| self.details.get(&page).is_some_and(|b| covers(b, scale, area)))
+    }
+
+    pub fn all_sharp(&self) -> bool {
+        self.visible().all(|p| self.is_sharp(p))
+    }
+
+    /// Starts whatever work matters most, up to the limit.
+    fn request(&mut self, cx: &mut Context<Self>) {
+        let Some(document) = self.document.clone() else { return };
+        let visible = self.visible();
+        let mut jobs: Vec<Job> = vec![];
+        let page_ready = |p: usize| self.pages.get(&p).is_some_and(|b| b.scale == self.page_scale(p));
+        jobs.extend(visible.clone().filter(|p| !page_ready(*p)).map(Job::Page));
+        jobs.extend(visible.clone().filter(|p| page_ready(*p) && !self.is_sharp(*p)).map(Job::Detail));
+        jobs.extend(visible.clone().filter(|p| !self.texts.contains_key(p)).map(Job::Text));
+        if self.sidebar {
+            let ready = |p: &usize| self.thumbs.get(p).is_some_and(|b| b.scale == self.thumb_scale(*p));
+            jobs.extend(self.thumb_range.clone().filter(|p| *p < self.sizes.len() && !ready(p)).map(Job::Thumb));
+        }
+        let next = visible.end..(visible.end + 2).min(self.sizes.len());
+        let before = visible.start.saturating_sub(1)..visible.start;
+        jobs.extend(next.chain(before).filter(|p| !page_ready(*p)).map(Job::Page));
+
+        for job in jobs {
+            if self.pending.len() >= JOBS {
+                break;
+            }
+            if self.failed.contains(&job) || !self.pending.insert(job) {
+                continue;
+            }
+            let document = document.clone();
+            let whole = |page: usize, scale: f32| {
+                let side = |v: f32| (v * scale).round().max(1.0) as u32;
+                (page, scale, [0, 0, side(self.sizes[page].0), side(self.sizes[page].1)])
+            };
+            let bitmap = match job {
+                Job::Page(p) => Some(whole(p, self.page_scale(p))),
+                Job::Thumb(p) => Some(whole(p, self.thumb_scale(p))),
+                Job::Detail(p) => self.detail_area(p).map(|(scale, area)| (p, scale, area)),
+                Job::Text(_) => None,
+            };
+            let task = cx.background_executor().spawn(async move {
+                if let Job::Text(page) = job {
+                    return Done::Text(document.page_text(page));
+                }
+                let render = || {
+                    let (page, scale, area) = bitmap?;
+                    let mut r = document.render_area(page, scale, area).ok()?;
+                    // GPUI wants BGRA.
+                    r.rgba.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
+                    let frame = image::Frame::new(image::RgbaImage::from_raw(r.width, r.height, r.rgba)?);
+                    Some(Bitmap { image: Arc::new(RenderImage::new([frame])), scale, area, used: 0 })
+                };
+                render().map_or(Done::Failed, Done::Bitmap)
+            });
+            let generation = self.generation;
+            cx.spawn(async move |this, cx| {
+                let done = task.await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.generation != generation {
+                        return;
+                    }
+                    this.pending.remove(&job);
+                    this.finish(job, done);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    }
+
+    fn finish(&mut self, job: Job, done: Done) {
+        self.clock += 1;
+        match (job, done) {
+            (Job::Text(page), Done::Text(text)) => {
+                self.texts.insert(page, Arc::new(text));
+            }
+            (_, Done::Bitmap(mut bitmap)) => {
+                bitmap.used = self.clock;
+                let old = match job {
+                    Job::Page(p) => self.pages.insert(p, bitmap),
+                    Job::Detail(p) => self.details.insert(p, bitmap),
+                    Job::Thumb(p) => self.thumbs.insert(p, bitmap),
+                    Job::Text(_) => None,
+                };
+                self.retired.extend(old.map(|b| b.image));
+            }
+            _ => {
+                self.failed.insert(job);
+            }
+        }
+    }
+
+    /// Frees replaced bitmaps, and the least recently used ones past the limits.
+    fn evict(&mut self, window: &mut Window) {
+        let visible = self.visible();
+        let gone: Vec<usize> = self.details.keys().filter(|p| !visible.contains(p)).copied().collect();
+        self.retired.extend(gone.iter().filter_map(|p| self.details.remove(p)).map(|b| b.image));
+        for (map, keep, limit) in
+            [(&mut self.pages, &visible, PAGE_CACHE), (&mut self.thumbs, &self.thumb_range, THUMB_CACHE)]
+        {
+            let mut total: usize = map.values().map(Bitmap::bytes).sum();
+            while total > limit {
+                let old = map.iter().filter(|(p, _)| !keep.contains(p)).min_by_key(|(_, b)| b.used);
+                let Some(page) = old.map(|(p, _)| *p) else { break };
+                if let Some(b) = map.remove(&page) {
+                    total -= b.bytes();
+                    self.retired.push(b.image);
+                }
+            }
+        }
+        if self.texts.len() > 64 {
+            self.texts.retain(|p, _| visible.contains(p));
+        }
+        for image in self.retired.drain(..) {
+            let _ = window.drop_image(image);
+        }
+    }
+
+    pub fn cached(&self) -> usize {
+        self.pages.values().map(Bitmap::bytes).sum()
+    }
+
+    // Selecting text
+
+    fn selected(&self) -> Option<(Place, Place)> {
+        self.selection.map(|(a, b)| if a <= b { (a, b) } else { (b, a) }).filter(|(a, b)| a != b)
+    }
+
+    /// The part of a page's text that is selected.
+    fn selected_on(&self, page: usize, length: usize) -> Range<usize> {
+        let Some((a, b)) = self.selected().filter(|(a, b)| (a.0..=b.0).contains(&page)) else { return 0..0 };
+        let start = if a.0 == page { a.1.min(length) } else { 0 };
+        let end = if b.0 == page { b.1.min(length) } else { length };
+        start..end
+    }
+
+    fn text_position(&self, p: Point<Pixels>) -> Option<Place> {
+        let (page, x, y) = self.point_on_page(p);
+        self.texts.get(&page).map(|t| (page, t.position(x, y)))
+    }
+
+    fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
+        self.mouse = e.position;
+        if self.document.is_none() {
+            return;
+        }
+        let (x, y) = self.local(e.position);
+        if x >= self.view.0 - SCROLLBAR
+            && let Some((top, height)) = self.scrollbar()
+        {
+            let grip = if (top..top + height).contains(&y) { y - top } else { height / 2.0 };
+            self.drag = Some(Drag::Scrollbar(grip));
+            self.drag_scrollbar(y - grip);
+        } else {
+            let (page, x, y) = self.point_on_page(e.position);
+            let Some(text) = self.texts.get(&page) else { return };
+            let position = (page, text.position(x, y));
+            let whole = |r: Range<usize>| Some(((page, r.start), (page, r.end)));
+            self.selection = match (e.click_count, self.selection) {
+                (2, _) if text.is_over(x, y) => whole(text.word(x, y)),
+                (3, _) if text.is_over(x, y) => whole(text.line(x, y)),
+                (_, Some((anchor, _))) if e.modifiers.shift => Some((anchor, position)),
+                _ => Some((position, position)),
+            };
+            if e.click_count == 1 {
+                self.drag = Some(Drag::Select);
+            }
+        }
+        cx.notify();
+    }
+
+    fn mouse_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.document.is_none() {
+            return;
+        }
+        self.mouse = e.position;
+        if e.pressed_button.is_none() {
+            self.drag = None;
+        }
+        match self.drag {
+            Some(_) => {
+                self.update_drag();
+                cx.notify();
+            }
+            None => {
+                let (page, x, y) = self.point_on_page(e.position);
+                let over = self.local(e.position).0 < self.view.0 - SCROLLBAR
+                    && self.texts.get(&page).is_some_and(|t| t.is_over(x, y));
+                if over != self.over_text {
+                    self.over_text = over;
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    fn update_drag(&mut self) {
+        match self.drag {
+            Some(Drag::Select) => {
+                if let (Some((anchor, _)), Some(head)) = (self.selection, self.text_position(self.mouse)) {
+                    self.selection = Some((anchor, head));
+                }
+            }
+            Some(Drag::Scrollbar(grip)) => self.drag_scrollbar(self.local(self.mouse).1 - grip),
+            None => {}
+        }
+    }
+
+    /// Scrolls while text is being dragged past the top or bottom.
+    fn autoscroll(&mut self, window: &mut Window) {
+        if self.drag != Some(Drag::Select) {
+            return;
+        }
+        let y = self.local(self.mouse).1;
+        let past = if y < 0.0 { y } else { (y - self.view.1).max(0.0) };
+        if past != 0.0 {
+            self.scroll_by(0.0, (past / 4.0).clamp(-40.0, 40.0));
+            self.update_drag();
+            window.request_animation_frame();
+        }
+    }
+
+    fn copy(&mut self, _: &CopyText, _: &mut Window, cx: &mut Context<Self>) {
+        let (Some((a, b)), Some(document)) = (self.selected(), self.document.clone()) else { return };
+        let known: HashMap<usize, Arc<PageText>> =
+            (a.0..=b.0).filter_map(|p| Some((p, self.texts.get(&p)?.clone()))).collect();
+        let part = move |page: usize, text: &PageText| {
+            let start = if page == a.0 { a.1.min(text.len()) } else { 0 };
+            let end = if page == b.0 { b.1.min(text.len()) } else { text.len() };
+            text.slice(start..end).to_string()
+        };
+        if known.len() == b.0 - a.0 + 1 {
+            let parts: Vec<String> = (a.0..=b.0).map(|p| part(p, &known[&p])).collect();
+            return cx.write_to_clipboard(ClipboardItem::new_string(parts.join("\n")));
+        }
+        let task = cx.background_executor().spawn(async move {
+            let get = |p: usize| known.get(&p).cloned().unwrap_or_else(|| Arc::new(document.page_text(p)));
+            (a.0..=b.0).map(|p| part(p, &get(p))).collect::<Vec<_>>().join("\n")
+        });
+        cx.spawn(async move |_, cx| {
+            let text = task.await;
+            cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(text)))
+        })
+        .detach();
+    }
+
+    // The scroll bar
+
+    /// The top and height of the scroll bar's handle, if the document does not fit.
+    fn scrollbar(&self) -> Option<(f32, f32)> {
+        let (view, whole) = (self.view.1, self.height());
+        if whole <= view || view <= 0.0 {
+            return None;
+        }
+        let height = (view * view / whole).max(36.0);
+        Some((self.scroll.1 / (whole - view) * (view - height), height))
+    }
+
+    fn drag_scrollbar(&mut self, top: f32) {
+        if let Some((_, height)) = self.scrollbar() {
+            let part = top / (self.view.1 - height).max(1.0);
+            self.scroll_to(self.scroll.0, part * (self.height() - self.view.1));
+        }
+    }
+
+    // Searching
+
+    fn find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.document.is_none() {
+            return;
+        }
+        self.search.open = true;
+        // Start from the selected text if it is short.
+        if let Some((a, b)) = self.selected()
+            && a.0 == b.0
+            && let Some(text) = self.texts.get(&a.0)
+        {
+            let text = text.slice(a.1..b.1.min(text.len())).to_string();
+            if text.len() < 100 && !text.contains('\n') {
+                self.search_field.update(cx, |f, cx| f.set_text(text, cx));
+            }
+        }
+        self.search_field.update(cx, |f, cx| f.take_focus(window, cx));
+        self.start_search(cx);
+        cx.notify();
+    }
+
+    fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search = Search::default();
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn search_event(&mut self, _: &Entity<Field>, event: &FieldEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            FieldEvent::Changed => self.start_search(cx),
+            FieldEvent::Enter { shift } => self.next_hit(!shift, cx),
+            FieldEvent::Escape => self.close_search(window, cx),
+        }
+    }
+
+    fn start_search(&mut self, cx: &mut Context<Self>) {
+        self.search.hits.clear();
+        self.search.current = None;
+        self.search.running = None;
+        cx.notify();
+        let query = self.search_field.read(cx).text().to_string();
+        let Some(document) = self.document.clone().filter(|_| !query.trim().is_empty()) else { return };
+        let (first, count) = (self.current_page(), self.sizes.len());
+        let batch = if cfg!(target_family = "wasm") { 4 } else { 32 };
+        self.search.running = Some(cx.spawn(async move |this, cx| {
+            // Let quick typing finish.
+            cx.background_executor().timer(std::time::Duration::from_millis(80)).await;
+            for start in (0..count).step_by(batch) {
+                let (document, query) = (document.clone(), query.clone());
+                let find = move |i: usize| {
+                    let page = (first + i) % count;
+                    (page, document.page_text(page).find(&query))
+                };
+                let work = async move { (start..(start + batch).min(count)).map(find).collect::<Vec<_>>() };
+                let found = cx.background_executor().spawn(work).await;
+                let updated = this.update(cx, |this, cx| {
+                    this.search.hits.extend(found.into_iter().filter(|(_, hits)| !hits.is_empty()));
+                    if this.search.current.is_none() && this.search.count() > 0 {
+                        this.next_hit(true, cx);
+                    }
+                    cx.notify();
+                });
+                if updated.is_err() {
+                    return;
+                }
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.search.running = None;
+                cx.notify();
+            });
+        }));
+    }
+
+    fn next_hit(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let all = self.search.hits.iter().flat_map(|(p, hits)| (0..hits.len()).map(move |i| (*p, i)));
+        let from = self.search.current;
+        let next = if forward {
+            let after = |h: &(usize, usize)| from.map_or(h.0 >= self.current_page(), |f| *h > f);
+            all.clone().find(after).or_else(|| all.clone().next())
+        } else {
+            let before = |h: &(usize, usize)| from.is_some_and(|f| *h < f);
+            all.clone().filter(before).last().or_else(|| all.last())
+        };
+        let Some((page, index)) = next else { return };
+        self.search.current = next;
+        let (Some(document), Some(hit)) = (&self.document, self.search.hits[&page].get(index)) else { return };
+        let text = self.texts.get(&page).cloned().unwrap_or_else(|| Arc::new(document.page_text(page)));
+        if let Some([_, y0, _, y1]) = text.rects(hit.clone()).first().copied() {
+            let (top, bottom) = (self.top(page) + y0 * self.zoom, self.top(page) + y1 * self.zoom);
+            if top < self.scroll.1 + 60.0 || bottom > self.scroll.1 + self.view.1 - 40.0 {
+                self.scroll_to(self.scroll.0, top - self.view.1 / 3.0);
+            }
+        }
+        cx.notify();
+    }
+
+    fn page_field_event(&mut self, _: &Entity<Field>, event: &FieldEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            FieldEvent::Enter { .. } => {
+                if let Ok(page) = self.page_field.read(cx).text().trim().parse::<usize>() {
+                    self.go_to(page.clamp(1, self.sizes.len().max(1)) - 1, cx);
+                }
+                self.focus.focus(window, cx);
+            }
+            FieldEvent::Escape => self.focus.focus(window, cx),
+            FieldEvent::Changed => {}
+        }
+        cx.notify();
+    }
+
+    // Drawing
+
+    fn draw_page(&mut self, page: usize) -> Div {
+        let (left, top) = self.place(page);
+        let (w, h) = (self.sizes[page].0 * self.zoom, self.sizes[page].1 * self.zoom);
+        let zoom = self.zoom;
+        let rect = |r: [f32; 4], color: u32| {
+            div()
+                .absolute()
+                .left(px(r[0] * zoom))
+                .top(px(r[1] * zoom))
+                .w(px((r[2] - r[0]) * zoom))
+                .h(px((r[3] - r[1]) * zoom))
+                .bg(rgba(color))
+        };
+        let mut marks = vec![];
+        if let Some(text) = self.texts.get(&page) {
+            for (i, hit) in self.search.hits.get(&page).into_iter().flatten().enumerate() {
+                let color = if self.search.current == Some((page, i)) { 0xff8c0080 } else { 0xffd60060 };
+                marks.extend(text.rects(hit.clone()).into_iter().map(|r| rect(r, color)));
+            }
+            let selected = self.selected_on(page, text.len());
+            marks.extend(text.rects(selected).into_iter().map(|r| rect(r, 0x2a7fff50)));
+        }
+        let (clock, pixels) = (self.clock, self.pixels);
+        let bitmap = |b: &mut Bitmap| {
+            b.used = clock;
+            // The size of the bitmap itself, unless it is being shown at another scale for now.
+            let to_view = zoom / b.scale;
+            let size = |v: u32| if b.scale == zoom * pixels { px(v as f32 / pixels) } else { px(v as f32 * to_view) };
+            let [x, y, w, h] = b.area;
+            img(b.image.clone()).absolute().left(size(x)).top(size(y)).w(size(w)).h(size(h)).object_fit(ObjectFit::Fill)
+        };
+        let whole = self.pages.get_mut(&page).map(bitmap);
+        let detail = self.details.get_mut(&page).map(bitmap);
+        div()
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .w(px(w))
+            .h(px(h))
+            .bg(white())
+            .shadow_md()
+            .child(div().absolute().size_full().overflow_hidden().children(whole).children(detail).children(marks))
+    }
+
+    fn draw_thumbs(&mut self, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
+        let t = Theme::of(window);
+        self.thumb_range = range.clone();
+        self.request(cx);
+        let clock = self.clock;
+        let row = |page: usize| {
+            let scale = self.thumb_scale(page) / self.pixels;
+            let (w, h) = (self.sizes[page].0 * scale, self.sizes[page].1 * scale);
+            let current = page == self.shown_page;
+            let image = self.thumbs.get_mut(&page).map(|b| {
+                b.used = clock;
+                img(b.image.clone()).size_full().object_fit(ObjectFit::Fill)
+            });
+            div()
+                .id(page)
+                .w_full()
+                .h(px(THUMB_ROW))
+                .pt_3()
+                .flex()
+                .flex_col()
+                .items_center()
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.focus.focus(window, cx);
+                    this.go_to(page, cx);
+                }))
+                .child(
+                    div().h(px(THUMB.1)).flex().items_center().child(
+                        div()
+                            .w(px(w))
+                            .h(px(h))
+                            .bg(white())
+                            .shadow_sm()
+                            .when(current, |d| {
+                                d.shadow(vec![BoxShadow {
+                                    color: t.accent,
+                                    offset: point(px(0.0), px(0.0)),
+                                    blur_radius: px(0.0),
+                                    spread_radius: px(2.0),
+                                    inset: false,
+                                }])
+                            })
+                            .children(image),
+                    ),
+                )
+                .child(
+                    div()
+                        .pt_1()
+                        .text_size(px(12.0))
+                        .text_color(if current { t.text } else { t.faint })
+                        .child(format!("{}", page + 1)),
+                )
+        };
+        range.map(row).collect()
+    }
+
+    fn toolbar(&mut self, t: Theme, cx: &mut Context<Self>) -> Div {
+        let open = self.document.is_some();
+        let group = || div().flex().items_center().gap_1();
+        let dim = |d: Div| d.when(!open, |d| d.opacity(0.4));
+        div()
+            .h(px(TOOLBAR))
+            .flex_none()
+            .px(px(7.0))
+            .flex()
+            .items_center()
+            .bg(t.panel)
+            .border_b_1()
+            .border_color(t.line)
+            .child(
+                group()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        icon_button("sidebar", "Page thumbnails (F4)", open && self.sidebar, t)
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+                    )
+                    .child(
+                        icon_button("open", "Open a PDF (Ctrl+O)", false, t)
+                            .on_click(cx.listener(|this, _, window, cx| this.choose(window, cx))),
+                    )
+                    .child(div().pl_2().min_w_0().truncate().child(self.name.clone())),
+            )
+            .child(
+                dim(group())
+                    .flex_none()
+                    .child(div().w(px(52.0)).child(boxed(&self.page_field, t)))
+                    .child(div().w(px(72.0)).pl_1().text_color(t.faint).when(open, |d| d.child(format!("of {}", self.sizes.len()))))
+                    .child(
+                        icon_button("minus", "Zoom out (Ctrl+-)", false, t)
+                            .on_click(cx.listener(|this, _, _, cx| this.zoom_step(false, cx))),
+                    )
+                    .child(div().w(px(48.0)).text_center().child(format!("{:.0}%", self.zoom / FULL * 100.0)))
+                    .child(
+                        icon_button("plus", "Zoom in (Ctrl+=)", false, t)
+                            .on_click(cx.listener(|this, _, _, cx| this.zoom_step(true, cx))),
+                    )
+                    .child(
+                        icon_button("width", "Fit width (Ctrl+2)", open && self.fit_width, t)
+                            .on_click(cx.listener(|this, _, _, cx| this.fit(cx))),
+                    ),
+            )
+            .child(
+                dim(group())
+                    .flex_1()
+                    .justify_end()
+                    .child(
+                        icon_button("search", "Find (Ctrl+F)", self.search.open, t)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if this.search.open { this.close_search(window, cx) } else { this.find(window, cx) }
+                            })),
+                    )
+                    .child(
+                        icon_button("print", "Print (Ctrl+P)", false, t).on_click(cx.listener(|this, _, _, cx| this.print(cx))),
+                    ),
+            )
+    }
+
+    fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar = !self.sidebar;
+        cx.notify();
+    }
+
+    fn fit(&mut self, cx: &mut Context<Self>) {
+        self.fit_width = true;
+        self.zoom_to(self.width_zoom(), 0.0);
+        cx.notify();
+    }
+
+    fn search_panel(&self, t: Theme, cx: &mut Context<Self>) -> Div {
+        let count = self.search.count();
+        let empty = self.search_field.read(cx).text().trim().is_empty();
+        let status = match self.search.current {
+            _ if empty => String::new(),
+            Some((page, i)) => {
+                let before: usize = self.search.hits.range(..page).map(|(_, h)| h.len()).sum();
+                format!("{} of {count}", before + i + 1)
+            }
+            None if self.search.running.is_some() => "Searching...".into(),
+            None => "Not found".into(),
+        };
+        div()
+            .absolute()
+            .top(px(8.0))
+            .right(px(SCROLLBAR + 8.0))
+            .w(px(400.0))
+            .p(px(6.0))
+            .flex()
+            .items_center()
+            .gap_1()
+            .rounded(px(8.0))
+            .bg(t.panel)
+            .border_1()
+            .border_color(t.line)
+            .shadow_lg()
+            .occlude()
+            .child(boxed(&self.search_field, t).flex_1().min_w_0())
+            .child(div().w(px(92.0)).flex_none().text_center().text_color(t.faint).child(status))
+            .child(
+                icon_button("up", "Previous (Shift+Enter)", false, t)
+                    .on_click(cx.listener(|this, _, _, cx| this.next_hit(false, cx))),
+            )
+            .child(
+                icon_button("down", "Next (Enter)", false, t).on_click(cx.listener(|this, _, _, cx| this.next_hit(true, cx))),
+            )
+            .child(
+                icon_button("close", "Close (Escape)", false, t)
+                    .on_click(cx.listener(|this, _, window, cx| this.close_search(window, cx))),
+            )
+    }
+
+    fn password_panel(&self, wrong: bool, t: Theme, cx: &mut Context<Self>) -> Div {
+        let panel = div()
+            .w(px(360.0))
+            .p_5()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .rounded(px(10.0))
+            .bg(t.panel)
+            .shadow_xl()
+            .child(div().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).child("This PDF is locked"))
+            .child(
+                div()
+                    .text_color(t.faint)
+                    .child(if wrong { "That password did not work. Try again." } else { "Enter its password to open it." }),
+            )
+            .child(boxed(&self.password_field, t))
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        text_button("cancel", "Cancel", false, t)
+                            .on_click(cx.listener(|this, _, window, cx| this.close_password(window, cx))),
+                    )
+                    .child(
+                        text_button("unlock", "Open", true, t)
+                            .on_click(cx.listener(|this, _, window, cx| this.unlock(window, cx))),
+                    ),
+            );
+        div().absolute().size_full().occlude().bg(rgba(0x00000060)).flex().items_center().justify_center().child(panel)
+    }
+
+    fn welcome(&self, t: Theme, cx: &mut Context<Self>) -> Div {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_4()
+            .child(
+                text_button("choose", "Open a PDF", true, t)
+                    .on_click(cx.listener(|this, _, window, cx| this.choose(window, cx))),
+            )
+            .child(div().text_color(t.faint).child("or drop one here"))
+    }
+
+    fn draw_pages(&mut self, t: Theme, cx: &mut Context<Self>) -> Div {
+        let visible = self.visible();
+        let pages: Vec<Div> = visible.map(|p| self.draw_page(p)).collect();
+        let bar = self.scrollbar().map(|(top, height)| {
+            div()
+                .absolute()
+                .right(px(2.0))
+                .top(px(top + 2.0))
+                .w(px(SCROLLBAR - 4.0))
+                .h(px(height - 4.0))
+                .rounded_full()
+                .bg(t.text.opacity(if matches!(self.drag, Some(Drag::Scrollbar(_))) { 0.5 } else { 0.28 }))
+        });
+        let pages = div()
+            .id("pages")
+            .key_context("Pages")
+            .track_focus(&self.focus)
+            .size_full()
+            .overflow_hidden()
+            .bg(t.desk)
+            .when(self.over_text || self.drag == Some(Drag::Select), |d| d.cursor(CursorStyle::IBeam))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
+                let d = e.delta.pixel_delta(px(40.0));
+                if e.modifiers.secondary(cx) {
+                    let (x, y) = this.local(e.position);
+                    this.fit_width = false;
+                    this.zoom_about(this.zoom * (f32::from(d.y) / 500.0).exp(), x, y);
+                } else {
+                    this.scroll_by(-f32::from(d.x), -f32::from(d.y));
+                }
+                this.update_drag();
+                cx.notify();
+            }))
+            .on_pinch(cx.listener(|this, e: &PinchEvent, _, cx| {
+                let (x, y) = this.local(e.position);
+                this.fit_width = false;
+                this.zoom_about(this.zoom * (1.0 + e.delta), x, y);
+                cx.notify();
+            }))
+            .children(pages)
+            .children(bar)
+            .when(self.document.is_none(), |d| d.child(self.welcome(t, cx)));
+        // The search field is not inside the pages, whose keys would get in the way of typing.
+        div()
+            .relative()
+            .flex_1()
+            .h_full()
+            .min_w_0()
+            .child(pages)
+            .when(self.search.open, |d| d.child(self.search_panel(t, cx)))
+    }
+}
+
+/// Whether a detail bitmap is at the right scale and includes an area.
+fn covers(b: &Bitmap, scale: f32, area: [u32; 4]) -> bool {
+    let [x, y, w, h] = b.area;
+    b.scale == scale && x <= area[0] && y <= area[1] && x + w >= area[0] + area[2] && y + h >= area[1] + area[3]
+}
+
+impl Focusable for Viewer {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for Viewer {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = Theme::of(window);
+        self.clock += 1;
+        self.pixels = window.scale_factor();
+        let size = window.viewport_size();
+        let sidebar = self.sidebar && self.document.is_some();
+        let view = (f32::from(size.width) - if sidebar { SIDEBAR } else { 0.0 }, f32::from(size.height) - TOOLBAR);
+        if view != self.view {
+            let first = self.view.0 == 0.0;
+            self.view = view;
+            if self.fit_width {
+                self.zoom_to(self.width_zoom(), 0.0);
+            } else if first && self.document.is_some() {
+                self.zoom = self.width_zoom().min(FULL);
+            }
+            self.scroll_by(0.0, 0.0);
+        }
+        self.autoscroll(window);
+        self.request(cx);
+        self.evict(window);
+        Bench::tick(self, window, cx);
+
+        let page = if self.sizes.is_empty() { 0 } else { self.current_page() };
+        if page != self.shown_page {
+            self.shown_page = page;
+            self.thumb_scroll.scroll_to_item(page, ScrollStrategy::Nearest);
+        }
+        let label = if self.document.is_some() { (page + 1).to_string() } else { String::new() };
+        if !self.page_field.read(cx).is_focused(window) && self.page_field.read(cx).text() != label {
+            self.page_field.update(cx, |f, cx| f.set_text(label, cx));
+        }
+
+        let thumbs = sidebar.then(|| {
+            let list = uniform_list("thumbs", self.sizes.len(), cx.processor(Self::draw_thumbs));
+            div()
+                .w(px(SIDEBAR))
+                .h_full()
+                .flex_none()
+                .bg(t.panel)
+                .border_r_1()
+                .border_color(t.line)
+                .child(list.size_full().track_scroll(&self.thumb_scroll))
+        });
+        let message = self.message.clone().map(|m| {
+            div()
+                .absolute()
+                .bottom(px(20.0))
+                .w_full()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .max_w(px(560.0))
+                        .pl_4()
+                        .pr_2()
+                        .py_2()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .rounded(px(8.0))
+                        .bg(t.panel)
+                        .border_1()
+                        .border_color(t.line)
+                        .shadow_lg()
+                        .occlude()
+                        .child(div().min_w_0().child(m))
+                        .child(icon_button("close", "Dismiss", false, t).on_click(cx.listener(|this, _, _, cx| {
+                            this.message = None;
+                            cx.notify();
+                        }))),
+                )
+        });
+        let password = self.password.as_ref().map(|p| p.wrong).map(|wrong| self.password_panel(wrong, t, cx));
+
+        div()
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .text_size(px(13.0))
+            .line_height(px(20.0))
+            .text_color(t.text)
+            .on_action(cx.listener(|this, _: &Open, window, cx| this.choose(window, cx)))
+            .on_action(cx.listener(|this, _: &Print, _, cx| this.print(cx)))
+            .on_action(cx.listener(|this, _: &Find, window, cx| this.find(window, cx)))
+            .on_action(cx.listener(|this, _: &FindNext, _, cx| this.next_hit(true, cx)))
+            .on_action(cx.listener(|this, _: &FindPrevious, _, cx| this.next_hit(false, cx)))
+            .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(|this, _: &SelectAll, _, cx| {
+                this.selection = this.sizes.len().checked_sub(1).map(|last| ((0, 0), (last, usize::MAX)));
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom_step(true, cx)))
+            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom_step(false, cx)))
+            .on_action(cx.listener(|this, _: &ActualSize, _, cx| {
+                this.fit_width = false;
+                this.zoom_to(FULL, this.view.1 / 2.0);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &FitWidth, _, cx| this.fit(cx)))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
+            .on_action(cx.listener(|this, _: &LineUp, _, cx| this.nudge(0.0, -60.0, cx)))
+            .on_action(cx.listener(|this, _: &LineDown, _, cx| this.nudge(0.0, 60.0, cx)))
+            .on_action(cx.listener(|this, _: &ScrollLeft, _, cx| this.nudge(-60.0, 0.0, cx)))
+            .on_action(cx.listener(|this, _: &ScrollRight, _, cx| this.nudge(60.0, 0.0, cx)))
+            .on_action(cx.listener(|this, _: &PageUp, _, cx| this.nudge(0.0, -(this.view.1 - 40.0), cx)))
+            .on_action(cx.listener(|this, _: &PageDown, _, cx| this.nudge(0.0, this.view.1 - 40.0, cx)))
+            .on_action(cx.listener(|this, _: &FirstPage, _, cx| this.nudge(0.0, f32::MIN, cx)))
+            .on_action(cx.listener(|this, _: &LastPage, _, cx| this.nudge(0.0, f32::MAX, cx)))
+            .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
+                this.selection = None;
+                this.message = None;
+                this.close_search(window, cx);
+            }))
+            .on_mouse_move(cx.listener(Self::mouse_move))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.drag = None;
+                    cx.notify();
+                }),
+            )
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                #[cfg(not(target_family = "wasm"))]
+                if let Some(path) = paths.paths().first() {
+                    match platform::read(path) {
+                        Ok(file) => this.load(file, window, cx),
+                        Err(e) => this.say(e, cx),
+                    }
+                }
+                #[cfg(target_family = "wasm")]
+                let _ = (this, paths, window, cx);
+            }))
+            .child(self.toolbar(t, cx))
+            .child(div().flex_1().min_h_0().w_full().flex().children(thumbs).child(self.draw_pages(t, cx)))
+            .children(message)
+            .children(password)
+    }
+}
+
+impl Viewer {
+    fn nudge(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
+        self.scroll_by(x, y);
+        cx.notify();
+    }
+}

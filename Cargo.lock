@@ -3931,12 +3931,15 @@ dependencies = [
 name = "pdfern-app"
 version = "0.1.0"
 dependencies = [
+ "ashpd 0.13.13",
  "gpui",
  "gpui_platform",
  "image",
  "js-sys",
  "libc",
  "pdfern-pdf",
+ "tempfile",
+ "unicode-segmentation",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

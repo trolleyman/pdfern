@@ -11,11 +11,21 @@ pub mod object;
 mod parser;
 mod shading;
 mod tables;
+mod words;
+
+pub use words::PageText;
 
 use tiny_skia::{Pixmap, Transform};
 
 #[derive(Debug)]
 pub struct Error(pub String);
+
+impl Error {
+    /// Whether opening failed only because the password is missing or wrong.
+    pub fn needs_password(&self) -> bool {
+        self.0 == crypt::PASSWORD
+    }
+}
 
 /// A rendered page: opaque RGBA8, row-major, no padding.
 pub struct Rendered {
@@ -47,7 +57,16 @@ const MAX_SIDE: f32 = 16384.0;
 
 impl Document {
     pub fn open(data: Vec<u8>) -> Result<Document, Error> {
-        Ok(Document { file: document::File::open(data)?, cache: Default::default() })
+        Self::open_with_password(data, "")
+    }
+
+    pub fn open_with_password(data: Vec<u8>, password: &str) -> Result<Document, Error> {
+        Ok(Document { file: document::File::open(data, password)?, cache: Default::default() })
+    }
+
+    /// The file as it was opened.
+    pub fn data(&self) -> &[u8] {
+        &self.file.data
     }
 
     pub fn page_count(&self) -> usize {
@@ -80,12 +99,18 @@ impl Document {
 
     /// `scale` is output pixels per point.
     pub fn render(&self, index: usize, scale: f32) -> Result<Rendered, Error> {
-        let page = self.page(index)?;
         let (w, h) = self.page_size(index);
         let scale = scale.min(MAX_SIDE / w.max(h));
-        let size = ((w * scale).round().max(1.0) as u32, (h * scale).round().max(1.0) as u32);
+        self.render_area(index, scale, [0, 0, (w * scale).round().max(1.0) as u32, (h * scale).round().max(1.0) as u32])
+    }
+
+    /// Renders part of a page: `area` is x, y, width and height in output pixels.
+    pub fn render_area(&self, index: usize, scale: f32, area: [u32; 4]) -> Result<Rendered, Error> {
+        let page = self.page(index)?;
+        let size = (area[2], area[3]);
         let canvas = Pixmap::new(size.0, size.1).ok_or_else(|| Error("page too large".into()))?;
-        let mut run = interpret::Interpreter::new(&self.file, &self.cache, size, self.transform(page, scale));
+        let transform = self.transform(page, scale).post_translate(-(area[0] as f32), -(area[1] as f32));
+        let mut run = interpret::Interpreter::new(&self.file, &self.cache, size, transform);
         run.canvas = Some(canvas);
         run.page(page);
         let warnings = run.warnings.into_iter().collect();
@@ -110,6 +135,11 @@ impl Document {
     #[doc(hidden)]
     pub fn dump_page(&self, index: usize) -> String {
         format!("{:?} {:?}", self.file.pages[index].dict, self.file.pages[index].resources)
+    }
+
+    /// The text of a page arranged for selecting and searching.
+    pub fn page_text(&self, index: usize) -> PageText {
+        PageText::new(self.text(index).unwrap_or_default())
     }
 
     pub fn text(&self, index: usize) -> Result<Vec<TextChar>, Error> {

@@ -1,6 +1,6 @@
 //! File structure: cross references, object loading, repair, and the page tree.
 use crate::Error;
-use crate::crypt::Crypt;
+use crate::crypt::{Crypt, PASSWORD};
 use crate::filter;
 use crate::object::{Data, Dict, Object, Stream};
 use crate::parser::{Item, Parser, find, is_space};
@@ -43,7 +43,7 @@ pub struct File {
 const MAX_PAGES: usize = 200_000;
 
 impl File {
-    pub fn open(mut data: Vec<u8>) -> Result<File, Error> {
+    pub fn open(mut data: Vec<u8>, password: &str) -> Result<File, Error> {
         // Offsets count from the header, which some files put after junk.
         if let Some(start) = find(&data[..data.len().min(1024)], b"%PDF-", 0).filter(|s| *s > 0) {
             data.drain(..start);
@@ -62,11 +62,11 @@ impl File {
         if let Some((xref, trailer)) = file.read_xref() {
             *file.xref.get_mut().unwrap() = xref;
             file.trailer = trailer;
-            problem = file.load().err();
+            problem = file.load(password).err();
         }
-        if file.pages.is_empty() && problem.is_none_or(|p| p != "password required") {
-            file.rebuild();
-            file.load().map_err(|e| Error(e.into()))?;
+        if file.pages.is_empty() && problem.is_none_or(|p| p != PASSWORD) {
+            file.rebuild(password);
+            file.load(password).map_err(|e| Error(e.into()))?;
         }
         if let Some(p) = problem
             && file.pages.is_empty()
@@ -79,7 +79,7 @@ impl File {
         Ok(file)
     }
 
-    fn load(&mut self) -> Result<(), &'static str> {
+    fn load(&mut self, password: &str) -> Result<(), &'static str> {
         self.crypt = None;
         self.clear_caches();
         let encrypt = self.resolve(self.trailer.raw("Encrypt"));
@@ -87,7 +87,7 @@ impl File {
             let resolved = Dict(dict.0.iter().map(|(k, v)| (k.clone(), self.resolve_deep(v, 4))).collect());
             let id = self.get(&self.trailer, "ID");
             let id = id.array().and_then(|a| a.first()).map(|o| self.resolve(o)).unwrap_or_default();
-            self.crypt = Some(Crypt::new(&resolved, id.str().unwrap_or_default())?);
+            self.crypt = Some(Crypt::new(&resolved, id.str().unwrap_or_default(), password)?);
             self.clear_caches();
         }
         self.pages = self.read_pages();
@@ -197,7 +197,7 @@ impl File {
     }
 
     /// Finds objects by scanning the whole file, for when the cross references are unusable.
-    fn rebuild(&mut self) {
+    fn rebuild(&mut self, password: &str) {
         let mut xref = Xref::new();
         let mut trailer = Dict::default();
         let mut packed = Vec::new();
@@ -243,7 +243,7 @@ impl File {
         }
         // Object streams may be encrypted, so set that up before unpacking them.
         self.trailer = trailer;
-        let _ = self.load();
+        let _ = self.load(password);
         for stream in packed {
             for (i, (num, _)) in self.unpack(stream).map(|u| u.1.clone()).unwrap_or_default().into_iter().enumerate() {
                 self.xref.write().unwrap().entry(num).or_insert(Entry::Packed(stream, i));

@@ -1,4 +1,4 @@
-//! Standard security handler: opens files whose user password is empty.
+//! Standard security handler: opens files given the user or owner password.
 use crate::object::{Dict, Object};
 use aes::cipher::{BlockDecryptMut, BlockEncryptMut, KeyIvInit, block_padding::NoPadding};
 use md5::{Digest, Md5};
@@ -8,6 +8,9 @@ const PAD: [u8; 32] = [
     0x28, 0xBF, 0x4E, 0x5E, 0x4E, 0x75, 0x8A, 0x41, 0x64, 0x00, 0x4E, 0x56, 0xFF, 0xFA, 0x01, 0x08, 0x2E, 0x2E, 0x00,
     0xB6, 0xD0, 0x68, 0x3E, 0x80, 0x2F, 0x0C, 0xA9, 0xFE, 0x64, 0x53, 0x69, 0x7A,
 ];
+
+/// The error for a missing or wrong password.
+pub const PASSWORD: &str = "password required";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Method {
@@ -54,12 +57,12 @@ fn aes_decrypt(key: &[u8], iv: &[u8], data: &[u8]) -> Vec<u8> {
     if ok { buf } else { Vec::new() }
 }
 
-/// The revision 6 hash (ISO 32000-2, algorithm 2.B) for an empty password.
-fn hash_r6(salt: &[u8]) -> Vec<u8> {
-    let mut k = Sha256::digest(salt).to_vec();
+/// The revision 6 hash (ISO 32000-2, algorithm 2.B). `user` is the /U string for owner passwords.
+fn hash_r6(password: &[u8], salt: &[u8], user: &[u8]) -> Vec<u8> {
+    let mut k = Sha256::digest([password, salt, user].concat()).to_vec();
     let mut round = 0;
     loop {
-        let mut block = k.repeat(64);
+        let mut block = [password, &k, user].concat().repeat(64);
         let len = block.len();
         let cipher = cbc::Encryptor::<aes::Aes128>::new_from_slices(&k[..16], &k[16..32]).expect("fixed sizes");
         cipher.encrypt_padded_mut::<NoPadding>(&mut block, len).expect("whole blocks");
@@ -77,8 +80,8 @@ fn hash_r6(salt: &[u8]) -> Vec<u8> {
 }
 
 impl Crypt {
-    /// `dict` must have its values resolved. Returns `None` if a password is needed.
-    pub fn new(dict: &Dict, id: &[u8]) -> Result<Crypt, &'static str> {
+    /// `dict` must have its values resolved.
+    pub fn new(dict: &Dict, id: &[u8], password: &str) -> Result<Crypt, &'static str> {
         let int = |k: &str, d| dict.raw(k).int().unwrap_or(d);
         let (v, r) = (int("V", 0), int("R", 2));
         let bytes = |k: &str| dict.raw(k).str().unwrap_or_default().to_vec();
@@ -104,46 +107,62 @@ impl Crypt {
             if u.len() < 48 || ue.len() < 32 {
                 return Err("damaged encryption dictionary");
             }
-            let hash = |salt: &[u8]| if r == 5 { Sha256::digest(salt).to_vec() } else { hash_r6(salt) };
-            if hash(&u[32..40]) != u[..32] {
-                return Err("password required");
+            let password = &password.as_bytes()[..password.len().min(127)];
+            let hash = |salt: &[u8], user: &[u8]| {
+                if r == 5 { Sha256::digest([password, salt, user].concat()).to_vec() } else { hash_r6(password, salt, user) }
+            };
+            let oe = bytes("OE");
+            if hash(&u[32..40], &[]) == u[..32] {
+                aes_decrypt(&hash(&u[40..48], &[]), &[0; 16], &ue[..32])
+            } else if o.len() >= 48 && oe.len() >= 32 && hash(&o[32..40], &u[..48]) == o[..32] {
+                aes_decrypt(&hash(&o[40..48], &u[..48]), &[0; 16], &oe[..32])
+            } else {
+                return Err(PASSWORD);
             }
-            aes_decrypt(&hash(&u[40..48]), &[0; 16], &ue[..32])
         } else {
             let len = if r == 2 { 5 } else { (int("Length", 40) / 8).clamp(5, 16) as usize };
             // Version 4 files always use 128 bit keys, whatever /Length says.
             let len = if v == 4 { 16 } else { len };
-            let mut h = Md5::new();
-            h.update(PAD);
-            h.update(&o[..o.len().min(32)]);
-            h.update((int("P", 0) as i32).to_le_bytes());
-            h.update(id);
-            if r >= 4 && !encrypt_metadata {
-                h.update([255; 4]);
-            }
-            let mut key = h.finalize().to_vec();
-            if r >= 3 {
-                for _ in 0..50 {
-                    key = Md5::digest(&key[..len]).to_vec();
+            let password: Vec<u8> = password.chars().map(|c| u8::try_from(c).unwrap_or(b'?')).collect();
+            let pad = |password: &[u8]| -> Vec<u8> { password.iter().chain(&PAD).copied().take(32).collect() };
+            let rehash = |mut key: Vec<u8>, len: usize| {
+                if r >= 3 {
+                    for _ in 0..50 {
+                        key = Md5::digest(&key[..len]).to_vec();
+                    }
                 }
-            }
-            key.truncate(len);
-            let ok = if r == 2 {
-                rc4(&key, &PAD) == u
-            } else {
-                let mut h = Md5::new();
-                h.update(PAD);
-                h.update(id);
-                let mut x = rc4(&key, &h.finalize());
-                for i in 1..20u8 {
-                    x = rc4(&key.iter().map(|b| b ^ i).collect::<Vec<_>>(), &x);
-                }
-                u.len() >= 16 && x[..16] == u[..16]
+                key.truncate(len);
+                key
             };
-            if !ok {
-                return Err("password required");
-            }
-            key
+            // The file key for a padded user password, if that is the right one.
+            let user_key = |padded: &[u8]| {
+                let mut h = Md5::new();
+                h.update(padded);
+                h.update(&o[..o.len().min(32)]);
+                h.update((int("P", 0) as i32).to_le_bytes());
+                h.update(id);
+                if r >= 4 && !encrypt_metadata {
+                    h.update([255; 4]);
+                }
+                let key = rehash(h.finalize().to_vec(), len);
+                let ok = if r == 2 {
+                    rc4(&key, &PAD) == u
+                } else {
+                    let x = rc4(&key, &Md5::digest([&PAD[..], id].concat()));
+                    let x = (1..20u8).fold(x, |x, i| rc4(&key.iter().map(|b| b ^ i).collect::<Vec<_>>(), &x));
+                    u.len() >= 16 && x[..16] == u[..16]
+                };
+                ok.then_some(key)
+            };
+            // The owner password decrypts /O to the user password.
+            let owner = || {
+                let key = rehash(Md5::digest(pad(&password)).to_vec(), len);
+                let rounds = if r == 2 { 1 } else { 20u8 };
+                let stored = o.get(..32)?.to_vec();
+                let user = (0..rounds).rev().fold(stored, |x, i| rc4(&key.iter().map(|b| b ^ i).collect::<Vec<_>>(), &x));
+                user_key(&user)
+            };
+            user_key(&pad(&password)).or_else(owner).ok_or(PASSWORD)?
         };
         Ok(Crypt { key, strings, streams, encrypt_metadata })
     }
