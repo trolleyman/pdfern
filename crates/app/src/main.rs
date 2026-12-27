@@ -7,6 +7,7 @@ mod bench;
 mod field;
 mod frame;
 mod platform;
+mod settings;
 mod style;
 mod viewer;
 
@@ -15,6 +16,7 @@ use platform::Chosen;
 use viewer::Viewer;
 
 fn start_app(file: Option<Result<Chosen, SharedString>>, bench: bool, cx: &mut App) {
+    settings::Settings::load(cx);
     cx.bind_keys(viewer::keys(cx));
     cx.bind_keys(field::keys(cx));
     let bounds = Bounds::centered(None, size(px(1400.0), px(900.0)), cx);

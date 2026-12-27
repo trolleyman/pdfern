@@ -3,7 +3,8 @@ use crate::bench::Bench;
 use crate::field::{Field, FieldEvent};
 use crate::frame;
 use crate::platform::{self, Chosen};
-use crate::style::{Look, Theme, bind, boxed, icon_button, text_button};
+use crate::settings::{Appearance, Settings, Sidebar, Zoom};
+use crate::style::{Look, Theme, bind, boxed, icon_button, options, text_button};
 use gpui::{prelude::FluentBuilder, *};
 use pdfern_pdf::{Bookmark, Document, Link, PageText, Target};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -19,7 +20,7 @@ actions!(
     pdfern,
     [
         Open, Print, Find, FindNext, FindPrevious, CopyText, SelectAll, ZoomIn, ZoomOut, ActualSize, FitWidth, ToggleSidebar,
-        LineUp, LineDown, ScrollLeft, ScrollRight, PageUp, PageDown, FirstPage, LastPage, Dismiss, Close, Back
+        LineUp, LineDown, ScrollLeft, ScrollRight, PageUp, PageDown, FirstPage, LastPage, Dismiss, Close, Back, ShowSettings
     ]
 );
 
@@ -31,7 +32,7 @@ pub fn keys(cx: &App) -> Vec<KeyBinding> {
         None, "secondary-o" Open, "secondary-p" Print, "secondary-f" Find, "secondary-g" FindNext,
         "secondary-shift-g" FindPrevious, "f3" FindNext, "shift-f3" FindPrevious, "secondary-=" ZoomIn,
         "secondary-+" ZoomIn, "secondary--" ZoomOut, "secondary-0" ActualSize, "secondary-1" ActualSize,
-        "secondary-2" FitWidth, "f4" ToggleSidebar,
+        "secondary-2" FitWidth, "f4" ToggleSidebar, "secondary-," ShowSettings,
     ];
     #[cfg(not(target_family = "wasm"))]
     keys.extend(bind![None, "secondary-q" Close, "secondary-w" Close]);
@@ -152,6 +153,7 @@ pub struct Viewer {
     corner: (f32, f32),
     /// The size of the window's content.
     content: (f32, f32),
+    settings_open: bool,
     /// The toolbar is held, and moving the mouse moves the window.
     title_held: bool,
     /// The size of the page area, as of the last frame.
@@ -242,7 +244,8 @@ impl Viewer {
             retired: vec![],
             clock: 0,
             generation: 0,
-            sidebar: true,
+            sidebar: Settings::of(cx).sidebar == Sidebar::Shown,
+            settings_open: false,
             thumb_scroll: UniformListScrollHandle::new(),
             thumb_range: 0..0,
             shown_page: 0,
@@ -362,9 +365,10 @@ impl Viewer {
         self.drag = None;
         self.search = Search::default();
         self.scroll = (0.0, 0.0);
-        self.fit_width = false;
+        let zoom = Settings::of(cx).zoom;
+        self.fit_width = zoom == Zoom::Width;
         self.measure();
-        self.zoom = self.width_zoom().min(FULL);
+        self.zoom = self.first_zoom(zoom);
         self.thumb_scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.focus.focus(window, cx);
         cx.notify();
@@ -453,6 +457,15 @@ impl Viewer {
             _ if !self.sidebar || self.document.is_none() => 0.0,
             _ if self.show_bookmarks => BOOKMARKS,
             _ => SIDEBAR,
+        }
+    }
+
+    /// The zoom to open a document with.
+    fn first_zoom(&self, setting: Zoom) -> f32 {
+        match setting {
+            Zoom::Automatic => self.width_zoom().min(FULL),
+            Zoom::Width => self.width_zoom(),
+            Zoom::Actual => FULL,
         }
     }
 
@@ -1110,7 +1123,7 @@ impl Viewer {
     }
 
     fn draw_thumbs(&mut self, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
-        let t = Theme::of(window);
+        let t = Theme::of(window, cx);
         self.thumb_range = range.clone();
         self.request(cx);
         let clock = self.clock;
@@ -1179,7 +1192,7 @@ impl Viewer {
     }
 
     fn draw_bookmarks(&mut self, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
-        let t = Theme::of(window);
+        let t = Theme::of(window, cx);
         let shown = self.shown_bookmarks();
         let row = |i: &usize| {
             let i = *i;
@@ -1341,6 +1354,10 @@ impl Viewer {
                     )
                     .child(
                         icon_button("print", "Print (Ctrl+P)", look(false), t).on_click(cx.listener(|this, _, _, cx| this.print(cx))),
+                    )
+                    .child(
+                        icon_button("settings", "Settings (Ctrl+,)", if self.settings_open { Look::On } else { Look::Normal }, t)
+                            .on_click(cx.listener(|this, _, window, cx| this.toggle_settings(window, cx))),
                     ))
                     .children(frame::buttons(false, window, t, cx)),
             );
@@ -1412,6 +1429,60 @@ impl Viewer {
             )
     }
 
+    fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_open = !self.settings_open;
+        // So that Escape closes it.
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn settings_panel(&self, t: Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+        let this = cx.weak_entity();
+        let change = move |cx: &mut App, f: &dyn Fn(&mut Settings)| {
+            if let Err(e) = Settings::change(cx, f) {
+                let _ = this.update(cx, |this, cx| this.say(e, cx));
+            }
+        };
+        let row = |name: &'static str, options: Div| {
+            div().flex().items_center().child(div().w(px(130.0)).flex_none().child(name)).child(options.flex_1())
+        };
+        let now = Settings::of(cx);
+        let (appearance, zoom, sidebar) = (change.clone(), change.clone(), change);
+        let panel = div()
+            .id("settings-panel")
+            .w(px(440.0))
+            .p_5()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .rounded(px(10.0))
+            .bg(t.panel)
+            .shadow_xl()
+            .occlude()
+            // Clicks beside it close it.
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(div().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).child("Settings"))
+                    .child(
+                        icon_button("close", "Close settings (Escape)", Look::Normal, t)
+                            .on_click(cx.listener(|this, _, window, cx| this.toggle_settings(window, cx))),
+                    ),
+            )
+            .child(row("Appearance", options(Appearance::ALL, now.appearance, t, move |v, _, cx| appearance(cx, &|s| s.appearance = v))))
+            .child(row("Zoom on opening", options(Zoom::ALL, now.zoom, t, move |v, _, cx| zoom(cx, &|s| s.zoom = v))))
+            .child(row("Sidebar at start", options(Sidebar::ALL, now.sidebar, t, move |v, _, cx| sidebar(cx, &|s| s.sidebar = v))));
+        Self::over_pages().id("settings").on_click(cx.listener(|this, _, window, cx| this.toggle_settings(window, cx))).child(panel)
+    }
+
+    /// Dims the pages behind a panel. Below the toolbar, so that the window can still be moved and closed.
+    fn over_pages() -> Div {
+        div().absolute().top(px(TOOLBAR)).bottom_0().w_full().occlude().bg(rgba(0x00000060)).flex().items_center().justify_center()
+    }
+
     fn password_panel(&self, wrong: bool, t: Theme, cx: &mut Context<Self>) -> Div {
         let panel = div()
             .w(px(360.0))
@@ -1443,8 +1514,7 @@ impl Viewer {
                             .on_click(cx.listener(|this, _, window, cx| this.unlock(window, cx))),
                     ),
             );
-        // Below the toolbar, so that the window can still be moved and closed.
-        div().absolute().top(px(TOOLBAR)).bottom_0().w_full().occlude().bg(rgba(0x00000060)).flex().items_center().justify_center().child(panel)
+        Self::over_pages().child(panel)
     }
 
     fn welcome(&self, t: Theme, cx: &mut Context<Self>) -> Div {
@@ -1557,7 +1627,7 @@ impl Focusable for Viewer {
 
 impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = Theme::of(window);
+        let t = Theme::of(window, cx);
         self.clock += 1;
         self.pixels = window.scale_factor();
         let content = frame::content(window);
@@ -1572,7 +1642,7 @@ impl Render for Viewer {
             if self.fit_width {
                 self.zoom_to(self.width_zoom(), 0.0);
             } else if first && self.document.is_some() {
-                self.zoom = self.width_zoom().min(FULL);
+                self.zoom = self.first_zoom(Settings::of(cx).zoom);
             }
             self.scroll_by(0.0, 0.0);
         }
@@ -1623,6 +1693,8 @@ impl Render for Viewer {
         });
         let password = self.password.as_ref().map(|p| p.wrong).map(|wrong| self.password_panel(wrong, t, cx));
 
+        let settings = (self.settings_open && password.is_none()).then(|| self.settings_panel(t, cx));
+
         let content = div()
             .relative()
             .size_full()
@@ -1660,7 +1732,11 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &PageDown, _, cx| this.nudge(0.0, this.view.1 - 40.0, cx)))
             .on_action(cx.listener(|this, _: &FirstPage, _, cx| this.nudge(0.0, f32::MIN, cx)))
             .on_action(cx.listener(|this, _: &LastPage, _, cx| this.nudge(0.0, f32::MAX, cx)))
+            .on_action(cx.listener(|this, _: &ShowSettings, window, cx| this.toggle_settings(window, cx)))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
+                if this.settings_open {
+                    return this.toggle_settings(window, cx);
+                }
                 this.selection = None;
                 this.message = None;
                 this.close_search(window, cx);
@@ -1677,6 +1753,7 @@ impl Render for Viewer {
             .child(self.toolbar(window, t, cx))
             .child(div().flex_1().min_h_0().w_full().flex().children(sidebar).child(self.draw_pages(t, cx)))
             .children(message)
+            .children(settings)
             .children(password)
             .when(self.drag.is_some(), |d| d.child(Self::follow_drag(cx)))
             .when(cx.has_active_drag(), |d| d.child(Self::catch_drop(cx)));

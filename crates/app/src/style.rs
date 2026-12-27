@@ -1,5 +1,6 @@
 //! Colours, icons and the small controls shared by the whole app.
 use crate::field::Field;
+use crate::settings::{Appearance, Settings};
 use gpui::{prelude::FluentBuilder, *};
 use std::borrow::Cow;
 
@@ -19,10 +20,14 @@ pub struct Theme {
 }
 
 impl Theme {
-    pub fn of(window: &Window) -> Theme {
+    pub fn of(window: &Window, cx: &App) -> Theme {
         let c = |v: u32| Hsla::from(rgb(v));
-        match window.appearance() {
-            WindowAppearance::Dark | WindowAppearance::VibrantDark => Theme {
+        let dark = match Settings::of(cx).appearance {
+            Appearance::System => matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark),
+            chosen => chosen == Appearance::Dark,
+        };
+        match dark {
+            true => Theme {
                 panel: c(0x2b2c2b),
                 desk: c(0x1d1e1d),
                 line: c(0x3d3f3d),
@@ -33,7 +38,7 @@ impl Theme {
                 field: c(0x1f201f),
                 accent: c(0x5fa37c),
             },
-            _ => Theme {
+            false => Theme {
                 panel: c(0xf7f7f5),
                 desk: c(0xdfe0dd),
                 line: c(0xcfd0cc),
@@ -65,13 +70,13 @@ macro_rules! icons {
         }
     };
 }
-icons!["sidebar", "open", "search", "print", "plus", "minus", "up", "down", "right", "close", "width", "minimize", "maximize", "restore"];
+icons!["sidebar", "open", "search", "print", "plus", "minus", "up", "down", "right", "close", "width", "minimize", "maximize", "restore", "settings"];
 
 struct Tip(SharedString);
 
 impl Render for Tip {
-    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let t = Theme::of(window);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = Theme::of(window, cx);
         div().pt_1().child(
             div()
                 .px_2()
@@ -125,6 +130,28 @@ pub fn text_button(id: &'static str, label: &'static str, strong: bool, t: Theme
     } else {
         button.bg(t.field).border_1().border_color(t.line).hover(|s| s.bg(t.hover))
     }
+}
+
+/// A row of options of which one is chosen.
+pub fn options<T: Copy + PartialEq + 'static>(
+    all: &'static [(T, &'static str)],
+    chosen: T,
+    t: Theme,
+    choose: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
+) -> Div {
+    let option = |(value, label): &(T, &'static str)| {
+        let (value, choose) = (*value, choose.clone());
+        div()
+            .id(*label)
+            .flex_1()
+            .py(px(3.0))
+            .text_center()
+            .rounded(px(5.0))
+            .map(|d| if value == chosen { d.bg(t.pressed) } else { d.text_color(t.faint).hover(|s| s.bg(t.hover)) })
+            .child(*label)
+            .on_click(move |_, window, cx| choose(value, window, cx))
+    };
+    div().p(px(2.0)).flex().gap(px(2.0)).rounded(px(7.0)).bg(t.field).border_1().border_color(t.line).children(all.iter().map(option))
 }
 
 /// A text field with a border around it.

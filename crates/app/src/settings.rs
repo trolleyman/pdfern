@@ -1,0 +1,130 @@
+//! The user's settings. Stored as lines of `name=value`: a file on the desktop, local storage on the web.
+use gpui::{App, Global};
+
+/// A setting that is one of a few named values. The first is the default.
+macro_rules! choice {
+    ($(#[$doc:meta])* $name:ident, $key:literal, $($value:ident $stored:literal $label:literal),*) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, PartialEq, Debug)]
+        pub enum $name { $($value),* }
+        impl $name {
+            pub const ALL: &[(Self, &str)] = &[$((Self::$value, $label)),*];
+            fn read(text: &str) -> Self {
+                let stored = text.lines().rev().find_map(|l| l.trim().strip_prefix(concat!($key, "=")));
+                match stored {
+                    $(Some($stored) => Self::$value,)*
+                    _ => Self::ALL[0].0,
+                }
+            }
+            fn line(self) -> String {
+                match self { $(Self::$value => concat!($key, "=", $stored, "\n").into()),* }
+            }
+        }
+    };
+}
+choice!(Appearance, "appearance", System "system" "System", Light "light" "Light", Dark "dark" "Dark");
+choice!(
+    /// The zoom when a document opens. `Automatic` is 100%, or less if the page is wider than the window.
+    Zoom, "zoom", Automatic "automatic" "Automatic", Width "width" "Fit width", Actual "actual" "100%"
+);
+choice!(Sidebar, "sidebar", Shown "shown" "Shown", Hidden "hidden" "Hidden");
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Settings {
+    pub appearance: Appearance,
+    pub zoom: Zoom,
+    /// Whether the sidebar is there when the app starts.
+    pub sidebar: Sidebar,
+}
+
+impl Global for Settings {}
+
+impl Settings {
+    fn read(text: &str) -> Settings {
+        Settings { appearance: Appearance::read(text), zoom: Zoom::read(text), sidebar: Sidebar::read(text) }
+    }
+
+    fn text(self) -> String {
+        self.appearance.line() + &self.zoom.line() + &self.sidebar.line()
+    }
+
+    pub fn load(cx: &mut App) {
+        cx.set_global(Self::read(&store::load().unwrap_or_default()));
+    }
+
+    pub fn of(cx: &App) -> Settings {
+        *cx.global::<Settings>()
+    }
+
+    /// Applies the change to all windows, and stores it.
+    pub fn change(cx: &mut App, f: impl FnOnce(&mut Settings)) -> Result<(), String> {
+        let mut settings = Self::of(cx);
+        f(&mut settings);
+        cx.set_global(settings);
+        cx.refresh_windows();
+        store::save(&settings.text()).map_err(|e| format!("Could not save the settings: {e}"))
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+mod store {
+    use std::io::{Error, ErrorKind, Result};
+    use std::path::PathBuf;
+
+    fn path() -> Option<PathBuf> {
+        let var = |name| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
+        let folder = if cfg!(target_os = "windows") {
+            var("APPDATA")
+        } else if cfg!(target_os = "macos") {
+            var("HOME").map(|h| h.join("Library/Application Support"))
+        } else {
+            var("XDG_CONFIG_HOME").or_else(|| Some(var("HOME")?.join(".config")))
+        };
+        Some(folder?.join("pdfern/settings"))
+    }
+
+    pub fn load() -> Option<String> {
+        std::fs::read_to_string(path()?).ok()
+    }
+
+    pub fn save(text: &str) -> Result<()> {
+        let path = path().ok_or_else(|| Error::new(ErrorKind::NotFound, "no home folder"))?;
+        std::fs::create_dir_all(path.parent().expect("a file in a folder"))?;
+        // In one step, so that a crash can not leave half a file.
+        let new = path.with_extension("new");
+        std::fs::write(&new, text)?;
+        std::fs::rename(new, path)
+    }
+}
+
+#[cfg(target_family = "wasm")]
+mod store {
+    fn storage() -> Option<web_sys::Storage> {
+        web_sys::window()?.local_storage().ok()?
+    }
+
+    pub fn load() -> Option<String> {
+        storage()?.get_item("settings").ok()?
+    }
+
+    pub fn save(text: &str) -> Result<(), &'static str> {
+        storage().and_then(|s| s.set_item("settings", text).ok()).ok_or("the browser does not allow it")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_back_what_it_writes() {
+        let settings = Settings { appearance: Appearance::Dark, zoom: Zoom::Width, sidebar: Sidebar::Hidden };
+        assert_eq!(Settings::read(&settings.text()), settings);
+    }
+
+    #[test]
+    fn uses_defaults_for_what_it_does_not_know() {
+        let settings = Settings::read("appearance=purple\nnonsense\nzoom=actual");
+        assert_eq!(settings, Settings { appearance: Appearance::System, zoom: Zoom::Actual, sidebar: Sidebar::Shown });
+    }
+}
