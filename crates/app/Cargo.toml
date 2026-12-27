@@ -20,6 +20,7 @@ tempfile = "3"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
+gpui_renderer_wgpu = "0.3"
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "file_chooser", "print", "raw_handle", "wayland"] }
 raw-window-handle = "0.6"
 url = "2"

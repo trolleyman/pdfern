@@ -475,6 +475,7 @@ impl WgpuAtlasTextures {
                 .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()));
             if let std::task::Poll::Ready(Some(error)) = error {
                 log::error!("no texture of {size:?}: {error}");
+                crate::missing::report();
                 return None;
             }
         }

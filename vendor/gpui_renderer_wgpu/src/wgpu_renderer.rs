@@ -1170,7 +1170,12 @@ impl WgpuRenderer {
         // PDFern: a frame with an error has nothing in it. Keep showing the last one, and try again.
         if self.device_errors.current_generation() != self.observed_error_generation {
             drop(frame);
+            // Gives the image back, as only so many can be taken.
+            surface.configure(&core.resources.device, &self.surface_config);
             self.needs_redraw = true;
+            // The error may last, and trying at full speed would not help.
+            #[cfg(not(target_family = "wasm"))]
+            std::thread::sleep(std::time::Duration::from_millis(50));
             return false;
         }
 

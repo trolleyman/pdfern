@@ -13,3 +13,33 @@ pub use wgpu_context::*;
 ))]
 pub use wgpu_renderer::WgpuHeadlessRenderer;
 pub use wgpu_renderer::{GpuContext, WgpuRenderer, WgpuSurfaceConfig};
+
+/// PDFern: tells the app that a picture was left out of a frame, so that it can draw another one later.
+pub mod missing {
+    use std::sync::Mutex;
+    use std::task::{Poll, Waker};
+
+    static STATE: Mutex<(bool, Option<Waker>)> = Mutex::new((false, None));
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn report() {
+        let mut state = STATE.lock().unwrap();
+        state.0 = true;
+        if let Some(waker) = state.1.take() {
+            waker.wake();
+        }
+    }
+
+    /// Waits until a picture is left out. For one waiting task.
+    pub async fn picture() {
+        std::future::poll_fn(|cx| {
+            let mut state = STATE.lock().unwrap();
+            if std::mem::take(&mut state.0) {
+                return Poll::Ready(());
+            }
+            state.1 = Some(cx.waker().clone());
+            Poll::Pending
+        })
+        .await
+    }
+}

@@ -56,6 +56,15 @@ fn start_app(file: Option<Result<Chosen, SharedString>>, bench: bool, cx: &mut A
         })
     })
     .detach_and_log_err(cx);
+    #[cfg(target_os = "linux")]
+    cx.spawn(async move |cx| {
+        loop {
+            gpui_renderer_wgpu::missing::picture().await;
+            cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+            cx.update(|cx| cx.refresh_windows());
+        }
+    })
+    .detach();
     cx.on_window_closed(|cx, _| cx.quit()).detach();
     cx.activate(true);
 }
