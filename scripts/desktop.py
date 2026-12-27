@@ -24,8 +24,10 @@ class Desktop:
         names = ["WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "GSETTINGS_BACKEND"]
         subprocess.run(["dbus-update-activation-environment"] + [f"{n}={self.env[n]}" for n in names], check=True)
         self.wait(lambda: self.eval("1") == 1, 20)
-        time.sleep(2)
+        # Windows stay invisible while the session starts, and while its overview shows.
+        self.wait(lambda: self.eval("Main.layoutManager._startingUp") is False, 20)
         self.eval("Main.overview.hide()")
+        self.wait(lambda: self.eval("Main.overview.visible") is False)
         time.sleep(1)
         self.session = self.call(REMOTE, "/org/gnome/Mutter/RemoteDesktop", REMOTE, "CreateSession")[0]
         self.remote("Start")
@@ -114,7 +116,7 @@ class Desktop:
         time.sleep(0.4)
 
     def key(self, keys):
-        codes = [KEYS.get(k) or ord(k) for k in keys.split("-")]
+        codes = [KEYS.get(k) or ord(k) for k in (keys.split("-") if len(keys) > 1 else [keys])]
         for code, down in [(c, True) for c in codes] + [(c, False) for c in reversed(codes)]:
             self.remote("NotifyKeyboardKeysym", GLib.Variant("(ub)", (code, down)))
             time.sleep(0.02)

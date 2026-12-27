@@ -10,7 +10,7 @@ import os, shutil, subprocess, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 APP = os.path.join(os.environ.get("CARGO_TARGET_DIR", ROOT + "/target"), "release/pdfern-app")
-PAPER = ROOT + "/corpus/pdfjs/tracemonkey.pdf"
+ORIGINAL = ROOT + "/corpus/pdfjs/tracemonkey.pdf"
 TOOLBAR = 22  # The middle of it.
 
 
@@ -38,6 +38,9 @@ def main():
     from desktop import Desktop
     shots = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else None
     settings = os.environ["XDG_CONFIG_HOME"] + "/pdfern/settings"
+    # A copy, since the tests change it.
+    PAPER = shutil.copy(ORIGINAL, os.environ["PDFERN_TEST_HOME"])
+    original = open(PAPER, "rb").read()
     d = Desktop()
     failed = []
 
@@ -92,7 +95,7 @@ def main():
         time.sleep(0.6)
         check("another restores", d.window()["max"], lambda m: not m)
 
-        a, b, below = at(470, 560), at(590, 560), at(520, 590)
+        a, b, below = at(482, 560), at(602, 560), at(532, 590)
         check("select characters", select(1, a, b), "lable, traditional compile")
         check("select a word", select(2, a, a), "available")
         check("select words", select(2, a, b), "available, traditional compilers")
@@ -108,6 +111,20 @@ def main():
         check("choose dark mode", open(settings).read() if os.path.exists(settings) else "", lambda t: "appearance=dark" in t)
         d.key("escape")
 
+        d.key("ctrl-]")
+        d.key("ctrl-z")
+        d.key("ctrl-shift-z")
+        d.key("ctrl-q")
+        time.sleep(0.5)
+        check("closing asks about changes", d.app.poll(), None)
+        check("nothing is saved without asking", open(PAPER, "rb").read() == original, True)
+        d.key("enter")
+        check("saving then closes", d.wait(lambda: d.app.poll() is not None, 5), True)
+        saved = open(PAPER, "rb").read()
+        check("saving adds to the file", saved.startswith(original) and b"/Rotate 90" in saved[len(original):], True)
+
+        d.start(APP, PAPER)
+        time.sleep(1)
         d.key("ctrl-q")
         check("ctrl q closes", d.wait(lambda: d.app.poll() is not None, 5), True)
     finally:
