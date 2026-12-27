@@ -58,6 +58,43 @@ enum Ink {
     Pattern(Object, [f32; 3]),
 }
 
+/// Transfer functions for red, green and blue, by input value.
+struct Transfer([[u8; 256]; 3]);
+
+impl Transfer {
+    fn new(file: &File, object: &Object) -> Option<Transfer> {
+        let table = |object: &Object| -> Option<[u8; 256]> {
+            let f = Function::new(file, object, 0).filter(|f| f.accepts(1))?;
+            Some(std::array::from_fn(|v| {
+                let v = f.eval(&[v as f64 / 255.0]).first().copied().unwrap_or(0.0);
+                (v.clamp(0.0, 1.0) * 255.0).round() as u8
+            }))
+        };
+        let each = match object.array() {
+            Some([r, g, b, ..]) => [table(r)?, table(g)?, table(b)?],
+            Some(_) => return None,
+            None if object.name().is_some() => return None,
+            None => [table(object)?; 3],
+        };
+        Some(Transfer(each))
+    }
+
+    fn color(&self, c: [f32; 3]) -> [f32; 3] {
+        std::array::from_fn(|i| self.0[i][(c[i].clamp(0.0, 1.0) * 255.0).round() as usize] as f32 / 255.0)
+    }
+
+    /// Changes premultiplied pixels.
+    fn pixels(&self, map: &mut Pixmap) {
+        for p in map.data_mut().chunks_exact_mut(4).filter(|p| p[3] != 0) {
+            let a = p[3] as u32;
+            for i in 0..3 {
+                let v = ((p[i] as u32 * 255 + a / 2) / a).min(255) as usize;
+                p[i] = ((self.0[i][v] as u32 * a + 127) / 255) as u8;
+            }
+        }
+    }
+}
+
 /// The clip as a device rectangle, plus a mask when it is not just that rectangle.
 #[derive(Clone)]
 struct Clip {
@@ -76,6 +113,7 @@ struct State {
     stroke_alpha: f32,
     blend: BlendMode,
     soft: Option<Arc<Mask>>,
+    transfer: Option<Arc<Transfer>>,
     clip: Clip,
     /// The clip combined with the soft mask, built when first needed.
     combined: Arc<OnceLock<Option<Arc<Mask>>>>,
@@ -209,6 +247,7 @@ impl<'a> Interpreter<'a> {
             stroke_alpha: 1.0,
             blend: BlendMode::SourceOver,
             soft: None,
+            transfer: None,
             clip: Clip { rect: [0.0, 0.0, size.0 as f32, size.1 as f32], mask: None },
             combined: Default::default(),
             width: 1.0,
@@ -469,6 +508,7 @@ impl<'a> Interpreter<'a> {
         };
         match ink {
             Ink::Solid(c) => {
+                let c = self.state.transfer.as_ref().map_or(c, |t| t.color(c));
                 let color = Color::from_rgba(c[0], c[1], c[2], alpha).unwrap_or(Color::BLACK);
                 let paint = Paint { shader: Shader::SolidColor(color), blend_mode, ..Default::default() };
                 if let Some(canvas) = &mut self.canvas {
@@ -495,6 +535,7 @@ impl<'a> Interpreter<'a> {
     /// Paints a small filled glyph from the cache. Returns false if it needs the general path.
     fn quick_glyph(&mut self, font: &Arc<Font>, id: u32, path: &Path, em: Transform) -> bool {
         let Ink::Solid(color) = self.state.fill else { return false };
+        let color = self.state.transfer.as_ref().map_or(color, |t| t.color(color));
         if self.state.blend != BlendMode::SourceOver {
             return false;
         }
@@ -631,7 +672,11 @@ impl<'a> Interpreter<'a> {
         let mut warnings = Vec::new();
         let map = shading::render(self.file, shading, local, w, h, background, &mut |s| warnings.push(s.to_string()));
         warnings.iter().for_each(|s| self.warn(s));
-        map.map(|m| (m, x, y))
+        let mut map = map?;
+        if let Some(transfer) = &self.state.transfer {
+            transfer.pixels(&mut map);
+        }
+        Some((map, x, y))
     }
 
     fn draw_image(&mut self, object: &Object, id: Option<u32>, resources: &Dict) {
@@ -669,7 +714,10 @@ impl<'a> Interpreter<'a> {
             }
             Some(map)
         });
-        let Some(map) = map else { return };
+        let Some(mut map) = map else { return };
+        if let Some(transfer) = &self.state.transfer {
+            transfer.pixels(Arc::make_mut(&mut map));
+        }
         let (w, h) = (map.width() as f32, map.height() as f32);
         let place = ctm.pre_concat(Transform::from_row(1.0 / w, 0.0, 0.0, -1.0 / h, 0.0, 1.0));
         // Enlarged low resolution images look sharp in other viewers, not blurred.
@@ -847,6 +895,9 @@ impl<'a> Interpreter<'a> {
                     self.state.blend = blend_mode(first.as_ref().unwrap_or(&value).name().unwrap_or_default());
                 }
                 ("SMask", _) => self.soft_mask(&value, resources),
+                // TR2 matters more than TR if both are given.
+                ("TR", _) if dict.has("TR2") => {}
+                ("TR" | "TR2", _) => self.state.transfer = Transfer::new(file, &value).map(Arc::new),
                 _ => {}
             }
         }
