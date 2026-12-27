@@ -23,6 +23,19 @@ fn either(file: &File, dict: &Dict, long: &str, short: &str) -> Object {
     if o.is_null() { file.get(dict, short) } else { o }
 }
 
+/// The component ids of a three component JPEG.
+fn jpeg_components(data: &[u8]) -> Option<[u8; 3]> {
+    let mut at = 2;
+    loop {
+        let [0xFF, marker, high, low] = *data.get(at..at + 4)? else { return None };
+        if matches!(marker, 0xC0..=0xC2) {
+            let frame = data.get(at + 4..at + 19)?;
+            return (frame[5] == 3).then(|| [frame[6], frame[9], frame[12]]);
+        }
+        at += 2 + u16::from_be_bytes([high, low]) as usize;
+    }
+}
+
 fn samples(file: &File, stream: &Stream, warn: &mut dyn FnMut(&str)) -> Option<Samples> {
     let dict = &stream.dict;
     let size = |a, b| either(file, dict, a, b).int().and_then(|v| usize::try_from(v).ok()).unwrap_or(0);
@@ -37,14 +50,18 @@ fn samples(file: &File, stream: &Stream, warn: &mut dyn FnMut(&str)) -> Option<S
     };
     match codec.as_str() {
         "DCTDecode" | "DCT" => {
-            use zune_jpeg::zune_core::{colorspace::ColorSpace, options::DecoderOptions};
+            use zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
             let options = DecoderOptions::default().set_strict_mode(false).set_max_width(1 << 16).set_max_height(1 << 16);
-            let mut d = zune_jpeg::JpegDecoder::new_with_options(&data[..], options);
+            let mut d = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(&data[..]), options);
             d.decode_headers().ok()?;
-            let out = match d.get_input_colorspace()? {
-                ColorSpace::Luma => ColorSpace::Luma,
-                ColorSpace::CMYK => ColorSpace::CMYK,
-                ColorSpace::YCCK => ColorSpace::YCCK,
+            let input = d.input_colorspace()?;
+            // Files without an Adobe marker may still hold plain RGB, marked in one of two ways.
+            let transform = params.raw("ColorTransform").int();
+            let is_rgb = jpeg_components(&data) == Some(*b"RGB") || transform == Some(0);
+            let raw_rgb = input == ColorSpace::YCbCr && is_rgb && !data.windows(5).take(4096).any(|w| w == b"Adobe");
+            let out = match input {
+                ColorSpace::Luma | ColorSpace::CMYK | ColorSpace::YCCK => input,
+                ColorSpace::YCbCr if raw_rgb => input,
                 _ => ColorSpace::RGB,
             };
             d.set_options(options.jpeg_set_out_colorspace(out));
@@ -52,19 +69,12 @@ fn samples(file: &File, stream: &Stream, warn: &mut dyn FnMut(&str)) -> Option<S
             let info = d.info()?;
             let (w, h) = (info.width as usize, info.height as usize);
             let components = out.num_components();
-            if components == 4 {
-                // YCCK stores inverted CMY as YCbCr.
-                if out == ColorSpace::YCCK {
-                    for p in pixels.chunks_exact_mut(4) {
-                        let (y, cb, cr) = (p[0] as f32, p[1] as f32 - 128.0, p[2] as f32 - 128.0);
-                        p[0] = (y + 1.402 * cr) as u8;
-                        p[1] = (y - 0.344136 * cb - 0.714136 * cr) as u8;
-                        p[2] = (y + 1.772 * cb) as u8;
-                    }
-                }
-                // Adobe writes CMYK inverted, normally with a Decode array that undoes it.
-                if out == ColorSpace::YCCK && either(file, dict, "Decode", "D").is_null() {
-                    pixels.iter_mut().for_each(|v| *v = 255 - *v);
+            if out == ColorSpace::YCCK {
+                for p in pixels.chunks_exact_mut(4) {
+                    let (y, cb, cr) = (p[0] as f32, p[1] as f32 - 128.0, p[2] as f32 - 128.0);
+                    p[0] = 255 - (y + 1.402 * cr) as u8;
+                    p[1] = 255 - (y - 0.344136 * cb - 0.714136 * cr) as u8;
+                    p[2] = 255 - (y + 1.772 * cb) as u8;
                 }
             }
             Some(plain(w, h, components, 8, pixels))
@@ -240,7 +250,7 @@ pub fn decode(
         return finish(data, w, h);
     }
 
-    let s = samples(file, stream, warn)?;
+    let mut s = samples(file, stream, warn)?;
     let (w, h) = (s.width, s.height);
     let given = Space::new(file, &either(file, dict, "ColorSpace", "CS"), resources, 0);
     let mut space = match given {
@@ -273,6 +283,10 @@ pub fn decode(
     } else if fast && matches!(space, Space::Gray) {
         rgb = s.data.iter().take(w * h).flat_map(|v| [*v; 3]).collect();
         rgb.resize(w * h * 3, 0);
+    } else if let (true, Space::Icc(profile)) = (fast, &space) {
+        s.data.truncate(w * h * n);
+        s.data.resize(w * h * n, 0);
+        rgb = profile.bytes(&s.data);
     } else {
         let raw = unpack(&s, n);
         if let Some(key) = &key {
@@ -304,7 +318,10 @@ pub fn decode(
     if let Some(m) = file.get(dict, "SMask").stream() {
         mask = gray(file, m, warn);
     } else if let Some(m) = file.get(dict, "Mask").stream() {
-        mask = gray(file, m, warn).map(|(v, w, h)| (v.iter().map(|v| 255 - v).collect(), w, h));
+        // Without /ImageMask this is not a stencil, and viewers then read it as a soft mask.
+        let stencil = is_stencil(file, &m.dict);
+        mask = gray(file, m, warn)
+            .map(|(v, w, h)| (if stencil { v.iter().map(|v| 255 - v).collect() } else { v }, w, h));
     }
     let (mut rgb, mut w, mut h) = shrink(rgb, w, h, 3, factor(w, h));
     let mask = mask.map(|(m, mw, mh)| shrink(m, mw, mh, 1, factor(mw, mh)));

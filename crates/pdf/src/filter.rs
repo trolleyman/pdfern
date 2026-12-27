@@ -5,18 +5,35 @@ use crate::parser::{hex_digit, is_space};
 /// Refuse to inflate a single stream past this size.
 const MAX_OUTPUT: usize = 1 << 29;
 
-pub fn flate(data: &[u8]) -> Vec<u8> {
-    use miniz_oxide::inflate::{decompress_to_vec_with_limit as raw, decompress_to_vec_zlib_with_limit as zlib};
-    let data = &data[data.iter().position(|b| !matches!(b, b'\r' | b'\n')).unwrap_or(0)..];
-    let first = match zlib(data, MAX_OUTPUT) {
-        Ok(v) => return v,
-        Err(e) => e.output,
-    };
-    if !first.is_empty() || data.len() < 2 {
-        return first;
+/// Inflates in fixed chunks, so that damaged data still gives everything before the damage.
+fn inflate(data: &[u8], zlib: bool) -> Vec<u8> {
+    use miniz_oxide::inflate::core::{DecompressorOxide, TINFL_LZ_DICT_SIZE, decompress, inflate_flags::*};
+    use miniz_oxide::inflate::TINFLStatus;
+    let flags = TINFL_FLAG_IGNORE_ADLER32 | if zlib { TINFL_FLAG_PARSE_ZLIB_HEADER } else { 0 };
+    let mut state = DecompressorOxide::new();
+    let mut window = vec![0u8; TINFL_LZ_DICT_SIZE];
+    let mut out = Vec::with_capacity(data.len().saturating_mul(4).min(MAX_OUTPUT));
+    let (mut read, mut at) = (0, 0);
+    while out.len() < MAX_OUTPUT {
+        let (status, used, written) = decompress(&mut state, &data[read..], &mut window, at, flags);
+        read += used;
+        out.extend_from_slice(&window[at..at + written]);
+        at = (at + written) % TINFL_LZ_DICT_SIZE;
+        if status != TINFLStatus::HasMoreOutput {
+            break;
+        }
     }
-    // A bad header, so try the bare deflate data behind it.
-    raw(&data[2..], MAX_OUTPUT).unwrap_or_else(|e| e.output)
+    out
+}
+
+pub fn flate(data: &[u8]) -> Vec<u8> {
+    let out = inflate(data, true);
+    if !out.is_empty() || data.len() < 2 {
+        return out;
+    }
+    // Skip stray line ends, or a bad header with usable data behind it.
+    let start = data.iter().position(|b| !matches!(b, b'\r' | b'\n')).unwrap_or(0);
+    if start > 0 { inflate(&data[start..], true) } else { inflate(&data[2..], false) }
 }
 
 pub fn lzw(data: &[u8], early: bool) -> Vec<u8> {

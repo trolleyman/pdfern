@@ -12,8 +12,10 @@ hayro-jbig2 = "0.5"
 hayro-jpeg2000 = "0.6"
 md-5 = "0.10"
 miniz_oxide = "0.8"
+moxcms = "0.8"
 phf = { version = "0.13", features = ["macros"] }
 sha2 = "0.10"
 skrifa = { version = "0.50", features = ["type1"] }
 tiny-skia = "0.11"
-zune-jpeg = "0.4"
+zune-core = "0.5"
+zune-jpeg = "0.5"

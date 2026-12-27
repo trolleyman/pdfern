@@ -314,13 +314,52 @@ pub enum Space {
     Gray,
     Rgb,
     Cmyk,
+    Icc(Arc<Profile>),
     /// CalRGB and CalGray, with the matrix that gives XYZ relative to white.
     Cal { gray: bool, gamma: [f64; 3], matrix: [f64; 9], white: [f64; 3] },
     Lab { white: [f64; 3], range: [f64; 4] },
     Indexed { base: Arc<Space>, table: Arc<Vec<u8>> },
     /// Separation and DeviceN.
-    Tint { inputs: usize, alternate: Arc<Space>, function: Arc<Function>, none: bool },
+    Tint { inputs: usize, alternate: Arc<Space>, function: Arc<Function> },
     Pattern(Option<Arc<Space>>),
+}
+
+/// An ICC profile, converting to sRGB.
+pub struct Profile {
+    components: usize,
+    transform: Arc<moxcms::Transform8BitExecutor>,
+}
+
+impl Profile {
+    /// `None` if the profile is unusable, or if it makes no visible difference.
+    fn new(data: &[u8], components: usize) -> Option<Profile> {
+        use moxcms::{ColorProfile, DataColorSpace, Layout, RenderingIntent, TransformOptions};
+        let source = ColorProfile::new_from_slice(data).ok()?;
+        let layout = match (components, source.color_space) {
+            (1, DataColorSpace::Gray) => Layout::Gray,
+            (3, DataColorSpace::Rgb | DataColorSpace::Lab) => Layout::Rgb,
+            (4, DataColorSpace::Cmyk) => Layout::Rgba,
+            _ => return None,
+        };
+        let options = TransformOptions { rendering_intent: RenderingIntent::RelativeColorimetric, ..Default::default() };
+        let transform = source.create_transform_8bit(layout, &ColorProfile::new_srgb(), Layout::Rgb, options).ok()?;
+        let profile = Profile { components, transform };
+        // Most RGB profiles are sRGB itself, which has a much faster path.
+        if components == 3 {
+            let grid: Vec<u8> = (0..125u32).flat_map(|i| [i / 25, i / 5 % 5, i % 5].map(|v| (v * 63) as u8)).collect();
+            if profile.bytes(&grid).iter().zip(&grid).all(|(a, b)| a.abs_diff(*b) <= 2) {
+                return None;
+            }
+        }
+        Some(profile)
+    }
+
+    /// Converts interleaved samples to RGB.
+    pub fn bytes(&self, data: &[u8]) -> Vec<u8> {
+        let mut out = vec![0; data.len() / self.components * 3];
+        let _ = self.transform.transform(data, &mut out);
+        out
+    }
 }
 
 fn srgb_gamma(v: f64) -> f32 {
@@ -386,6 +425,19 @@ impl Space {
             "ICCBased" => {
                 let stream = file.resolve(array.get(1)?);
                 let dict = &stream.stream()?.dict;
+                let id = if let Some(Object::Ref(n, _)) = array.get(1) { Some(*n) } else { None };
+                let components = file.get(dict, "N").int().unwrap_or(0);
+                let load = || Profile::new(&file.decode(stream.stream()?), components as usize).map(Arc::new);
+                let profile = match id {
+                    Some(id) => {
+                        let known = file.profiles.read().unwrap().get(&id).cloned();
+                        known.unwrap_or_else(|| file.profiles.write().unwrap().entry(id).or_insert_with(load).clone())
+                    }
+                    None => load(),
+                };
+                if let Some(profile) = profile {
+                    return Some(Space::Icc(profile));
+                }
                 match file.get(dict, "N").int() {
                     Some(1) => Some(Space::Gray),
                     Some(3) => match Space::new(file, dict.raw("Alternate"), resources, depth + 1) {
@@ -426,9 +478,8 @@ impl Space {
             }
             "Separation" | "DeviceN" => {
                 let names = file.resolve(&array[1]);
-                let none = names.name() == Some("None");
                 let function = Function::new(file, array.get(3)?, 0)?.into();
-                Some(Space::Tint { inputs: names.array().map_or(1, <[_]>::len), alternate: nested(2)?.into(), function, none })
+                Some(Space::Tint { inputs: names.array().map_or(1, <[_]>::len), alternate: nested(2)?.into(), function })
             }
             "Pattern" => Some(Space::Pattern(nested(1).map(Arc::new))),
             _ => Space::new(file, &array[0], resources, depth + 1),
@@ -437,6 +488,7 @@ impl Space {
 
     pub fn components(&self) -> usize {
         match self {
+            Space::Icc(p) => p.components,
             Space::Gray | Space::Indexed { .. } => 1,
             Space::Cal { gray, .. } => if *gray { 1 } else { 3 },
             Space::Rgb | Space::Lab { .. } => 3,
@@ -449,6 +501,7 @@ impl Space {
     pub fn initial(&self) -> Vec<f64> {
         match self {
             Space::Cmyk => vec![0.0, 0.0, 0.0, 1.0],
+            Space::Icc(p) if p.components == 4 => vec![0.0, 0.0, 0.0, 1.0],
             Space::Tint { inputs, .. } => vec![1.0; *inputs],
             s => vec![0.0; s.components()],
         }
@@ -466,6 +519,11 @@ impl Space {
     pub fn rgb(&self, c: &[f64]) -> [f32; 3] {
         let at = |i: usize| c.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0) as f32;
         match self {
+            Space::Icc(p) => {
+                let bytes: Vec<u8> = (0..p.components).map(|i| (at(i) * 255.0).round() as u8).collect();
+                let rgb = p.bytes(&bytes);
+                [rgb[0], rgb[1], rgb[2]].map(|v| v as f32 / 255.0)
+            }
             Space::Gray => [at(0); 3],
             Space::Rgb => [at(0), at(1), at(2)],
             Space::Cmyk => cmyk([at(0), at(1), at(2), at(3)]),

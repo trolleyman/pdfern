@@ -36,6 +36,8 @@ pub struct File {
     cache: RwLock<HashMap<u32, Object>>,
     unpacked: RwLock<HashMap<u32, Unpacked>>,
     pub pages: Vec<Page>,
+    /// ICC profiles by object number, or `None` for those not worth applying.
+    pub(crate) profiles: RwLock<HashMap<u32, Option<Arc<crate::color::Profile>>>>,
 }
 
 const MAX_PAGES: usize = 200_000;
@@ -54,6 +56,7 @@ impl File {
             cache: Default::default(),
             unpacked: Default::default(),
             pages: Vec::new(),
+            profiles: Default::default(),
         };
         let mut problem = None;
         if let Some((xref, trailer)) = file.read_xref() {

@@ -164,6 +164,12 @@ fn unicode_of_name(name: &str) -> Option<String> {
     unicode_of_name(base)
 }
 
+/// Names such as `g0024` (hexadecimal) or `g36` (decimal) give the glyph index itself.
+fn glyph_number(name: &str) -> Option<u32> {
+    let digits = name.strip_prefix(['g', 'G'])?;
+    if digits.len() == 4 { u32::from_str_radix(digits, 16).ok() } else { digits.parse().ok() }
+}
+
 struct Substitute {
     data: &'static [u8],
     metrics: Option<&'static phf::Map<&'static str, f32>>,
@@ -315,7 +321,7 @@ impl Font {
                                 p.by_cmap(1, 0, c as u32)
                             })
                             .or_else(|| p.by_name(name))
-                            .or_else(|| name.strip_prefix(['g', 'G'])?.parse().ok())
+                            .or_else(|| glyph_number(name))
                     } else {
                         p.by_name(name).or_else(|| unicode().and_then(|c| p.by_char(c)))
                     }
@@ -344,12 +350,26 @@ impl Font {
         let first = file.get(dict, "FirstChar").int().unwrap_or(0);
         let given = file.get(dict, "Widths").array().map(|_| file.numbers(dict.raw("Widths")));
         let missing = number("MissingWidth") as f32;
+        // Without /Widths, the font should be one of the standard ones, even if embedded.
+        let metrics = match &sub {
+            Some(s) => s.metrics,
+            None if given.is_none() => substitute(&base_font, flags, number("FontWeight"), number("ItalicAngle")).metrics,
+            None => None,
+        };
         let natural = |i: usize| {
-            let metrics = sub.as_ref().and_then(|s| s.metrics);
+            let name = match names[i].as_deref() {
+                Some("nbspace") => Some("space"),
+                Some("sfthyphen") => Some("hyphen"),
+                Some(".notdef") if given.is_none() => standard::get(i as u8),
+                n => n,
+            };
             metrics
-                .and_then(|m| m.get(names[i].as_deref()?).copied())
+                .and_then(|m| m.get(name?).copied())
                 .or_else(|| program.as_ref()?.advance(glyphs[i]))
         };
+        // The real standard fonts keep their shape whatever /Widths says.
+        let exact = sub.as_ref().is_some_and(|s| s.symbols.is_some())
+            || matches!(base_font.split('-').next(), Some("Helvetica" | "Courier" | "Times"));
         let mut widths = Vec::with_capacity(256);
         let mut stretch = vec![1.0; 256];
         for i in 0..256usize {
@@ -357,7 +377,7 @@ impl Font {
                 .as_ref()
                 .map(|w| usize::try_from(i as i64 - first).ok().and_then(|j| w.get(j)).map_or(missing, |w| *w as f32));
             widths.push(stated.or_else(|| natural(i)).unwrap_or(missing));
-            if let (true, Some(w), Some(n)) = (substituted, stated, natural(i))
+            if let (true, Some(w), Some(n)) = (substituted && !exact, stated, natural(i))
                 && w > 0.0
                 && n > 0.0
                 && (w / n - 1.0).abs() > 0.02

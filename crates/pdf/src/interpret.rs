@@ -21,6 +21,34 @@ pub struct Cache {
     fonts: RwLock<HashMap<u32, Arc<Font>>>,
     images: RwLock<(usize, HashMap<(u32, u32, u32), Arc<Pixmap>>)>,
     hidden: OnceLock<HashSet<u32>>,
+    glyphs: RwLock<HashMap<GlyphKey, Option<Arc<GlyphBitmap>>>>,
+}
+
+/// The font's address, the glyph, its scaling, and its position within a pixel.
+type GlyphKey = (usize, u32, [u32; 4], u8);
+
+/// Glyph coverage, placed relative to the whole pixel holding the glyph origin.
+struct GlyphBitmap {
+    x: i32,
+    y: i32,
+    width: usize,
+    coverage: Vec<u8>,
+}
+
+/// Glyphs larger than this many pixels are drawn as paths.
+const GLYPH_LIMIT: f32 = 96.0;
+const GLYPH_COUNT: usize = 20_000;
+
+impl GlyphBitmap {
+    fn new(path: &Path, transform: Transform) -> Option<GlyphBitmap> {
+        let path = path.clone().transform(transform)?;
+        let b = path.bounds();
+        let (x, y) = (b.left().floor(), b.top().floor());
+        let (w, h) = ((b.right().ceil() - x).max(1.0) as u32, (b.bottom().ceil() - y).max(1.0) as u32);
+        let mut mask = Mask::new(w, h)?;
+        mask.fill_path(&path, FillRule::Winding, true, Transform::from_translate(-x, -y));
+        Some(GlyphBitmap { x: x as i32, y: y as i32, width: w as usize, coverage: mask.data().to_vec() })
+    }
 }
 
 #[derive(Clone)]
@@ -464,6 +492,75 @@ impl<'a> Interpreter<'a> {
         }
     }
 
+    /// Paints a small filled glyph from the cache. Returns false if it needs the general path.
+    fn quick_glyph(&mut self, font: &Arc<Font>, id: u32, path: &Path, em: Transform) -> bool {
+        let Ink::Solid(color) = self.state.fill else { return false };
+        if self.state.blend != BlendMode::SourceOver {
+            return false;
+        }
+        let b = path.bounds();
+        let area = bounds(em, [b.left(), b.top(), b.right(), b.bottom()]);
+        if !(area[2] - area[0] < GLYPH_LIMIT && area[3] - area[1] < GLYPH_LIMIT) {
+            return false;
+        }
+        let area = [area[0] - 1.0, area[1] - 1.0, area[2] + 1.0, area[3] + 1.0];
+        let Ok(mask) = self.mask(area) else { return true };
+        // Quarter pixel positions look the same as exact ones.
+        let (qx, qy) = ((em.tx * 4.0).round() as i32, (em.ty * 4.0).round() as i32);
+        let (px, py) = (qx.div_euclid(4), qy.div_euclid(4));
+        let (sx, sy) = (qx.rem_euclid(4), qy.rem_euclid(4));
+        let scaling = [em.sx, em.ky, em.kx, em.sy];
+        // Rounding hides the float noise that would make each occurrence look unique.
+        let key = (Arc::as_ptr(font) as usize, id, scaling.map(|v| ((v * 1e6).round() / 1e6 + 0.0).to_bits()), (sx * 4 + sy) as u8);
+        let known = self.cache.glyphs.read().unwrap().get(&key).cloned();
+        let bitmap = known.unwrap_or_else(|| {
+            let place = Transform::from_row(em.sx, em.ky, em.kx, em.sy, sx as f32 / 4.0, sy as f32 / 4.0);
+            let bitmap = GlyphBitmap::new(path, place).map(Arc::new);
+            let mut glyphs = self.cache.glyphs.write().unwrap();
+            if glyphs.len() >= GLYPH_COUNT {
+                glyphs.clear();
+            }
+            glyphs.insert(key, bitmap.clone());
+            bitmap
+        });
+        let (Some(bitmap), Some(canvas)) = (bitmap, &mut self.canvas) else { return true };
+        let (w, h) = (canvas.width() as i32, canvas.height() as i32);
+        let alpha = (self.state.fill_alpha * 255.0).round() as u32;
+        let color = color.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u32);
+        let source = [color[0], color[1], color[2], 255];
+        let data = canvas.data_mut();
+        let left = px + bitmap.x;
+        let (from, to) = ((-left).max(0), (w - left).min(bitmap.width as i32));
+        if from >= to {
+            return true;
+        }
+        for (row, line) in bitmap.coverage.chunks_exact(bitmap.width).enumerate() {
+            let y = py + bitmap.y + row as i32;
+            if y < 0 || y >= h {
+                continue;
+            }
+            let start = (y * w + left + from) as usize;
+            let line = &line[from as usize..to as usize];
+            let pixels = data[start * 4..(start + line.len()) * 4].chunks_exact_mut(4);
+            for (i, (pixel, coverage)) in pixels.zip(line).enumerate() {
+                let mut a = *coverage as u32;
+                if a == 0 {
+                    continue;
+                }
+                if alpha != 255 {
+                    a = (a * alpha + 127) / 255;
+                }
+                if let Some(mask) = &mask {
+                    a = (a * mask.data()[start + i] as u32 + 127) / 255;
+                }
+                for (d, s) in pixel.iter_mut().zip(source) {
+                    *d = ((s * a + *d as u32 * (255 - a) + 127) / 255) as u8;
+                }
+            }
+        }
+        true
+    }
+
     fn pattern(&mut self, pattern: &Object, color: [f32; 3], area: [f32; 4]) -> Option<(Pixmap, Transform, SpreadMode)> {
         let dict = pattern.dict()?;
         let place = self.base.pre_concat(matrix(&self.file.numbers(dict.raw("Matrix"))));
@@ -482,14 +579,44 @@ impl<'a> Interpreter<'a> {
         let device = |x: f32, y: f32| (place.sx * x + place.kx * y).hypot(place.ky * x + place.sy * y);
         let w = device(sx, 0.0).round().clamp(1.0, 3000.0);
         let h = device(0.0, sy).round().clamp(1.0, 3000.0);
+        let data = self.file.decode(stream);
+        let resources = self.file.get(dict, "Resources");
+        // With only a few tiles in view, draw each in place. That is exact, and cheap for huge steps.
+        let seen = bounds(place.invert()?, area);
+        let (bx0, by0, bx1, by1) = (x0.min(x1) as f32, y0.min(y1) as f32, x0.max(x1) as f32, y0.max(y1) as f32);
+        let range = |low: f32, high: f32, b0: f32, b1: f32, step: f32| {
+            (((low - b1) / step).floor() as i64, ((high - b0) / step).ceil() as i64)
+        };
+        let (i0, i1) = range(seen[0], seen[2], bx0, bx1, sx);
+        let (j0, j1) = range(seen[1], seen[3], by0, by1, sy);
+        let tiles = (i1.saturating_sub(i0) + 1).saturating_mul(j1.saturating_sub(j0) + 1);
+        if (1..=16).contains(&tiles) {
+            let x = area[0].floor().max(0.0);
+            let y = area[1].floor().max(0.0);
+            let w = (area[2].ceil().min(self.size.0 as f32) - x).max(1.0) as u32;
+            let h = (area[3].ceil().min(self.size.1 as f32) - y).max(1.0) as u32;
+            let mut canvas = Pixmap::new(w, h);
+            for j in j0..=j1 {
+                for i in i0..=i1 {
+                    let tile = place.post_translate(-x, -y).pre_translate(i as f32 * sx, j as f32 * sy);
+                    let mut sub = Interpreter::new(self.file, self.cache, (w, h), tile);
+                    sub.canvas = canvas.take();
+                    sub.depth = self.depth + 1;
+                    (sub.state.fill, sub.state.stroke) = (Ink::Solid(color), Ink::Solid(color));
+                    sub.clip_to(&rect_path([bx0, by0, bx1, by1])?, FillRule::Winding, tile);
+                    sub.run(&data, resources.dict().unwrap_or(&Dict::default()));
+                    self.warnings.append(&mut sub.warnings);
+                    canvas = sub.canvas;
+                }
+            }
+            return Some((canvas?, Transform::from_translate(x, y), SpreadMode::Pad));
+        }
         let cell = Transform::from_row(w / sx, 0.0, 0.0, h / sy, -x0.min(x1) as f32 * w / sx, -y0.min(y1) as f32 * h / sy);
         let mut sub = Interpreter::new(self.file, self.cache, (w as u32, h as u32), cell);
         sub.canvas = Pixmap::new(w as u32, h as u32);
         sub.depth = self.depth + 1;
         sub.state.fill = Ink::Solid(color);
         sub.state.stroke = Ink::Solid(color);
-        let data = self.file.decode(stream);
-        let resources = self.file.get(dict, "Resources");
         sub.run(&data, resources.dict().unwrap_or(&Dict::default()));
         self.warnings.append(&mut sub.warnings);
         Some((sub.canvas?, place.pre_concat(cell.invert()?), SpreadMode::Repeat))
@@ -779,7 +906,8 @@ impl<'a> Interpreter<'a> {
                 && let Some(path) = font.outline(&glyph)
             {
                 let em = em.pre_scale(glyph.stretch, 1.0);
-                if matches!(mode, 0 | 2 | 4 | 6) {
+                let id = glyph.id;
+                if matches!(mode, 0 | 2 | 4 | 6) && !self.quick_glyph(&font, id, &path, em) {
                     self.paint(&path, em, FillRule::Winding, None);
                 }
                 if matches!(mode, 1 | 2 | 5 | 6)
@@ -812,8 +940,8 @@ impl<'a> Interpreter<'a> {
         }
         let scale = (s.ctm.sx * s.ctm.sy - s.ctm.kx * s.ctm.ky).abs().sqrt();
         Stroke {
-            // Lines thinner than a pixel are drawn a pixel wide, like other viewers.
-            width: if s.width * scale < 1.0 && scale > 0.0 { 1.0 / scale } else { s.width },
+            // Thinner lines are drawn fainter, but keep them all visible.
+            width: if s.width * scale < 0.3 && scale > 0.0 { 0.3 / scale } else { s.width },
             miter_limit: s.miter,
             line_cap: s.cap,
             line_join: s.join,

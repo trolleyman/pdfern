@@ -12,7 +12,7 @@ mod parser;
 mod shading;
 mod tables;
 
-use tiny_skia::{Color, Pixmap, Transform};
+use tiny_skia::{Pixmap, Transform};
 
 #[derive(Debug)]
 pub struct Error(pub String);
@@ -84,14 +84,32 @@ impl Document {
         let (w, h) = self.page_size(index);
         let scale = scale.min(MAX_SIDE / w.max(h));
         let size = ((w * scale).round().max(1.0) as u32, (h * scale).round().max(1.0) as u32);
-        let mut canvas = Pixmap::new(size.0, size.1).ok_or_else(|| Error("page too large".into()))?;
-        canvas.fill(Color::WHITE);
+        let canvas = Pixmap::new(size.0, size.1).ok_or_else(|| Error("page too large".into()))?;
         let mut run = interpret::Interpreter::new(&self.file, &self.cache, size, self.transform(page, scale));
         run.canvas = Some(canvas);
         run.page(page);
         let warnings = run.warnings.into_iter().collect();
-        let rgba = run.canvas.map(Pixmap::take).unwrap_or_default();
+        let mut rgba = run.canvas.map(Pixmap::take).unwrap_or_default();
+        // Blend modes need to see a transparent page, so the paper goes underneath afterwards.
+        for p in rgba.chunks_exact_mut(4).filter(|p| p[3] != 255) {
+            let paper = 255 - p[3];
+            p.iter_mut().for_each(|v| *v = v.saturating_add(paper));
+        }
         Ok(Rendered { width: size.0, height: size.1, rgba, warnings })
+    }
+
+    /// Any object with its decoded stream, for debugging. Object 0 is the trailer.
+    #[doc(hidden)]
+    pub fn dump(&self, num: u32) -> (String, Vec<u8>) {
+        let object = if num == 0 { object::Object::Dict(self.file.trailer.clone().into()) } else { self.file.object(num) };
+        let data = object.stream().map(|s| self.file.decode(s)).unwrap_or_default();
+        (format!("{object:?}").replace("Name(\"", "/(\""), data)
+    }
+
+    /// The page dictionary, for debugging.
+    #[doc(hidden)]
+    pub fn dump_page(&self, index: usize) -> String {
+        format!("{:?} {:?}", self.file.pages[index].dict, self.file.pages[index].resources)
     }
 
     pub fn text(&self, index: usize) -> Result<Vec<TextChar>, Error> {
