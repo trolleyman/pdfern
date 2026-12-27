@@ -626,7 +626,8 @@ impl<'a> Interpreter<'a> {
         let seen = bounds(place.invert()?, area);
         let (bx0, by0, bx1, by1) = (x0.min(x1) as f32, y0.min(y1) as f32, x0.max(x1) as f32, y0.max(y1) as f32);
         let range = |low: f32, high: f32, b0: f32, b1: f32, step: f32| {
-            (((low - b1) / step).floor() as i64, ((high - b0) / step).ceil() as i64)
+            // Only tiles that reach into the area.
+            (((low - b1) / step).floor() as i64 + 1, ((high - b0) / step).ceil() as i64 - 1)
         };
         let (i0, i1) = range(seen[0], seen[2], bx0, bx1, sx);
         let (j0, j1) = range(seen[1], seen[3], by0, by1, sy);
