@@ -387,8 +387,10 @@ impl Font {
                 && w > 0.0
                 && n > 0.0
                 && (w / n - 1.0).abs() > 0.02
+                // Much wider ones are spaced out rather than stretched.
+                && w / n <= 1.6
             {
-                stretch[i] = (w / n).clamp(0.4, 1.6);
+                stretch[i] = (w / n).max(0.4);
             }
         }
         Font {
