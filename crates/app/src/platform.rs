@@ -47,7 +47,8 @@ mod desktop {
                 proxy.print(None, &name, &file, PrintOptions::default()).await?.response()
             };
             match shown.await {
-                Ok(()) | Err(ashpd::Error::Response(_)) => Ok(()),
+                Ok(()) | Err(ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled)) => Ok(()),
+                Err(ashpd::Error::Response(_)) => Err("Printing did not work".into()),
                 Err(e) => Err(format!("Could not show the print dialog: {e}").into()),
             }
         })
