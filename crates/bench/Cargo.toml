@@ -1,0 +1,9 @@
+[package]
+name = "pdfern-bench"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+pdfern-pdf = { path = "../pdf" }
+# Reference renderer for comparing output only. Must never become a dependency of pdfern-pdf.
+hayro = "0.10"

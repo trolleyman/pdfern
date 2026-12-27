@@ -1,0 +1,106 @@
+//! PDFern's own PDF library: parsing, rendering and text extraction.
+
+mod color;
+mod crypt;
+mod document;
+mod filter;
+mod font;
+mod image;
+mod interpret;
+pub mod object;
+mod parser;
+mod shading;
+mod tables;
+
+use tiny_skia::{Color, Pixmap, Transform};
+
+#[derive(Debug)]
+pub struct Error(pub String);
+
+/// A rendered page: opaque RGBA8, row-major, no padding.
+pub struct Rendered {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+    /// Features the page used that we do not support yet.
+    pub warnings: Vec<String>,
+}
+
+/// One positioned piece of text (usually a single character).
+/// Coordinates are in points from the top-left of the displayed page.
+#[derive(Clone, Debug)]
+pub struct TextChar {
+    pub text: String,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+pub struct Document {
+    file: document::File,
+    cache: interpret::Cache,
+}
+
+/// No side of a rendered page may be longer than this many pixels.
+const MAX_SIDE: f32 = 16384.0;
+
+impl Document {
+    pub fn open(data: Vec<u8>) -> Result<Document, Error> {
+        Ok(Document { file: document::File::open(data)?, cache: Default::default() })
+    }
+
+    pub fn page_count(&self) -> usize {
+        self.file.pages.len()
+    }
+
+    /// Displayed size in points, after cropping and rotation.
+    pub fn page_size(&self, index: usize) -> (f32, f32) {
+        let Some(page) = self.file.pages.get(index) else { return (0.0, 0.0) };
+        let [x0, y0, x1, y1] = page.crop;
+        let (w, h) = ((x1 - x0) as f32, (y1 - y0) as f32);
+        if page.rotate % 180 == 0 { (w, h) } else { (h, w) }
+    }
+
+    fn page(&self, index: usize) -> Result<&document::Page, Error> {
+        self.file.pages.get(index).ok_or_else(|| Error("no such page".into()))
+    }
+
+    /// Maps page space to top-left based device pixels.
+    fn transform(&self, page: &document::Page, scale: f32) -> Transform {
+        let [x0, y0, x1, y1] = page.crop.map(|v| v as f32);
+        let t = match page.rotate {
+            90 => Transform::from_row(0.0, 1.0, 1.0, 0.0, -y0, -x0),
+            180 => Transform::from_row(-1.0, 0.0, 0.0, 1.0, x1, -y0),
+            270 => Transform::from_row(0.0, -1.0, -1.0, 0.0, y1, x1),
+            _ => Transform::from_row(1.0, 0.0, 0.0, -1.0, -x0, y1),
+        };
+        t.post_scale(scale, scale)
+    }
+
+    /// `scale` is output pixels per point.
+    pub fn render(&self, index: usize, scale: f32) -> Result<Rendered, Error> {
+        let page = self.page(index)?;
+        let (w, h) = self.page_size(index);
+        let scale = scale.min(MAX_SIDE / w.max(h));
+        let size = ((w * scale).round().max(1.0) as u32, (h * scale).round().max(1.0) as u32);
+        let mut canvas = Pixmap::new(size.0, size.1).ok_or_else(|| Error("page too large".into()))?;
+        canvas.fill(Color::WHITE);
+        let mut run = interpret::Interpreter::new(&self.file, &self.cache, size, self.transform(page, scale));
+        run.canvas = Some(canvas);
+        run.page(page);
+        let warnings = run.warnings.into_iter().collect();
+        let rgba = run.canvas.map(Pixmap::take).unwrap_or_default();
+        Ok(Rendered { width: size.0, height: size.1, rgba, warnings })
+    }
+
+    pub fn text(&self, index: usize) -> Result<Vec<TextChar>, Error> {
+        let page = self.page(index)?;
+        let (w, h) = self.page_size(index);
+        let size = (w.ceil() as u32, h.ceil() as u32);
+        let mut run = interpret::Interpreter::new(&self.file, &self.cache, size, self.transform(page, 1.0));
+        run.text = Some(Vec::new());
+        run.page(page);
+        Ok(run.text.unwrap_or_default())
+    }
+}

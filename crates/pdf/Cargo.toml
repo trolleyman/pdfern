@@ -1,0 +1,19 @@
+[package]
+name = "pdfern-pdf"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+aes = "0.8"
+cbc = "0.1"
+hayro-ccitt = "0.6"
+hayro-cmap = "0.1.2"
+hayro-jbig2 = "0.5"
+hayro-jpeg2000 = "0.6"
+md-5 = "0.10"
+miniz_oxide = "0.8"
+phf = { version = "0.13", features = ["macros"] }
+sha2 = "0.10"
+skrifa = { version = "0.50", features = ["type1"] }
+tiny-skia = "0.11"
+zune-jpeg = "0.4"

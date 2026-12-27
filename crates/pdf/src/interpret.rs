@@ -1,0 +1,1147 @@
+//! Runs content streams, painting to a pixmap and optionally collecting text.
+use crate::TextChar;
+use crate::color::{Function, Space};
+use crate::document::{File, Page, next_operator};
+use crate::font::Font;
+use crate::image;
+use crate::object::{Dict, Object, Stream};
+use crate::parser::{Parser, is_space};
+use crate::shading;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::{Arc, OnceLock, RwLock};
+use tiny_skia::*;
+
+const MAX_NESTING: u32 = 20;
+/// Bytes of decoded images to keep between renders.
+const IMAGE_CACHE: usize = 64 << 20;
+
+/// Things worth keeping between pages.
+#[derive(Default)]
+pub struct Cache {
+    fonts: RwLock<HashMap<u32, Arc<Font>>>,
+    images: RwLock<(usize, HashMap<(u32, u32, u32), Arc<Pixmap>>)>,
+    hidden: OnceLock<HashSet<u32>>,
+}
+
+#[derive(Clone)]
+enum Ink {
+    Solid([f32; 3]),
+    /// A pattern, and the colour for uncoloured ones.
+    Pattern(Object, [f32; 3]),
+}
+
+/// The clip as a device rectangle, plus a mask when it is not just that rectangle.
+#[derive(Clone)]
+struct Clip {
+    rect: [f32; 4],
+    mask: Option<Arc<Mask>>,
+}
+
+#[derive(Clone)]
+struct State {
+    ctm: Transform,
+    fill: Ink,
+    stroke: Ink,
+    fill_space: Space,
+    stroke_space: Space,
+    fill_alpha: f32,
+    stroke_alpha: f32,
+    blend: BlendMode,
+    soft: Option<Arc<Mask>>,
+    clip: Clip,
+    /// The clip combined with the soft mask, built when first needed.
+    combined: Arc<OnceLock<Option<Arc<Mask>>>>,
+    width: f32,
+    cap: LineCap,
+    join: LineJoin,
+    miter: f32,
+    dash: (Vec<f32>, f32),
+    font: Option<Arc<Font>>,
+    size: f32,
+    char_space: f32,
+    word_space: f32,
+    scale: f32,
+    leading: f32,
+    rise: f32,
+    mode: i64,
+}
+
+pub struct Interpreter<'a> {
+    file: &'a File,
+    cache: &'a Cache,
+    pub canvas: Option<Pixmap>,
+    pub text: Option<Vec<TextChar>>,
+    pub warnings: BTreeSet<String>,
+    size: (u32, u32),
+    /// Page space to device space, which patterns are relative to.
+    base: Transform,
+    state: State,
+    stack: Vec<State>,
+    depth: u32,
+    operators: u64,
+}
+
+fn matrix(m: &[f64]) -> Transform {
+    match m {
+        [a, b, c, d, e, f] => {
+            Transform::from_row(*a as f32, *b as f32, *c as f32, *d as f32, *e as f32, *f as f32)
+        }
+        _ => Transform::identity(),
+    }
+}
+
+fn map(t: Transform, x: f32, y: f32) -> (f32, f32) {
+    let mut p = Point::from_xy(x, y);
+    t.map_point(&mut p);
+    (p.x, p.y)
+}
+
+/// The device bounds of a rectangle after a transform.
+fn bounds(t: Transform, r: [f32; 4]) -> [f32; 4] {
+    let p = [map(t, r[0], r[1]), map(t, r[2], r[1]), map(t, r[2], r[3]), map(t, r[0], r[3])];
+    let fold = |f: fn(f32, f32) -> f32, get: fn(&(f32, f32)) -> f32| p.iter().map(get).reduce(f).unwrap_or(0.0);
+    [fold(f32::min, |p| p.0), fold(f32::min, |p| p.1), fold(f32::max, |p| p.0), fold(f32::max, |p| p.1)]
+}
+
+fn intersect(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])]
+}
+
+fn rect_path(r: [f32; 4]) -> Option<Path> {
+    let mut b = PathBuilder::new();
+    b.move_to(r[0], r[1]);
+    b.line_to(r[2], r[1]);
+    b.line_to(r[2], r[3]);
+    b.line_to(r[0], r[3]);
+    b.close();
+    b.finish()
+}
+
+/// Whether a device path is just its own bounding rectangle.
+fn is_rect(path: &Path) -> bool {
+    let b = path.bounds();
+    let on = |v: f32, a: f32, b: f32| (v - a).abs() < 0.01 || (v - b).abs() < 0.01;
+    let corner = |p: Point| on(p.x, b.left(), b.right()) && on(p.y, b.top(), b.bottom());
+    let mut last: Option<Point> = None;
+    let mut corners = 0;
+    for s in path.segments() {
+        match s {
+            PathSegment::MoveTo(p) if last.is_none() => {
+                if !corner(p) {
+                    return false;
+                }
+                last = Some(p);
+                corners = 1;
+            }
+            PathSegment::LineTo(p) => {
+                let Some(l) = last else { return false };
+                if !corner(p) || ((p.x - l.x).abs() > 0.01 && (p.y - l.y).abs() > 0.01) {
+                    return false;
+                }
+                last = Some(p);
+                corners += 1;
+            }
+            PathSegment::Close => {}
+            _ => return false,
+        }
+    }
+    corners == 4 || corners == 5
+}
+
+fn blend_mode(name: &str) -> BlendMode {
+    match name {
+        "Multiply" => BlendMode::Multiply,
+        "Screen" => BlendMode::Screen,
+        "Overlay" => BlendMode::Overlay,
+        "Darken" => BlendMode::Darken,
+        "Lighten" => BlendMode::Lighten,
+        "ColorDodge" => BlendMode::ColorDodge,
+        "ColorBurn" => BlendMode::ColorBurn,
+        "HardLight" => BlendMode::HardLight,
+        "SoftLight" => BlendMode::SoftLight,
+        "Difference" => BlendMode::Difference,
+        "Exclusion" => BlendMode::Exclusion,
+        "Hue" => BlendMode::Hue,
+        "Saturation" => BlendMode::Saturation,
+        "Color" => BlendMode::Color,
+        "Luminosity" => BlendMode::Luminosity,
+        _ => BlendMode::SourceOver,
+    }
+}
+
+impl<'a> Interpreter<'a> {
+    pub fn new(file: &'a File, cache: &'a Cache, size: (u32, u32), base: Transform) -> Self {
+        let state = State {
+            ctm: base,
+            fill: Ink::Solid([0.0; 3]),
+            stroke: Ink::Solid([0.0; 3]),
+            fill_space: Space::Gray,
+            stroke_space: Space::Gray,
+            fill_alpha: 1.0,
+            stroke_alpha: 1.0,
+            blend: BlendMode::SourceOver,
+            soft: None,
+            clip: Clip { rect: [0.0, 0.0, size.0 as f32, size.1 as f32], mask: None },
+            combined: Default::default(),
+            width: 1.0,
+            cap: LineCap::Butt,
+            join: LineJoin::Miter,
+            miter: 10.0,
+            dash: (vec![], 0.0),
+            font: None,
+            size: 1.0,
+            char_space: 0.0,
+            word_space: 0.0,
+            scale: 1.0,
+            leading: 0.0,
+            rise: 0.0,
+            mode: 0,
+        };
+        Interpreter {
+            file,
+            cache,
+            canvas: None,
+            text: None,
+            warnings: BTreeSet::new(),
+            size,
+            base,
+            state,
+            stack: Vec::new(),
+            depth: 0,
+            operators: 0,
+        }
+    }
+
+    fn warn(&mut self, what: &str) {
+        if self.warnings.len() < 50 {
+            self.warnings.insert(what.to_string());
+        }
+    }
+
+    pub fn page(&mut self, page: &Page) {
+        let contents = self.file.get(&page.dict, "Contents");
+        let mut data = Vec::new();
+        match &contents {
+            Object::Stream(s) => data = self.file.decode(s),
+            Object::Array(a) => {
+                for o in a.iter() {
+                    if let Some(s) = self.file.resolve(o).stream() {
+                        data.extend(self.file.decode(s));
+                        data.push(b'\n');
+                    }
+                }
+            }
+            _ => {}
+        }
+        let empty = Dict::default();
+        let resources = page.resources.clone();
+        let initial = self.state.clone();
+        self.run(&data, resources.dict().unwrap_or(&empty));
+        self.stack.clear();
+        self.state = initial;
+        self.annotations(page);
+    }
+
+    fn annotations(&mut self, page: &Page) {
+        let annotations = self.file.get(&page.dict, "Annots");
+        for a in annotations.array().unwrap_or_default() {
+            let a = self.file.resolve(a);
+            let Some(a) = a.dict() else { continue };
+            let flags = self.file.get(a, "F").int().unwrap_or(0);
+            // Hidden, or not for viewing on screen.
+            if flags & (1 << 1 | 1 << 5) != 0
+                || self.file.get(a, "Subtype").name() == Some("Popup")
+                || self.is_hidden(a.raw("OC"))
+            {
+                continue;
+            }
+            let appearance = self.file.get(a, "AP");
+            let Some(appearance) = appearance.dict() else { continue };
+            let mut normal = self.file.get(appearance, "N");
+            if let Object::Dict(states) = &normal {
+                let state = self.file.get(a, "AS");
+                normal = state.name().map(|s| self.file.get(states, s)).unwrap_or_default();
+            }
+            let Some(form) = normal.stream() else { continue };
+            let numbers = |d: &Dict, k: &str| -> Option<[f32; 4]> {
+                let v = self.file.numbers(d.raw(k));
+                let [a, b, c, d] = v[..] else { return None };
+                Some([a.min(c) as f32, b.min(d) as f32, a.max(c) as f32, b.max(d) as f32])
+            };
+            let (Some(rect), Some(bbox)) = (numbers(a, "Rect"), numbers(&form.dict, "BBox")) else { continue };
+            let m = matrix(&self.file.numbers(form.dict.raw("Matrix")));
+            let b = bounds(m, bbox);
+            let (w, h) = (b[2] - b[0], b[3] - b[1]);
+            if w <= 0.0 || h <= 0.0 {
+                continue;
+            }
+            let (sx, sy) = ((rect[2] - rect[0]) / w, (rect[3] - rect[1]) / h);
+            let fit = Transform::from_row(sx, 0.0, 0.0, sy, rect[0] - b[0] * sx, rect[1] - b[1] * sy);
+            let saved = self.state.clone();
+            self.state.ctm = self.state.ctm.pre_concat(fit);
+            self.form(form, &Dict::default());
+            self.state = saved;
+        }
+    }
+
+    // Optional content
+
+    fn is_hidden(&self, content: &Object) -> bool {
+        let hidden = self.cache.hidden.get_or_init(|| {
+            let file = self.file;
+            let root = file.get(&file.trailer, "Root");
+            let properties = root.dict().map(|r| file.get(r, "OCProperties")).unwrap_or_default();
+            let Some(properties) = properties.dict() else { return HashSet::new() };
+            let config = file.get(properties, "D");
+            let Some(config) = config.dict() else { return HashSet::new() };
+            let refs = |o: Object| -> Vec<u32> {
+                let refs = o.array().unwrap_or_default().iter();
+                refs.filter_map(|o| if let Object::Ref(n, _) = o { Some(*n) } else { None }).collect()
+            };
+            let mut out: HashSet<u32> = HashSet::new();
+            if file.get(config, "BaseState").name() == Some("OFF") {
+                out.extend(refs(file.get(properties, "OCGs")));
+                refs(file.get(config, "ON")).iter().for_each(|n| {
+                    out.remove(n);
+                });
+            }
+            out.extend(refs(file.get(config, "OFF")));
+            out
+        });
+        if hidden.is_empty() || content.is_null() {
+            return false;
+        }
+        if let Object::Ref(n, _) = content
+            && hidden.contains(n)
+        {
+            return true;
+        }
+        let object = self.file.resolve(content);
+        let Some(dict) = object.dict().filter(|d| d.has("OCGs")) else { return false };
+        let groups = match dict.raw("OCGs") {
+            r @ Object::Ref(..) if self.file.resolve(r).array().is_none() => vec![r.clone()],
+            o => self.file.resolve(o).array().unwrap_or_default().to_vec(),
+        };
+        let mut states = groups.iter().map(|g| matches!(g, Object::Ref(n, _) if hidden.contains(n)));
+        if groups.is_empty() {
+            return false;
+        }
+        match self.file.get(dict, "P").name() {
+            Some("AllOn") => states.any(|h| h),
+            Some("AnyOff") => !states.any(|h| h),
+            Some("AllOff") => !states.all(|h| h),
+            _ => states.all(|h| h),
+        }
+    }
+
+    // Painting
+
+    /// The mask to paint `area` (in device space) with. `Err` means nothing is visible.
+    fn mask(&self, area: [f32; 4]) -> Result<Option<Arc<Mask>>, ()> {
+        let s = &self.state;
+        let visible = intersect(area, s.clip.rect);
+        // Hairlines have no width of their own, so allow a pixel around everything.
+        if visible[2] + 1.0 < visible[0] || visible[3] + 1.0 < visible[1] || s.clip.rect[2] <= s.clip.rect[0] || s.clip.rect[3] <= s.clip.rect[1] {
+            return Err(());
+        }
+        let r = s.clip.rect;
+        let inside = area[0] >= r[0] && area[1] >= r[1] && area[2] <= r[2] && area[3] <= r[3];
+        let full = r[0] <= 0.0 && r[1] <= 0.0 && r[2] >= self.size.0 as f32 && r[3] >= self.size.1 as f32;
+        if s.clip.mask.is_none() && s.soft.is_none() && (inside || full) {
+            return Ok(None);
+        }
+        Ok(s.combined
+            .get_or_init(|| {
+                let mask = match &s.clip.mask {
+                    Some(m) => m.clone(),
+                    None if full => return s.soft.clone(),
+                    None => Arc::new(self.rect_mask(r)?),
+                };
+                let Some(soft) = &s.soft else { return Some(mask) };
+                let mut mask = (*mask).clone();
+                for (a, b) in mask.data_mut().iter_mut().zip(soft.data()) {
+                    *a = (*a as u32 * *b as u32 / 255) as u8;
+                }
+                Some(Arc::new(mask))
+            })
+            .clone())
+    }
+
+    fn rect_mask(&self, r: [f32; 4]) -> Option<Mask> {
+        let mut mask = Mask::new(self.size.0, self.size.1)?;
+        mask.fill_path(&rect_path(r)?, FillRule::Winding, true, Transform::identity());
+        Some(mask)
+    }
+
+    fn clip_to(&mut self, path: &Path, rule: FillRule, transform: Transform) {
+        let Some(path) = path.clone().transform(transform) else { return self.clip_all() };
+        let b = path.bounds();
+        let rect = intersect(self.state.clip.rect, [b.left(), b.top(), b.right(), b.bottom()]);
+        if self.canvas.is_some() && !(is_rect(&path) && self.state.clip.mask.is_none()) {
+            let current = &self.state.clip;
+            let mask = match &current.mask {
+                Some(m) => {
+                    let mut m = (**m).clone();
+                    m.intersect_path(&path, rule, true, Transform::identity());
+                    Some(m)
+                }
+                None => Mask::new(self.size.0, self.size.1).map(|mut m| {
+                    m.fill_path(&path, rule, true, Transform::identity());
+                    let r = current.rect;
+                    if (r[0] > 0.0 || r[1] > 0.0 || r[2] < self.size.0 as f32 || r[3] < self.size.1 as f32)
+                        && let Some(r) = rect_path(r)
+                    {
+                        m.intersect_path(&r, FillRule::Winding, true, Transform::identity());
+                    }
+                    m
+                }),
+            };
+            self.state.clip.mask = mask.map(Arc::new);
+        }
+        self.state.clip.rect = rect;
+        self.state.combined = Default::default();
+    }
+
+    fn clip_all(&mut self) {
+        self.state.clip.rect = [0.0; 4];
+        self.state.combined = Default::default();
+    }
+
+    /// Fills a path, or strokes it if `stroke` is given.
+    fn paint(&mut self, path: &Path, transform: Transform, rule: FillRule, stroke: Option<&Stroke>) {
+        if self.canvas.is_none() {
+            return;
+        }
+        let b = path.bounds();
+        let mut area = [b.left(), b.top(), b.right(), b.bottom()];
+        if let Some(s) = stroke {
+            let grow = s.width * if s.line_join == LineJoin::Miter { s.miter_limit.max(1.5) } else { 1.5 } / 2.0;
+            area = [area[0] - grow, area[1] - grow, area[2] + grow, area[3] + grow];
+        }
+        let mut area = bounds(transform, area);
+        if stroke.is_some() {
+            area = [area[0] - 1.0, area[1] - 1.0, area[2] + 1.0, area[3] + 1.0];
+        }
+        if area.iter().any(|v| !v.is_finite()) {
+            return;
+        }
+        let Ok(mask) = self.mask(area) else { return };
+        let (ink, alpha) = if stroke.is_some() {
+            (self.state.stroke.clone(), self.state.stroke_alpha)
+        } else {
+            (self.state.fill.clone(), self.state.fill_alpha)
+        };
+        let blend_mode = self.state.blend;
+        // Thin filled shapes such as table rules would otherwise fade or vanish.
+        let thin = stroke.is_none() && (area[2] - area[0] < 1.0 || area[3] - area[1] < 1.0) && b.width().min(b.height()) == 0.0;
+        let draw = |canvas: &mut Pixmap, paint: &Paint| match stroke {
+            Some(s) => canvas.stroke_path(path, paint, s, transform, mask.as_deref()),
+            None if thin => canvas.stroke_path(path, paint, &Stroke { width: 0.0, ..Default::default() }, transform, mask.as_deref()),
+            None => canvas.fill_path(path, paint, rule, transform, mask.as_deref()),
+        };
+        match ink {
+            Ink::Solid(c) => {
+                let color = Color::from_rgba(c[0], c[1], c[2], alpha).unwrap_or(Color::BLACK);
+                let paint = Paint { shader: Shader::SolidColor(color), blend_mode, ..Default::default() };
+                if let Some(canvas) = &mut self.canvas {
+                    draw(canvas, &paint);
+                }
+            }
+            Ink::Pattern(pattern, color) => {
+                // Patterns repaint the canvas themselves, so it must not be borrowed here.
+                let visible = intersect(area, self.state.clip.rect);
+                if let Some((tile, place, mode)) = self.pattern(&pattern, color, visible) {
+                    let shader = Pattern::new(tile.as_ref(), mode, FilterQuality::Bilinear, alpha, place);
+                    let paint = Paint { shader, blend_mode, ..Default::default() };
+                    if let Some(canvas) = &mut self.canvas {
+                        draw(canvas, &paint);
+                    }
+                }
+            }
+        }
+    }
+
+    fn pattern(&mut self, pattern: &Object, color: [f32; 3], area: [f32; 4]) -> Option<(Pixmap, Transform, SpreadMode)> {
+        let dict = pattern.dict()?;
+        let place = self.base.pre_concat(matrix(&self.file.numbers(dict.raw("Matrix"))));
+        if self.file.get(dict, "PatternType").int() == Some(2) {
+            let shading = self.file.get(dict, "Shading");
+            let (map, x, y) = self.shade(&shading, place, area, true)?;
+            return Some((map, Transform::from_translate(x, y), SpreadMode::Pad));
+        }
+        if self.depth >= 6 {
+            return None;
+        }
+        let stream = pattern.stream()?;
+        let [x0, y0, x1, y1] = self.file.numbers(dict.raw("BBox"))[..] else { return None };
+        let step = |k: &str, d: f64| self.file.get(dict, k).num().map(f64::abs).filter(|s| *s > 0.0).unwrap_or(d) as f32;
+        let (sx, sy) = (step("XStep", x1 - x0), step("YStep", y1 - y0));
+        let device = |x: f32, y: f32| (place.sx * x + place.kx * y).hypot(place.ky * x + place.sy * y);
+        let w = device(sx, 0.0).round().clamp(1.0, 3000.0);
+        let h = device(0.0, sy).round().clamp(1.0, 3000.0);
+        let cell = Transform::from_row(w / sx, 0.0, 0.0, h / sy, -x0.min(x1) as f32 * w / sx, -y0.min(y1) as f32 * h / sy);
+        let mut sub = Interpreter::new(self.file, self.cache, (w as u32, h as u32), cell);
+        sub.canvas = Pixmap::new(w as u32, h as u32);
+        sub.depth = self.depth + 1;
+        sub.state.fill = Ink::Solid(color);
+        sub.state.stroke = Ink::Solid(color);
+        let data = self.file.decode(stream);
+        let resources = self.file.get(dict, "Resources");
+        sub.run(&data, resources.dict().unwrap_or(&Dict::default()));
+        self.warnings.append(&mut sub.warnings);
+        Some((sub.canvas?, place.pre_concat(cell.invert()?), SpreadMode::Repeat))
+    }
+
+    fn shade(&mut self, shading: &Object, place: Transform, area: [f32; 4], background: bool) -> Option<(Pixmap, f32, f32)> {
+        let x = area[0].floor().max(0.0);
+        let y = area[1].floor().max(0.0);
+        let w = (area[2].ceil().min(self.size.0 as f32) - x).max(1.0) as u32;
+        let h = (area[3].ceil().min(self.size.1 as f32) - y).max(1.0) as u32;
+        let local = place.post_translate(-x, -y);
+        let mut warnings = Vec::new();
+        let map = shading::render(self.file, shading, local, w, h, background, &mut |s| warnings.push(s.to_string()));
+        warnings.iter().for_each(|s| self.warn(s));
+        map.map(|m| (m, x, y))
+    }
+
+    fn draw_image(&mut self, object: &Object, id: Option<u32>, resources: &Dict) {
+        let (Some(stream), true) = (object.stream(), self.canvas.is_some()) else { return };
+        let ctm = self.state.ctm;
+        let area = bounds(ctm, [0.0, 0.0, 1.0, 1.0]);
+        let Ok(mask) = self.mask(area) else { return };
+        let target = (ctm.sx.hypot(ctm.ky), ctm.kx.hypot(ctm.sy));
+        let stencil = image::is_stencil(self.file, &stream.dict);
+        if let (true, Ink::Pattern(..)) = (stencil, &self.state.fill) {
+            return self.pattern_stencil(stream, resources, area);
+        }
+        let color = if let Ink::Solid(c) = self.state.fill { c } else { [0.0; 3] };
+        let key = id.filter(|_| !stencil).map(|n| (n, target.0 as u32, target.1 as u32));
+        let cached = key.and_then(|k| self.cache.images.read().unwrap().1.get(&k).cloned());
+        let map = cached.or_else(|| {
+            let mut warnings = Vec::new();
+            let map = image::decode(self.file, stream, resources, color, target, &mut |s| warnings.push(s.to_string()));
+            warnings.iter().for_each(|s| self.warn(s));
+            if map.is_none() {
+                self.warn("undecodable image");
+            }
+            let map = Arc::new(map?);
+            if let Some(key) = key {
+                let mut images = self.cache.images.write().unwrap();
+                let bytes = map.data().len();
+                if images.0 + bytes > IMAGE_CACHE {
+                    images.1.clear();
+                    images.0 = 0;
+                }
+                if bytes < IMAGE_CACHE / 2 {
+                    images.0 += bytes;
+                    images.1.insert(key, map.clone());
+                }
+            }
+            Some(map)
+        });
+        let Some(map) = map else { return };
+        let (w, h) = (map.width() as f32, map.height() as f32);
+        let place = ctm.pre_concat(Transform::from_row(1.0 / w, 0.0, 0.0, -1.0 / h, 0.0, 1.0));
+        // Enlarged low resolution images look sharp in other viewers, not blurred.
+        let quality = if target.0 > w * 3.0 && target.1 > h * 3.0 { FilterQuality::Nearest } else { FilterQuality::Bilinear };
+        let shader = Pattern::new((*map).as_ref(), SpreadMode::Pad, quality, self.state.fill_alpha, place);
+        let paint = Paint { shader, blend_mode: self.state.blend, ..Default::default() };
+        let mut path = rect_path([0.0, 0.0, 1.0, 1.0]);
+        let mut transform = ctm;
+        // Cover whole pixels when upright, so that strips of one picture meet without seams.
+        if (ctm.kx.abs() < 1e-3 && ctm.ky.abs() < 1e-3) || (ctm.sx.abs() < 1e-3 && ctm.sy.abs() < 1e-3) {
+            let r = [(area[0] + 0.01).floor(), (area[1] + 0.01).floor(), (area[2] - 0.01).ceil(), (area[3] - 0.01).ceil()];
+            path = rect_path([r[0], r[1], r[2].max(r[0] + 1.0), r[3].max(r[1] + 1.0)]);
+            transform = Transform::identity();
+        }
+        if let (Some(path), Some(canvas)) = (path, &mut self.canvas) {
+            canvas.fill_path(&path, &paint, FillRule::Winding, transform, mask.as_deref());
+        }
+    }
+
+    /// Paints a stencil with a pattern by using the stencil as a soft mask.
+    fn pattern_stencil(&mut self, stream: &Stream, resources: &Dict, area: [f32; 4]) {
+        let ctm = self.state.ctm;
+        let target = (ctm.sx.hypot(ctm.ky), ctm.kx.hypot(ctm.sy));
+        let Some(map) = image::decode(self.file, stream, resources, [0.0; 3], target, &mut |_| {}) else { return };
+        let Some(mut layer) = Pixmap::new(self.size.0, self.size.1) else { return };
+        let (w, h) = (map.width() as f32, map.height() as f32);
+        let place = ctm.pre_concat(Transform::from_row(1.0 / w, 0.0, 0.0, -1.0 / h, 0.0, 1.0));
+        let paint = PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() };
+        layer.draw_pixmap(0, 0, map.as_ref(), &paint, place, None);
+        let saved = self.state.clone();
+        self.set_soft(Some(Mask::from_pixmap(layer.as_ref(), MaskType::Alpha)));
+        if let Some(path) = rect_path(area) {
+            self.paint(&path, Transform::identity(), FillRule::Winding, None);
+        }
+        self.state = saved;
+    }
+
+    fn set_soft(&mut self, mask: Option<Mask>) {
+        self.state.soft = match (mask, &self.state.soft) {
+            (Some(mut m), Some(old)) => {
+                for (a, b) in m.data_mut().iter_mut().zip(old.data()) {
+                    *a = (*a as u32 * *b as u32 / 255) as u8;
+                }
+                Some(Arc::new(m))
+            }
+            (m, _) => m.map(Arc::new),
+        };
+        self.state.combined = Default::default();
+    }
+
+    // Forms and groups
+
+    /// Runs `f` on a fresh transparent canvas and returns what it painted.
+    fn layer(&mut self, f: impl FnOnce(&mut Self)) -> Option<Pixmap> {
+        let empty = Pixmap::new(self.size.0, self.size.1)?;
+        let below = self.canvas.replace(empty);
+        f(self);
+        std::mem::replace(&mut self.canvas, below)
+    }
+
+    fn form(&mut self, form: &Stream, outer: &Dict) {
+        if self.depth >= MAX_NESTING || self.is_hidden(form.dict.raw("OC")) {
+            return;
+        }
+        let group = self.file.get(&form.dict, "Group");
+        let transparent = group.dict().is_some_and(|g| self.file.get(g, "S").name() == Some("Transparency"));
+        let s = &self.state;
+        let isolate = transparent
+            && self.canvas.is_some()
+            && (s.fill_alpha < 1.0 || s.blend != BlendMode::SourceOver || s.soft.is_some());
+        if !isolate {
+            return self.form_contents(form, outer);
+        }
+        let saved = self.state.clone();
+        self.state.fill_alpha = 1.0;
+        self.state.stroke_alpha = 1.0;
+        self.state.blend = BlendMode::SourceOver;
+        self.state.soft = None;
+        self.state.combined = Default::default();
+        let layer = self.layer(|s| s.form_contents(form, outer));
+        self.state = saved;
+        let whole = [0.0, 0.0, self.size.0 as f32, self.size.1 as f32];
+        if let (Some(layer), Ok(mask)) = (layer, self.mask(whole)) {
+            let paint = PixmapPaint { opacity: self.state.fill_alpha, blend_mode: self.state.blend, quality: FilterQuality::Nearest };
+            // The clip already applied inside the group, but only the soft mask knows about edges.
+            let mask = if self.state.soft.is_some() { mask } else { None };
+            if let Some(canvas) = &mut self.canvas {
+                canvas.draw_pixmap(0, 0, layer.as_ref(), &paint, Transform::identity(), mask.as_deref());
+            }
+        }
+    }
+
+    fn form_contents(&mut self, form: &Stream, outer: &Dict) {
+        let saved = self.state.clone();
+        let stack = std::mem::take(&mut self.stack);
+        self.state.ctm = self.state.ctm.pre_concat(matrix(&self.file.numbers(form.dict.raw("Matrix"))));
+        if let [a, b, c, d] = self.file.numbers(form.dict.raw("BBox"))[..]
+            && let Some(path) = rect_path([a as f32, b as f32, c as f32, d as f32])
+        {
+            self.clip_to(&path, FillRule::Winding, self.state.ctm);
+        }
+        let base = std::mem::replace(&mut self.base, self.state.ctm);
+        let data = self.file.decode(form);
+        let resources = self.file.get(&form.dict, "Resources");
+        self.depth += 1;
+        self.run(&data, resources.dict().unwrap_or(outer));
+        self.depth -= 1;
+        self.base = base;
+        self.stack = stack;
+        self.state = saved;
+    }
+
+    fn soft_mask(&mut self, object: &Object, resources: &Dict) {
+        self.state.soft = None;
+        self.state.combined = Default::default();
+        let (Some(dict), true) = (object.dict(), self.canvas.is_some()) else { return };
+        let group = self.file.get(dict, "G");
+        let Some(form) = group.stream() else { return };
+        if self.depth >= MAX_NESTING {
+            return;
+        }
+        let luminosity = self.file.get(dict, "S").name() == Some("Luminosity");
+        let transfer = Function::new(self.file, dict.raw("TR"), 0);
+        let saved = self.state.clone();
+        self.state = Interpreter::new(self.file, self.cache, self.size, self.base).state;
+        self.state.ctm = saved.ctm;
+        let mut backdrop = [0.0; 3];
+        if luminosity {
+            let attributes = self.file.get(&form.dict, "Group");
+            let space = attributes.dict().and_then(|g| Space::new(self.file, g.raw("CS"), resources, 0)).unwrap_or(Space::Gray);
+            let bc = self.file.numbers(dict.raw("BC"));
+            backdrop = space.rgb(&if bc.is_empty() { space.initial() } else { bc });
+        }
+        let layer = self.layer(|s| {
+            if let (true, Some(c)) = (luminosity, &mut s.canvas) {
+                c.fill(Color::from_rgba(backdrop[0], backdrop[1], backdrop[2], 1.0).unwrap_or(Color::BLACK));
+            }
+            s.form_contents(form, resources);
+        });
+        self.state = saved;
+        let kind = if luminosity { MaskType::Luminance } else { MaskType::Alpha };
+        let mut mask = layer.map(|l| Mask::from_pixmap(l.as_ref(), kind));
+        if let (Some(m), Some(f)) = (&mut mask, transfer.filter(|f| !matches!(f, Function::Identity))) {
+            let table: Vec<u8> = (0..256)
+                .map(|v| (f.eval(&[v as f64 / 255.0]).first().copied().unwrap_or(0.0).clamp(0.0, 1.0) * 255.0) as u8)
+                .collect();
+            m.data_mut().iter_mut().for_each(|v| *v = table[*v as usize]);
+        }
+        self.set_soft(mask);
+    }
+
+    fn graphics_state(&mut self, dict: &Dict, resources: &Dict) {
+        let file = self.file;
+        for (key, value) in &dict.0 {
+            let value = file.resolve(value);
+            let number = value.num().map(|n| n as f32);
+            match (&**key, number) {
+                ("LW", Some(n)) => self.state.width = n,
+                ("LC", Some(n)) => self.state.cap = cap(n),
+                ("LJ", Some(n)) => self.state.join = join(n),
+                ("ML", Some(n)) => self.state.miter = n,
+                ("ca", Some(n)) => self.state.fill_alpha = n.clamp(0.0, 1.0),
+                ("CA", Some(n)) => self.state.stroke_alpha = n.clamp(0.0, 1.0),
+                ("D", _) => {
+                    if let Some([d, phase]) = value.array() {
+                        self.state.dash = (numbers32(&file.numbers(d)), phase.num().unwrap_or(0.0) as f32);
+                    }
+                }
+                ("Font", _) => {
+                    if let Some([font, size]) = value.array() {
+                        self.state.font = self.load_font(font);
+                        self.state.size = file.resolve(size).num().unwrap_or(1.0) as f32;
+                    }
+                }
+                ("BM", _) => {
+                    let first = value.array().and_then(|a| a.first()).map(|o| file.resolve(o));
+                    self.state.blend = blend_mode(first.as_ref().unwrap_or(&value).name().unwrap_or_default());
+                }
+                ("SMask", _) => self.soft_mask(&value, resources),
+                _ => {}
+            }
+        }
+    }
+
+    // Text
+
+    fn load_font(&mut self, object: &Object) -> Option<Arc<Font>> {
+        let id = if let Object::Ref(n, _) = object { Some(*n) } else { None };
+        if let Some(font) = id.and_then(|n| self.cache.fonts.read().unwrap().get(&n).cloned()) {
+            return Some(font);
+        }
+        let dict = self.file.resolve(object);
+        let font = Arc::new(Font::new(self.file, dict.dict()?));
+        if let Some(n) = id {
+            self.cache.fonts.write().unwrap().insert(n, font.clone());
+        }
+        Some(font)
+    }
+
+    fn show(&mut self, bytes: &[u8], tm: &mut Transform, clip: &mut Option<PathBuilder>) {
+        let Some(font) = self.state.font.clone() else { return };
+        if font.missing_cjk {
+            self.warn("East Asian font not embedded");
+        }
+        let vertical = font.is_vertical();
+        for glyph in font.glyphs(bytes) {
+            let s = &self.state;
+            let (size, scale, mode) = (s.size, s.scale, s.mode);
+            let local = Transform::from_row(size * scale, 0.0, 0.0, size, 0.0, s.rise);
+            let place = s.ctm.pre_concat(*tm).pre_concat(local);
+            let em = place.pre_scale(0.001, 0.001).pre_translate(-glyph.origin.0, -glyph.origin.1);
+            let spacing = s.char_space + if glyph.is_space { s.word_space } else { 0.0 };
+
+            if self.text.is_some() {
+                let text = font.unicode(&glyph).unwrap_or_else(|| "\u{FFFD}".into());
+                let w = if vertical { 1000.0 } else { glyph.advance };
+                let b = bounds(em, [0.0, -200.0, w, 800.0]);
+                if let Some(out) = &mut self.text {
+                    out.push(TextChar { text, x: b[0], y: b[1], width: b[2] - b[0], height: b[3] - b[1] });
+                }
+            }
+            if let Some(type3) = &font.type3 {
+                if let (Some(Some(proc)), true) = (type3.procs.get(glyph.id as usize), mode != 3 && self.depth < 8) {
+                    let saved = self.state.clone();
+                    let stack = std::mem::take(&mut self.stack);
+                    self.state.ctm = place.pre_concat(matrix(&type3.matrix));
+                    let data = self.file.decode(proc);
+                    self.depth += 1;
+                    self.run(&data, type3.resources.dict().unwrap_or(&Dict::default()));
+                    self.depth -= 1;
+                    self.stack = stack;
+                    self.state = saved;
+                }
+            } else if self.canvas.is_some()
+                && (mode != 3)
+                && let Some(path) = font.outline(&glyph)
+            {
+                let em = em.pre_scale(glyph.stretch, 1.0);
+                if matches!(mode, 0 | 2 | 4 | 6) {
+                    self.paint(&path, em, FillRule::Winding, None);
+                }
+                if matches!(mode, 1 | 2 | 5 | 6)
+                    && let Some(inverse) = self.state.ctm.invert()
+                    // Stroke in user space, so that the line width is not scaled with the glyph.
+                    && let Some(path) = (*path).clone().transform(inverse.pre_concat(em))
+                {
+                    let stroke = self.stroke_style();
+                    self.paint(&path, self.state.ctm, FillRule::Winding, Some(&stroke));
+                }
+                if mode >= 4
+                    && let Some(path) = (*path).clone().transform(em)
+                {
+                    clip.get_or_insert_default().push_path(&path);
+                }
+            }
+            *tm = if vertical {
+                tm.pre_translate(0.0, glyph.advance / 1000.0 * size + spacing)
+            } else {
+                tm.pre_translate((glyph.advance / 1000.0 * size + spacing) * scale, 0.0)
+            };
+        }
+    }
+
+    fn stroke_style(&self) -> Stroke {
+        let s = &self.state;
+        let (mut dash, phase) = s.dash.clone();
+        if dash.len() % 2 == 1 {
+            dash.extend(dash.clone());
+        }
+        let scale = (s.ctm.sx * s.ctm.sy - s.ctm.kx * s.ctm.ky).abs().sqrt();
+        Stroke {
+            // Lines thinner than a pixel are drawn a pixel wide, like other viewers.
+            width: if s.width * scale < 1.0 && scale > 0.0 { 1.0 / scale } else { s.width },
+            miter_limit: s.miter,
+            line_cap: s.cap,
+            line_join: s.join,
+            dash: StrokeDash::new(dash, phase),
+        }
+    }
+
+    fn set_color(&mut self, stroke: bool, space: Space, operands: &[Object], resources: &Dict) {
+        let values: Vec<f64> = operands.iter().filter_map(Object::num).collect();
+        let ink = match &space {
+            Space::Pattern(base) => {
+                let patterns = self.file.get(resources, "Pattern");
+                let name = operands.last().and_then(Object::name);
+                let pattern = name.and_then(|n| Some(self.file.get(patterns.dict()?, n))).unwrap_or_default();
+                let color = base.as_ref().map_or([0.0; 3], |b| b.rgb(&values));
+                Ink::Pattern(pattern, color)
+            }
+            s => Ink::Solid(s.rgb(&values)),
+        };
+        if stroke {
+            (self.state.stroke, self.state.stroke_space) = (ink, space);
+        } else {
+            (self.state.fill, self.state.fill_space) = (ink, space);
+        }
+    }
+
+    // The main loop
+
+    fn run(&mut self, data: &[u8], resources: &Dict) {
+        let file = self.file;
+        let mut p = Parser::content(data);
+        let mut operands = Vec::new();
+        let mut path = PathBuilder::new();
+        let mut at = (0f32, 0f32);
+        let mut started = false;
+        let mut pending_clip = None;
+        let (mut tm, mut line) = (Transform::identity(), Transform::identity());
+        let mut text_clip = None;
+        // Marked content nesting, with whether each level is hidden.
+        let mut marks: Vec<bool> = Vec::new();
+        let floor = self.stack.len();
+        let named = |kind: &str, operands: &[Object]| -> Object {
+            let name = operands.last().and_then(Object::name);
+            let dict = file.get(resources, kind);
+            name.and_then(|n| Some(dict.dict()?.raw(n).clone())).unwrap_or_default()
+        };
+        while let Some(op) = next_operator(&mut p, &mut operands) {
+            self.operators += 1;
+            if self.operators > 50_000_000 {
+                return self.warn("page too complex");
+            }
+            let n = |i: usize| operands.get(i).and_then(Object::num).unwrap_or(0.0) as f32;
+            let count = operands.len();
+            let hidden = marks.contains(&true);
+            match op {
+                b"q" => {
+                    if self.stack.len() < 10_000 {
+                        self.stack.push(self.state.clone());
+                    }
+                }
+                b"Q" => {
+                    if self.stack.len() > floor
+                        && let Some(s) = self.stack.pop()
+                    {
+                        self.state = s;
+                    }
+                }
+                b"cm" if count >= 6 => {
+                    self.state.ctm = self.state.ctm.pre_concat(Transform::from_row(n(0), n(1), n(2), n(3), n(4), n(5)));
+                }
+                b"w" => self.state.width = n(0).abs(),
+                b"J" => self.state.cap = cap(n(0)),
+                b"j" => self.state.join = join(n(0)),
+                b"M" => self.state.miter = n(0),
+                b"d" if count >= 2 => self.state.dash = (numbers32(&file.numbers(&operands[0])), n(1)),
+                b"gs" => {
+                    if let Some(d) = file.resolve(&named("ExtGState", &operands)).dict() {
+                        self.graphics_state(d, resources);
+                    }
+                }
+
+                b"m" if count >= 2 => {
+                    at = (n(0), n(1));
+                    path.move_to(at.0, at.1);
+                    started = true;
+                }
+                b"l" if count >= 2 => {
+                    at = (n(0), n(1));
+                    if started { path.line_to(at.0, at.1) } else { path.move_to(at.0, at.1) }
+                    started = true;
+                }
+                b"c" | b"v" | b"y" if count >= 4 => {
+                    if !started {
+                        path.move_to(n(0), n(1));
+                        started = true;
+                        if op == b"v" {
+                            at = (n(0), n(1));
+                        }
+                    }
+                    let (a, b, c) = match op {
+                        b"c" => ((n(0), n(1)), (n(2), n(3)), (n(4), n(5))),
+                        b"v" => (at, (n(0), n(1)), (n(2), n(3))),
+                        _ => ((n(0), n(1)), (n(2), n(3)), (n(2), n(3))),
+                    };
+                    path.cubic_to(a.0, a.1, b.0, b.1, c.0, c.1);
+                    at = c;
+                }
+                b"h" => {
+                    path.close();
+                    if let Some(p) = path.last_point() {
+                        at = (p.x, p.y);
+                    }
+                }
+                b"re" if count >= 4 => {
+                    let (x, y, w, h) = (n(0), n(1), n(2), n(3));
+                    path.move_to(x, y);
+                    path.line_to(x + w, y);
+                    path.line_to(x + w, y + h);
+                    path.line_to(x, y + h);
+                    path.close();
+                    path.move_to(x, y);
+                    at = (x, y);
+                    started = true;
+                }
+                b"W" => pending_clip = Some(FillRule::Winding),
+                b"W*" => pending_clip = Some(FillRule::EvenOdd),
+                b"f" | b"F" | b"f*" | b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*" | b"n" => {
+                    if matches!(op, b"s" | b"b" | b"b*") {
+                        path.close();
+                    }
+                    let finished = std::mem::take(&mut path).finish();
+                    started = false;
+                    let ctm = self.state.ctm;
+                    if let (Some(path), false) = (&finished, hidden) {
+                        let rule = if op.ends_with(b"*") { FillRule::EvenOdd } else { FillRule::Winding };
+                        if matches!(op[0], b'f' | b'F' | b'B' | b'b') {
+                            self.paint(path, ctm, rule, None);
+                        }
+                        if matches!(op[0], b'S' | b's' | b'B' | b'b') {
+                            let stroke = self.stroke_style();
+                            self.paint(path, ctm, rule, Some(&stroke));
+                        }
+                    }
+                    if let Some(rule) = pending_clip.take() {
+                        match finished {
+                            Some(path) => self.clip_to(&path, rule, ctm),
+                            None => self.clip_all(),
+                        }
+                    }
+                }
+
+                b"g" => self.set_color(false, Space::Gray, &operands, resources),
+                b"G" => self.set_color(true, Space::Gray, &operands, resources),
+                b"rg" => self.set_color(false, Space::Rgb, &operands, resources),
+                b"RG" => self.set_color(true, Space::Rgb, &operands, resources),
+                b"k" => self.set_color(false, Space::Cmyk, &operands, resources),
+                b"K" => self.set_color(true, Space::Cmyk, &operands, resources),
+                b"cs" | b"CS" => {
+                    let space = operands.first().and_then(|o| Space::new(file, o, resources, 0));
+                    if let Some(space) = space {
+                        let initial: Vec<Object> = space.initial().into_iter().map(Object::Real).collect();
+                        self.set_color(op == b"CS", space, &initial, resources);
+                    } else {
+                        self.warn("unknown colour space");
+                    }
+                }
+                b"sc" | b"scn" => self.set_color(false, self.state.fill_space.clone(), &operands, resources),
+                b"SC" | b"SCN" => self.set_color(true, self.state.stroke_space.clone(), &operands, resources),
+                b"sh" if !hidden && self.canvas.is_some() => {
+                    let shading = file.resolve(&named("Shading", &operands));
+                    let area = self.state.clip.rect;
+                    if let Ok(mask) = self.mask([0.0, 0.0, self.size.0 as f32, self.size.1 as f32])
+                        && let Some((map, x, y)) = self.shade(&shading, self.state.ctm, area, false)
+                    {
+                        let paint = PixmapPaint {
+                            opacity: self.state.fill_alpha,
+                            blend_mode: self.state.blend,
+                            quality: FilterQuality::Nearest,
+                        };
+                        if let Some(c) = &mut self.canvas {
+                            c.draw_pixmap(x as i32, y as i32, map.as_ref(), &paint, Transform::identity(), mask.as_deref());
+                        }
+                    }
+                }
+
+                b"Do" => {
+                    let raw = named("XObject", &operands);
+                    let object = file.resolve(&raw);
+                    let Some(stream) = object.stream() else { continue };
+                    if hidden || self.is_hidden(stream.dict.raw("OC")) {
+                        continue;
+                    }
+                    match file.get(&stream.dict, "Subtype").name() {
+                        Some("Image") => {
+                            let id = if let Object::Ref(n, _) = raw { Some(n) } else { None };
+                            self.draw_image(&object, id, resources);
+                        }
+                        _ => self.form(stream, resources),
+                    }
+                }
+                b"BI" => {
+                    let dict = p.inline_dict();
+                    p.pos = (p.pos + 1).min(data.len());
+                    let start = p.pos;
+                    let end = inline_end(data, start);
+                    p.pos = (end + 2).min(data.len());
+                    let bytes = data[start..end].into();
+                    let stream = Stream { dict, data: crate::object::Data::Owned(bytes) };
+                    if !hidden {
+                        self.draw_image(&Object::Stream(stream.into()), None, resources);
+                    }
+                }
+
+                b"BT" => {
+                    tm = Transform::identity();
+                    line = tm;
+                }
+                b"ET" => {
+                    if let Some(path) = text_clip.take().and_then(PathBuilder::finish) {
+                        self.clip_to(&path, FillRule::Winding, Transform::identity());
+                    }
+                }
+                b"Tc" => self.state.char_space = n(0),
+                b"Tw" => self.state.word_space = n(0),
+                b"Tz" => self.state.scale = n(0) / 100.0,
+                b"TL" => self.state.leading = n(0),
+                b"Ts" => self.state.rise = n(0),
+                b"Tr" => self.state.mode = n(0) as i64,
+                b"Tf" if count >= 2 => {
+                    let font = named("Font", &operands[..1]);
+                    self.state.font = self.load_font(&font);
+                    if self.state.font.is_none() {
+                        // Acrobat falls back to a default font here.
+                        self.state.font = Some(Arc::new(Font::new(file, &Dict::default())));
+                    }
+                    self.state.size = n(1);
+                }
+                b"Td" | b"TD" => {
+                    if op == b"TD" {
+                        self.state.leading = -n(1);
+                    }
+                    line = line.pre_translate(n(0), n(1));
+                    tm = line;
+                }
+                b"Tm" if count >= 6 => {
+                    line = Transform::from_row(n(0), n(1), n(2), n(3), n(4), n(5));
+                    tm = line;
+                }
+                b"T*" => {
+                    line = line.pre_translate(0.0, -self.state.leading);
+                    tm = line;
+                }
+                b"Tj" | b"'" | b"\"" => {
+                    if op == b"\"" {
+                        self.state.word_space = n(0);
+                        self.state.char_space = n(1);
+                    }
+                    if op != b"Tj" {
+                        line = line.pre_translate(0.0, -self.state.leading);
+                        tm = line;
+                    }
+                    if let (Some(s), false) = (operands.last().and_then(Object::str), hidden) {
+                        self.show(s, &mut tm, &mut text_clip);
+                    }
+                }
+                b"TJ" => {
+                    let items = operands.first().and_then(Object::array).unwrap_or_default();
+                    for item in items {
+                        if let (Some(s), false) = (item.str(), hidden) {
+                            self.show(s, &mut tm, &mut text_clip);
+                        } else if let Some(k) = item.num() {
+                            let shift = -k as f32 / 1000.0 * self.state.size;
+                            let vertical = self.state.font.as_ref().is_some_and(|f| f.is_vertical());
+                            tm = if vertical {
+                                tm.pre_translate(0.0, shift)
+                            } else {
+                                tm.pre_translate(shift * self.state.scale, 0.0)
+                            };
+                        }
+                    }
+                }
+
+                b"BMC" => marks.push(false),
+                b"BDC" => {
+                    let is_oc = operands.first().and_then(Object::name) == Some("OC");
+                    marks.push(is_oc && self.is_hidden(&named("Properties", &operands)));
+                }
+                b"EMC" => {
+                    marks.pop();
+                }
+                _ => {}
+            }
+        }
+        self.stack.truncate(floor);
+    }
+}
+
+fn cap(n: f32) -> LineCap {
+    match n as i32 {
+        1 => LineCap::Round,
+        2 => LineCap::Square,
+        _ => LineCap::Butt,
+    }
+}
+
+fn join(n: f32) -> LineJoin {
+    match n as i32 {
+        1 => LineJoin::Round,
+        2 => LineJoin::Bevel,
+        _ => LineJoin::Miter,
+    }
+}
+
+fn numbers32(v: &[f64]) -> Vec<f32> {
+    v.iter().map(|n| *n as f32).collect()
+}
+
+/// Finds the `EI` that ends inline image data.
+fn inline_end(data: &[u8], start: usize) -> usize {
+    let mut at = start;
+    while let Some(found) = crate::parser::find(data, b"EI", at) {
+        at = found + 1;
+        let before = found == start || is_space(data[found - 1]);
+        let after = data.get(found + 2).is_none_or(|b| is_space(*b));
+        // Image bytes can look like `EI`, but what follows a real one is plain text.
+        let tail = &data[(found + 2).min(data.len())..(found + 12).min(data.len())];
+        if before && after && tail.iter().all(|b| is_space(*b) && *b != 0 || (32..127).contains(b)) {
+            return found;
+        }
+    }
+    data.len()
+}
