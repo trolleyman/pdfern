@@ -60,8 +60,26 @@ fn start_app(file: Option<Result<Chosen, SharedString>>, bench: bool, cx: &mut A
     cx.activate(true);
 }
 
+/// Writes warnings and errors of the libraries to the terminal.
+#[cfg(not(target_family = "wasm"))]
+struct Logger;
+
+#[cfg(not(target_family = "wasm"))]
+impl log::Log for Logger {
+    fn enabled(&self, about: &log::Metadata) -> bool {
+        about.level() <= log::Level::Warn
+    }
+    fn log(&self, record: &log::Record) {
+        if self.enabled(record.metadata()) {
+            eprintln!("{}: {}: {}", record.level(), record.target(), record.args());
+        }
+    }
+    fn flush(&self) {}
+}
+
 #[cfg(not(target_family = "wasm"))]
 fn main() {
+    let _ = log::set_logger(&Logger).map(|_| log::set_max_level(log::LevelFilter::Warn));
     // By default glibc keeps freed page bitmaps, about 1 GB of them after a lot of zooming.
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     unsafe {

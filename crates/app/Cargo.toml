@@ -7,6 +7,7 @@ edition = "2024"
 gpui = { version = "0.3", default-features = false, features = ["font-kit", "wayland", "x11"] }
 # Without `multithreaded` the web build works on stable Rust, but renders on the main thread.
 gpui_platform = { version = "0.3", default-features = false, features = ["font-kit", "wayland", "x11"] }
+log = "0.4"
 image = { version = "0.25", default-features = false }
 pdfern-pdf = { path = "../pdf" }
 unicode-segmentation = "1"
@@ -18,7 +19,9 @@ tempfile = "3"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
-ashpd = { version = "0.13", default-features = false, features = ["async-io", "print"] }
+ashpd = { version = "0.13", default-features = false, features = ["async-io", "file_chooser", "print", "raw_handle", "wayland"] }
+raw-window-handle = "0.6"
+url = "2"
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 wasm-bindgen = "0.2"
