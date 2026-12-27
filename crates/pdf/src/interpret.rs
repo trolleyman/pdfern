@@ -1196,7 +1196,9 @@ impl<'a> Interpreter<'a> {
                 }
                 b"BI" => {
                     let dict = p.inline_dict();
-                    p.pos = (p.pos + 1).min(data.len());
+                    // One whitespace character follows, but some writers use a two character line break.
+                    let skip = if data[p.pos.min(data.len())..].starts_with(b"\r\n") { 2 } else { 1 };
+                    p.pos = (p.pos + skip).min(data.len());
                     let start = p.pos;
                     let end = inline_end(data, start);
                     p.pos = (end + 2).min(data.len());
