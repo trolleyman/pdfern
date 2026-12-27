@@ -1,0 +1,120 @@
+#!/usr/bin/python3
+"""Tests the desktop app with real mouse and keyboard input, in a private and invisible GNOME session.
+
+    cargo build --release -p pdfern-app
+    scripts/test-desktop.py [folder for a screenshot of each test]
+
+Needs gnome-shell, dbus-run-session, the `gi` module of the system's Python and the test PDFs. The user's own session, settings and files are not touched.
+"""
+import os, shutil, subprocess, sys, tempfile, time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+APP = os.path.join(os.environ.get("CARGO_TARGET_DIR", ROOT + "/target"), "release/pdfern-app")
+PAPER = ROOT + "/corpus/pdfjs/tracemonkey.pdf"
+TOOLBAR = 22  # The middle of it.
+
+
+def isolated():
+    """Runs this script again with folders of its own."""
+    home = tempfile.mkdtemp(prefix="pdfern-test-")
+    env = dict(os.environ, PDFERN_TEST_HOME=home, GSETTINGS_BACKEND="keyfile")
+    for name in ["RUNTIME_DIR", "CONFIG_HOME", "DATA_HOME", "CACHE_HOME", "STATE_HOME"]:
+        env["XDG_" + name] = f"{home}/{name}"
+        os.mkdir(env["XDG_" + name], 0o700)
+    for name in ["DISPLAY", "WAYLAND_DISPLAY"]:
+        env.pop(name, None)
+    try:
+        with open(home + "/log", "w") as log:
+            code = subprocess.run(["dbus-run-session", "--", sys.executable, *sys.argv], env=env, stderr=log, timeout=300).returncode
+        text = open(home + "/log").read()
+        if "Traceback" in text:
+            print(text[text.index("Traceback"):][:3000])
+        return code
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+
+
+def main():
+    from desktop import Desktop
+    shots = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else None
+    settings = os.environ["XDG_CONFIG_HOME"] + "/pdfern/settings"
+    d = Desktop()
+    failed = []
+
+    def check(name, got, want):
+        good = want(got) if callable(want) else got == want
+        print("ok  " if good else "FAIL", name, "" if good else repr(got))
+        if not good:
+            failed.append(name)
+        if shots:
+            d.shot(f"{shots}/{name.replace(' ', '-')}.png")
+
+    def at(x, y):
+        w = d.window()
+        return w["x"] + x, w["y"] + y
+
+    def select(times, a, b):
+        """Presses `times` times on one point, drags to another, and copies."""
+        d.move(*a)
+        for _ in range(times - 1):
+            d.button(True)
+            d.button(False)
+        d.button(True)
+        for i in range(1, 9):
+            d.move(a[0] + (b[0] - a[0]) * i / 8, a[1] + (b[1] - a[1]) * i / 8)
+        d.button(False)
+        time.sleep(0.3)
+        d.key("ctrl-c")
+        time.sleep(0.3)
+        text = d.clipboard()
+        time.sleep(0.5)  # So that the next press is not one more click of the same.
+        return text
+
+    def place():
+        w = d.window()
+        return w["x"], w["y"], w["w"], w["h"]
+
+    try:
+        d.start(APP, PAPER)
+        time.sleep(1.5)
+        # The session drops a press right after the pointer first enters the window.
+        d.move(*at(600, 500))
+        time.sleep(1)
+
+        before = place()
+        bar = at(before[2] // 4, TOOLBAR)
+        d.drag(bar, (bar[0] + 30, bar[1] + 25))
+        check("the title bar moves the window", place(), lambda p: p[0] > before[0] and p[1] > before[1])
+        d.click(*at(before[2] // 4, TOOLBAR), 2)
+        time.sleep(0.6)
+        check("a double click maximises", d.window()["max"], bool)
+        d.click(*at(before[2] // 4, TOOLBAR), 2)
+        time.sleep(0.6)
+        check("another restores", d.window()["max"], lambda m: not m)
+
+        a, b, below = at(470, 560), at(590, 560), at(520, 590)
+        check("select characters", select(1, a, b), "lable, traditional compile")
+        check("select a word", select(2, a, a), "available")
+        check("select words", select(2, a, b), "available, traditional compilers")
+        check("select words backwards", select(2, b, a), "available, traditional compilers")
+        check("select a line", select(3, a, a), "is available, traditional compilers need to emit generic code that can\n")
+        check("select lines", select(3, a, below), lambda t: t.startswith("is available") and t.endswith("languages\n") and t.count("\n") == 3)
+
+        d.key("ctrl-,")
+        w = d.window()
+        # The options are 270 wide and start 70 to the left of the middle.
+        left, middle = w["x"] + w["w"] / 2 - 70, w["y"] + 44 + (w["h"] - 44) / 2
+        d.click(left + 270 * 5 / 6, middle - 23)
+        check("choose dark mode", open(settings).read() if os.path.exists(settings) else "", lambda t: "appearance=dark" in t)
+        d.key("escape")
+
+        d.key("ctrl-q")
+        check("ctrl q closes", d.wait(lambda: d.app.poll() is not None, 5), True)
+    finally:
+        d.close()
+    print(f"{len(failed)} failed" if failed else "all passed")
+    return bool(failed)
+
+
+if __name__ == "__main__":
+    sys.exit(main() if "PDFERN_TEST_HOME" in os.environ else isolated())
