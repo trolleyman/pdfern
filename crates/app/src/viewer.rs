@@ -323,7 +323,7 @@ impl Viewer {
     // Opening
 
     fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let chosen = platform::choose(cx);
+        let chosen = platform::choose(window, cx);
         cx.spawn_in(window, async move |this, cx| {
             let chosen = chosen.await;
             let _ = this.update_in(cx, |this, window, cx| match chosen {
@@ -368,6 +368,11 @@ impl Viewer {
             let _ = this.update_in(cx, |this, window, cx| match result {
                 Ok((document, bookmarks)) => {
                     this.name = name.into();
+                    let folder = path.as_deref().and_then(platform::folder);
+                    if folder.is_some() && folder != Settings::of(cx).folder {
+                        // Not worth a message if it can not be stored.
+                        let _ = Settings::change(cx, |s| s.folder = folder);
+                    }
                     this.path = path;
                     this.password = None;
                     this.message = None;
@@ -1768,7 +1773,7 @@ impl Viewer {
         let row = |name: &'static str, options: Div| {
             div().flex().items_center().child(div().w(px(130.0)).flex_none().child(name)).child(options.flex_1())
         };
-        let now = Settings::of(cx);
+        let now = Settings::of(cx).clone();
         let (appearance, zoom, sidebar) = (change.clone(), change.clone(), change);
         let panel = div()
             .id("settings-panel")

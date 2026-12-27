@@ -1,5 +1,5 @@
 //! Choosing, saving and printing files, which work differently on the desktop and the web.
-use gpui::{App, SharedString, Task};
+use gpui::{App, SharedString, Task, Window};
 use pdfern_pdf::Document;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -20,6 +20,8 @@ pub struct Saved {
 #[cfg(not(target_family = "wasm"))]
 mod desktop {
     use super::*;
+    #[cfg(target_os = "linux")]
+    use crate::settings::Settings;
     use pdfern_pdf::{Script, SystemFont, Wanted};
     use std::collections::BTreeMap;
     use std::io::{Error, ErrorKind, Write};
@@ -33,7 +35,50 @@ mod desktop {
         }
     }
 
-    pub fn choose(cx: &App) -> Task<Result<Option<Chosen>, SharedString>> {
+    /// The folder of a file.
+    pub fn folder(path: &Path) -> Option<PathBuf> {
+        Some(std::path::absolute(path).ok()?.parent()?.into())
+    }
+
+    /// Shows the file chooser, in the folder of the last file. GPUI's own can not be told the folder.
+    #[cfg(target_os = "linux")]
+    pub fn choose(window: &Window, cx: &App) -> Task<Result<Option<Chosen>, SharedString>> {
+        use ashpd::desktop::file_chooser::{FileFilter, OpenFileRequest};
+        use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+        let handle = HasWindowHandle::window_handle(window).map(|w| w.as_raw());
+        let display = window.display_handle().map(|d| d.as_raw());
+        let folder = Settings::of(cx).folder.clone().filter(|f| f.is_dir());
+        let background = cx.background_executor().clone();
+        cx.spawn(async move |_| {
+            // Ties the dialog to the window.
+            let parent = match &handle {
+                Ok(handle) => ashpd::WindowIdentifier::from_raw_handle(handle, display.ok().as_ref()).await,
+                Err(_) => None,
+            };
+            let shown = async {
+                let request = OpenFileRequest::default()
+                    .identifier(parent)
+                    .modal(true)
+                    .title("Open")
+                    .accept_label("Open")
+                    .current_folder::<PathBuf>(folder)?
+                    .filter(FileFilter::new("PDF files").mimetype("application/pdf").glob("*.[pP][dD][fF]"))
+                    .filter(FileFilter::new("All files").glob("*"));
+                request.send().await?.response()
+            };
+            let chosen = match shown.await {
+                Ok(chosen) => chosen,
+                Err(ashpd::Error::Response(_)) => return Ok(None),
+                Err(e) => return Err(format!("Could not show the file chooser: {e}").into()),
+            };
+            let path = chosen.uris().first().and_then(|uri| url::Url::parse(uri.as_str()).ok()?.to_file_path().ok());
+            let Some(path) = path else { return Ok(None) };
+            background.spawn(async move { read(&path) }).await.map(Some)
+        })
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn choose(_: &Window, cx: &App) -> Task<Result<Option<Chosen>, SharedString>> {
         let options = gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Open".into()) };
         let paths = cx.prompt_for_paths(options);
         cx.background_executor().spawn(async move {
@@ -252,7 +297,11 @@ mod web {
         fn on_file_drop(callback: &Closure<dyn FnMut(String, Vec<u8>)>);
     }
 
-    pub fn choose(cx: &App) -> Task<Result<Option<Chosen>, SharedString>> {
+    pub fn folder(_: &Path) -> Option<PathBuf> {
+        None
+    }
+
+    pub fn choose(_: &Window, cx: &App) -> Task<Result<Option<Chosen>, SharedString>> {
         let promise = choose_file("application/pdf,.pdf");
         cx.foreground_executor().spawn(async move {
             let Ok(value) = JsFuture::from(promise).await else { return Err("Could not read the file".into()) };

@@ -1,5 +1,6 @@
 //! The user's settings. Stored as lines of `name=value`: a file on the desktop, local storage on the web.
 use gpui::{App, Global};
+use std::path::PathBuf;
 
 /// A setting that is one of a few named values. The first is the default.
 macro_rules! choice {
@@ -29,7 +30,7 @@ choice!(
 );
 choice!(Sidebar, "sidebar", Shown "shown" "Shown", Hidden "hidden" "Hidden");
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct Settings {
     pub appearance: Appearance,
     pub zoom: Zoom,
@@ -37,6 +38,8 @@ pub struct Settings {
     pub sidebar: Sidebar,
     /// Set by dragging its edge.
     pub sidebar_width: f32,
+    /// Where the last file was opened, to start there next time.
+    pub folder: Option<PathBuf>,
 }
 
 /// How wide the sidebar can be, and is at first.
@@ -47,34 +50,42 @@ impl Global for Settings {}
 
 impl Settings {
     fn read(text: &str) -> Settings {
+        let folder = text.lines().rev().find_map(|l| l.strip_prefix("folder="));
         let width = text.lines().rev().find_map(|l| l.trim().strip_prefix("sidebar-width=")?.parse().ok());
         Settings {
             appearance: Appearance::read(text),
             zoom: Zoom::read(text),
             sidebar: Sidebar::read(text),
             sidebar_width: width.filter(|w| SIDEBAR_WIDTHS.contains(w)).unwrap_or(SIDEBAR_WIDTH),
+            folder: folder.map(PathBuf::from).filter(|f| f.is_absolute()),
         }
     }
 
-    fn text(self) -> String {
-        self.appearance.line() + &self.zoom.line() + &self.sidebar.line() + &format!("sidebar-width={}\n", self.sidebar_width)
+    fn text(&self) -> String {
+        let folder = self.folder.as_ref().and_then(|f| f.to_str()).filter(|f| !f.contains(['\n', '\r']));
+        self.appearance.line()
+            + &self.zoom.line()
+            + &self.sidebar.line()
+            + &format!("sidebar-width={}\n", self.sidebar_width)
+            + &folder.map(|f| format!("folder={f}\n")).unwrap_or_default()
     }
 
     pub fn load(cx: &mut App) {
         cx.set_global(Self::read(&store::load().unwrap_or_default()));
     }
 
-    pub fn of(cx: &App) -> Settings {
-        *cx.global::<Settings>()
+    pub fn of(cx: &App) -> &Settings {
+        cx.global::<Settings>()
     }
 
     /// Applies the change to all windows, and stores it.
     pub fn change(cx: &mut App, f: impl FnOnce(&mut Settings)) -> Result<(), String> {
-        let mut settings = Self::of(cx);
+        let mut settings = Self::of(cx).clone();
         f(&mut settings);
+        let text = settings.text();
         cx.set_global(settings);
         cx.refresh_windows();
-        store::save(&settings.text()).map_err(|e| format!("Could not save the settings: {e}"))
+        store::save(&text).map_err(|e| format!("Could not save the settings: {e}"))
     }
 }
 
@@ -130,7 +141,7 @@ mod tests {
 
     #[test]
     fn reads_back_what_it_writes() {
-        let settings = Settings { appearance: Appearance::Dark, zoom: Zoom::Width, sidebar: Sidebar::Hidden, sidebar_width: 312.0 };
+        let settings = Settings { appearance: Appearance::Dark, zoom: Zoom::Width, sidebar: Sidebar::Hidden, sidebar_width: 312.0, folder: Some("/a folder/=b ".into()) };
         assert_eq!(Settings::read(&settings.text()), settings);
     }
 
@@ -138,7 +149,7 @@ mod tests {
     fn uses_defaults_for_what_it_does_not_know() {
         let settings = Settings::read("appearance=purple\nnonsense\nzoom=actual\nsidebar-width=1e9");
         let expected =
-            Settings { appearance: Appearance::System, zoom: Zoom::Actual, sidebar: Sidebar::Shown, sidebar_width: SIDEBAR_WIDTH };
+            Settings { appearance: Appearance::System, zoom: Zoom::Actual, sidebar: Sidebar::Shown, sidebar_width: SIDEBAR_WIDTH, folder: None };
         assert_eq!(settings, expected);
     }
 }
