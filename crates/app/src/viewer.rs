@@ -5,7 +5,7 @@ use crate::frame;
 use crate::platform::{self, Chosen};
 use crate::style::{Look, Theme, bind, boxed, icon_button, text_button};
 use gpui::{prelude::FluentBuilder, *};
-use pdfern_pdf::{Document, PageText};
+use pdfern_pdf::{Bookmark, Document, Link, PageText, Target};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
@@ -19,7 +19,7 @@ actions!(
     pdfern,
     [
         Open, Print, Find, FindNext, FindPrevious, CopyText, SelectAll, ZoomIn, ZoomOut, ActualSize, FitWidth, ToggleSidebar,
-        LineUp, LineDown, ScrollLeft, ScrollRight, PageUp, PageDown, FirstPage, LastPage, Dismiss, Close
+        LineUp, LineDown, ScrollLeft, ScrollRight, PageUp, PageDown, FirstPage, LastPage, Dismiss, Close, Back
     ]
 );
 
@@ -39,13 +39,15 @@ pub fn keys(cx: &App) -> Vec<KeyBinding> {
         Some("Pages"), "secondary-c" CopyText, "secondary-a" SelectAll, "up" LineUp, "down" LineDown,
         "left" ScrollLeft, "right" ScrollRight, "pageup" PageUp, "pagedown" PageDown, "shift-space" PageUp,
         "space" PageDown, "home" FirstPage, "end" LastPage, "secondary-home" FirstPage, "secondary-end" LastPage,
-        "escape" Dismiss,
+        "escape" Dismiss, "alt-left" Back,
     ]);
     keys
 }
 
 const TOOLBAR: f32 = 44.0;
 const SIDEBAR: f32 = 176.0;
+/// The sidebar's width while it shows bookmarks.
+const BOOKMARKS: f32 = 280.0;
 const GAP: f32 = 16.0;
 const SCROLLBAR: f32 = 12.0;
 /// The box each thumbnail fits in, and the height of its row.
@@ -87,7 +89,7 @@ enum Job {
 
 enum Done {
     Bitmap(Bitmap),
-    Text(PageText),
+    Text(PageText, Vec<Link>),
     Failed,
 }
 
@@ -160,6 +162,11 @@ pub struct Viewer {
     thumb_scroll: UniformListScrollHandle,
     thumb_range: Range<usize>,
     shown_page: usize,
+    bookmarks: Vec<Bookmark>,
+    /// The bookmarks whose contents are shown, by index.
+    unfolded: HashSet<usize>,
+    /// The sidebar shows bookmarks rather than thumbnails.
+    show_bookmarks: bool,
     page_field: Entity<Field>,
     search_field: Entity<Field>,
     search: Search,
@@ -167,6 +174,12 @@ pub struct Viewer {
     drag: Option<Drag>,
     mouse: Point<Pixels>,
     over_text: bool,
+    links: HashMap<usize, Vec<Link>>,
+    over_link: Option<Link>,
+    /// The link the mouse was pressed on, and where. Moving away selects text instead.
+    pressed_link: Option<(Link, Point<Pixels>)>,
+    /// Where the view was before each jump, as a page and the points above the view on it.
+    history: Vec<(usize, f32)>,
     /// A file being dragged over the window.
     dropping: Option<PathBuf>,
     /// When the view last scrolled because of a selection past its edge.
@@ -224,6 +237,9 @@ impl Viewer {
             thumb_scroll: UniformListScrollHandle::new(),
             thumb_range: 0..0,
             shown_page: 0,
+            bookmarks: vec![],
+            unfolded: HashSet::new(),
+            show_bookmarks: false,
             page_field,
             search_field,
             search: Search::default(),
@@ -231,6 +247,10 @@ impl Viewer {
             drag: None,
             mouse: Point::default(),
             over_text: false,
+            links: HashMap::new(),
+            over_link: None,
+            pressed_link: None,
+            history: vec![],
             dropping: None,
             autoscrolled: None,
             bench: None,
@@ -275,18 +295,22 @@ impl Viewer {
             // Opening takes the data, so keep a copy in case it needs a password.
             let encrypted = data.windows(8).any(|w| w == b"/Encrypt");
             let copy = if encrypted { data.clone() } else { vec![] };
-            (Document::open_with_password(data, &password), copy, password)
+            let opened = Document::open_with_password(data, &password).map(|document| {
+                let bookmarks = document.bookmarks();
+                (document, bookmarks)
+            });
+            (opened, copy, password)
         });
         cx.spawn_in(window, async move |this, cx| {
             let (result, data, password) = task.await;
             let _ = this.update_in(cx, |this, window, cx| match result {
-                Ok(document) => {
+                Ok((document, bookmarks)) => {
                     this.name = name.into();
                     this.path = path;
                     this.password = None;
                     this.message = None;
                     window.set_window_title(&format!("{} - PDFern", this.name));
-                    this.show(document, window, cx);
+                    this.show(document, bookmarks, window, cx);
                 }
                 Err(e) if e.needs_password() => {
                     this.password = Some(Password { file: Some((name, path, data)), wrong: !password.is_empty() });
@@ -302,7 +326,7 @@ impl Viewer {
         .detach();
     }
 
-    fn show(&mut self, document: Document, window: &mut Window, cx: &mut Context<Self>) {
+    fn show(&mut self, document: Document, bookmarks: Vec<Bookmark>, window: &mut Window, cx: &mut Context<Self>) {
         self.generation += 1;
         self.sizes = (0..document.page_count()).map(|i| document.page_size(i)).collect();
         let mut top = 0.0;
@@ -316,6 +340,13 @@ impl Viewer {
         let bitmaps = self.pages.drain().chain(self.details.drain()).chain(self.thumbs.drain());
         self.retired.extend(bitmaps.map(|(_, b)| b.image));
         self.texts.clear();
+        self.links.clear();
+        self.over_link = None;
+        self.pressed_link = None;
+        self.history.clear();
+        self.unfolded = (0..bookmarks.len()).filter(|i| bookmarks[*i].open).collect();
+        self.show_bookmarks &= !bookmarks.is_empty();
+        self.bookmarks = bookmarks;
         self.pending.clear();
         self.failed.clear();
         self.selection = None;
@@ -409,7 +440,11 @@ impl Viewer {
     }
 
     fn sidebar_width(&self) -> f32 {
-        if self.sidebar && self.document.is_some() { SIDEBAR } else { 0.0 }
+        match () {
+            _ if !self.sidebar || self.document.is_none() => 0.0,
+            _ if self.show_bookmarks => BOOKMARKS,
+            _ => SIDEBAR,
+        }
     }
 
     /// Works out the size of the page area.
@@ -491,6 +526,43 @@ impl Viewer {
         }
     }
 
+    fn remember_place(&mut self) {
+        let page = self.page_at(self.scroll.1);
+        self.history.push((page, (self.scroll.1 - self.top(page)) / self.zoom));
+        if self.history.len() > 100 {
+            self.history.remove(0);
+        }
+    }
+
+    fn back(&mut self, cx: &mut Context<Self>) {
+        if let Some((page, above)) = self.history.pop() {
+            self.scroll_to(self.scroll.0, self.top(page) + above * self.zoom);
+            cx.notify();
+        }
+    }
+
+    fn follow(&mut self, target: &Target, cx: &mut Context<Self>) {
+        match target {
+            Target::Address(address) => cx.open_url(address),
+            Target::Page(page, height) if *page < self.sizes.len() => {
+                self.remember_place();
+                match height {
+                    // A little space above, so that the heading does not touch the toolbar.
+                    Some(y) if *y > 0.0 => self.scroll_to(self.scroll.0, self.top(*page) + y * self.zoom - GAP),
+                    _ => self.go_to(*page, cx),
+                }
+                cx.notify();
+            }
+            Target::Page(..) => {}
+        }
+    }
+
+    fn link_at(&self, p: Point<Pixels>) -> Option<&Link> {
+        let (page, x, y) = self.point_on_page(p);
+        let inside = |l: &&Link| (l.rect[0]..=l.rect[2]).contains(&x) && (l.rect[1]..=l.rect[3]).contains(&y);
+        self.links.get(&page)?.iter().rev().find(inside)
+    }
+
     // Rendering and text in the background
 
     fn detail_area(&self, page: usize) -> Option<(f32, [u32; 4])> {
@@ -566,7 +638,7 @@ impl Viewer {
             };
             let task = cx.background_executor().spawn(async move {
                 if let Job::Text(page) = job {
-                    return Done::Text(document.page_text(page));
+                    return Done::Text(document.page_text(page), document.links(page));
                 }
                 let render = || {
                     let (page, scale, area) = bitmap?;
@@ -597,7 +669,8 @@ impl Viewer {
     fn finish(&mut self, job: Job, done: Done) {
         self.clock += 1;
         match (job, done) {
-            (Job::Text(page), Done::Text(text)) => {
+            (Job::Text(page), Done::Text(text, links)) => {
+                self.links.insert(page, links);
                 self.texts.insert(page, Arc::new(text));
             }
             (_, Done::Bitmap(mut bitmap)) => {
@@ -636,6 +709,7 @@ impl Viewer {
         }
         if self.texts.len() > 64 {
             self.texts.retain(|p, _| visible.contains(p));
+            self.links.retain(|p, _| visible.contains(p));
         }
         for image in self.retired.drain(..) {
             let _ = window.drop_image(image);
@@ -679,6 +753,8 @@ impl Viewer {
             self.drag = Some(Drag::Scrollbar(grip));
             self.drag_scrollbar(y - grip);
         } else {
+            self.pressed_link =
+                self.link_at(e.position).filter(|_| e.click_count == 1 && !e.modifiers.shift).map(|l| (l.clone(), e.position));
             let (page, x, y) = self.point_on_page(e.position);
             let Some(text) = self.texts.get(&page) else { return };
             let position = (page, text.position(x, y));
@@ -706,15 +782,25 @@ impl Viewer {
         }
         match self.drag {
             Some(_) => {
+                if let Some((_, start)) = &self.pressed_link {
+                    // A slight movement still counts as a click.
+                    if (e.position - *start).magnitude() < 4.0 {
+                        return;
+                    }
+                    self.pressed_link = None;
+                }
                 self.update_drag();
                 cx.notify();
             }
             None => {
                 let (page, x, y) = self.point_on_page(e.position);
-                let over = self.local(e.position).0 < self.view.0 - SCROLLBAR
-                    && self.texts.get(&page).is_some_and(|t| t.is_over(x, y));
-                if over != self.over_text {
+                let (left, top) = self.local(e.position);
+                let inside = (0.0..self.view.0 - SCROLLBAR).contains(&left) && (0.0..self.view.1).contains(&top);
+                let over = inside && self.texts.get(&page).is_some_and(|t| t.is_over(x, y));
+                let link = if inside { self.link_at(e.position).cloned() } else { None };
+                if over != self.over_text || link != self.over_link {
                     self.over_text = over;
+                    self.over_link = link;
                     cx.notify();
                 }
             }
@@ -767,6 +853,10 @@ impl Viewer {
 
     fn end_drag(&mut self, cx: &mut Context<Self>) {
         self.drag = None;
+        if let Some((link, _)) = self.pressed_link.take() {
+            self.selection = None;
+            self.follow(&link.target, cx);
+        }
         cx.notify();
     }
 
@@ -1053,6 +1143,116 @@ impl Viewer {
         range.map(row).collect()
     }
 
+    /// The indices of the bookmarks not hidden inside a folded one.
+    fn shown_bookmarks(&self) -> Vec<usize> {
+        let mut shown = vec![];
+        let mut hidden_below = usize::MAX;
+        for (i, b) in self.bookmarks.iter().enumerate() {
+            if b.depth > hidden_below {
+                continue;
+            }
+            hidden_below = if self.unfolded.contains(&i) { usize::MAX } else { b.depth };
+            shown.push(i);
+        }
+        shown
+    }
+
+    fn draw_bookmarks(&mut self, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
+        let t = Theme::of(window);
+        let shown = self.shown_bookmarks();
+        let row = |i: &usize| {
+            let i = *i;
+            let b = &self.bookmarks[i];
+            let has_more = self.bookmarks.get(i + 1).is_some_and(|next| next.depth > b.depth);
+            let unfolded = self.unfolded.contains(&i);
+            let fold = div()
+                .id(("fold", i))
+                .flex_none()
+                .size(px(20.0))
+                .rounded(px(4.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(has_more, |d| {
+                    d.hover(|s| s.bg(t.pressed))
+                        .child(svg().path(if unfolded { "down" } else { "right" }).size(px(14.0)).text_color(t.faint))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            if !this.unfolded.remove(&i) {
+                                this.unfolded.insert(i);
+                            }
+                            cx.notify();
+                        }))
+                });
+            div()
+                .id(("bookmark", i))
+                .w_full()
+                .h(px(28.0))
+                .pl(px(6.0 + 14.0 * b.depth.min(8) as f32))
+                .pr_2()
+                .flex()
+                .items_center()
+                .gap_1()
+                .when(b.target.is_none(), |d| d.text_color(t.faint))
+                .hover(|s| s.bg(t.hover))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.focus.focus(window, cx);
+                    if let Some(target) = this.bookmarks.get(i).and_then(|b| b.target.clone()) {
+                        this.follow(&target, cx);
+                    }
+                }))
+                .child(fold)
+                .child(div().flex_1().min_w_0().truncate().child(b.title.clone()))
+        };
+        shown.get(range).unwrap_or_default().iter().map(row).collect()
+    }
+
+    fn draw_sidebar(&mut self, t: Theme, cx: &mut Context<Self>) -> Div {
+        let bookmarks = self.show_bookmarks;
+        let tab = |id: &'static str, name: &'static str, on: bool| {
+            div()
+                .id(id)
+                .flex_1()
+                .py(px(3.0))
+                .text_center()
+                .rounded(px(5.0))
+                .map(|d| if on { d.bg(t.pressed) } else { d.text_color(t.faint).hover(|s| s.bg(t.hover)) })
+                .child(name)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.show_bookmarks = id == "bookmarks-tab";
+                    cx.notify();
+                }))
+        };
+        let tabs = (!self.bookmarks.is_empty()).then(|| {
+            div()
+                .flex_none()
+                .p(px(6.0))
+                .flex()
+                .gap_1()
+                .border_b_1()
+                .border_color(t.line)
+                .child(tab("pages-tab", "Pages", !bookmarks))
+                .child(tab("bookmarks-tab", "Bookmarks", bookmarks))
+        });
+        let list = if bookmarks {
+            self.thumb_range = 0..0;
+            uniform_list("bookmarks", self.shown_bookmarks().len(), cx.processor(Self::draw_bookmarks)).size_full()
+        } else {
+            uniform_list("thumbs", self.sizes.len(), cx.processor(Self::draw_thumbs)).size_full().track_scroll(&self.thumb_scroll)
+        };
+        div()
+            .w(px(self.sidebar_width()))
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .bg(t.panel)
+            .border_r_1()
+            .border_color(t.line)
+            .children(tabs)
+            .child(div().flex_1().min_h_0().child(list))
+    }
+
     fn toolbar(&mut self, window: &Window, t: Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         let open = self.document.is_some();
         let group = || div().flex().items_center().gap_1();
@@ -1261,7 +1461,11 @@ impl Viewer {
             .size_full()
             .overflow_hidden()
             .bg(t.desk)
-            .when(self.over_text || self.drag == Some(Drag::Select), |d| d.cursor(CursorStyle::IBeam))
+            .map(|d| match () {
+                _ if self.drag.is_none() && self.over_link.is_some() => d.cursor(CursorStyle::PointingHand),
+                _ if self.over_text || self.drag == Some(Drag::Select) => d.cursor(CursorStyle::IBeam),
+                _ => d,
+            })
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
                 let d = e.delta.pixel_delta(px(40.0));
@@ -1284,6 +1488,28 @@ impl Viewer {
             .children(pages)
             .children(bar)
             .when(self.document.is_none(), |d| d.child(self.welcome(t, cx)));
+        // Where a link leads, as in browsers.
+        let address = self.over_link.as_ref().and_then(|l| match &l.target {
+            Target::Address(address) => Some(address.clone()),
+            Target::Page(..) => None,
+        });
+        let address = address.map(|address| {
+            div()
+                .absolute()
+                .left(px(8.0))
+                .bottom(px(8.0))
+                .max_w(relative(0.8))
+                .px_2()
+                .py_1()
+                .rounded(px(6.0))
+                .bg(t.panel)
+                .border_1()
+                .border_color(t.line)
+                .shadow_sm()
+                .text_size(px(12.0))
+                .truncate()
+                .child(address)
+        });
         // The search field is not inside the pages, whose keys would get in the way of typing.
         div()
             .relative()
@@ -1291,6 +1517,7 @@ impl Viewer {
             .h_full()
             .min_w_0()
             .child(pages)
+            .children(address)
             .when(self.search.open, |d| d.child(self.search_panel(t, cx)))
     }
 }
@@ -1343,17 +1570,7 @@ impl Render for Viewer {
             self.page_field.update(cx, |f, cx| f.set_text(label, cx));
         }
 
-        let thumbs = sidebar.then(|| {
-            let list = uniform_list("thumbs", self.sizes.len(), cx.processor(Self::draw_thumbs));
-            div()
-                .w(px(SIDEBAR))
-                .h_full()
-                .flex_none()
-                .bg(t.panel)
-                .border_r_1()
-                .border_color(t.line)
-                .child(list.size_full().track_scroll(&self.thumb_scroll))
-        });
+        let sidebar = sidebar.then(|| self.draw_sidebar(t, cx));
         let message = self.message.clone().map(|m| {
             div()
                 .absolute()
@@ -1411,6 +1628,7 @@ impl Render for Viewer {
                 this.zoom_to(FULL, this.view.1 / 2.0);
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &Back, _, cx| this.back(cx)))
             .on_action(cx.listener(|this, _: &FitWidth, _, cx| this.fit(cx)))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(cx.listener(|this, _: &LineUp, _, cx| this.nudge(0.0, -60.0, cx)))
@@ -1436,7 +1654,7 @@ impl Render for Viewer {
                 this.dropping = e.drag(cx).paths().first().cloned();
             }))
             .child(self.toolbar(window, t, cx))
-            .child(div().flex_1().min_h_0().w_full().flex().children(thumbs).child(self.draw_pages(t, cx)))
+            .child(div().flex_1().min_h_0().w_full().flex().children(sidebar).child(self.draw_pages(t, cx)))
             .children(message)
             .children(password)
             .when(self.drag.is_some(), |d| d.child(Self::follow_drag(cx)))

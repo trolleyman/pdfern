@@ -65,7 +65,7 @@ macro_rules! icons {
         }
     };
 }
-icons!["sidebar", "open", "search", "print", "plus", "minus", "up", "down", "close", "width", "minimize", "maximize", "restore"];
+icons!["sidebar", "open", "search", "print", "plus", "minus", "up", "down", "right", "close", "width", "minimize", "maximize", "restore"];
 
 struct Tip(SharedString);
 
