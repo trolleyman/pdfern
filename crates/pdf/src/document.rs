@@ -20,6 +20,8 @@ type Xref = HashMap<u32, Entry>;
 type Unpacked = Arc<(Vec<u8>, Vec<(u32, usize)>)>;
 
 pub struct Page {
+    /// Its object number, which links refer to.
+    pub num: Option<u32>,
     pub dict: Arc<Dict>,
     pub resources: Object,
     /// The visible box, normalised: x0, y0, x1, y1.
@@ -519,7 +521,8 @@ impl File {
             .filter(|c| c[2] > c[0] && c[3] > c[1])
             .unwrap_or(media);
         let rotate = self.get(&merged, "Rotate").int().unwrap_or(0).rem_euclid(360) as u16 / 90 * 90;
-        pages.push(Page { dict: dict.clone(), resources: self.get(&merged, "Resources"), crop, rotate });
+        let num = if let Object::Ref(num, _) = node { Some(*num) } else { None };
+        pages.push(Page { num, dict: dict.clone(), resources: self.get(&merged, "Resources"), crop, rotate });
     }
 }
 

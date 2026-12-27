@@ -7,12 +7,14 @@ mod filter;
 mod font;
 mod image;
 mod interpret;
+mod links;
 pub mod object;
 mod parser;
 mod shading;
 mod tables;
 mod words;
 
+pub use links::{Bookmark, Link, Target};
 pub use words::PageText;
 
 use tiny_skia::{Pixmap, Transform};
@@ -50,10 +52,23 @@ pub struct TextChar {
 pub struct Document {
     file: document::File,
     cache: interpret::Cache,
+    targets: std::sync::OnceLock<links::Targets>,
 }
 
 /// No side of a rendered page may be longer than this many pixels.
 const MAX_SIDE: f32 = 16384.0;
+
+/// Maps page space to top-left based device pixels.
+fn page_transform(page: &document::Page, scale: f32) -> Transform {
+    let [x0, y0, x1, y1] = page.crop.map(|v| v as f32);
+    let t = match page.rotate {
+        90 => Transform::from_row(0.0, 1.0, 1.0, 0.0, -y0, -x0),
+        180 => Transform::from_row(-1.0, 0.0, 0.0, 1.0, x1, -y0),
+        270 => Transform::from_row(0.0, -1.0, -1.0, 0.0, y1, x1),
+        _ => Transform::from_row(1.0, 0.0, 0.0, -1.0, -x0, y1),
+    };
+    t.post_scale(scale, scale)
+}
 
 impl Document {
     pub fn open(data: Vec<u8>) -> Result<Document, Error> {
@@ -61,7 +76,7 @@ impl Document {
     }
 
     pub fn open_with_password(data: Vec<u8>, password: &str) -> Result<Document, Error> {
-        Ok(Document { file: document::File::open(data, password)?, cache: Default::default() })
+        Ok(Document { file: document::File::open(data, password)?, cache: Default::default(), targets: Default::default() })
     }
 
     /// The file as it was opened.
@@ -85,18 +100,6 @@ impl Document {
         self.file.pages.get(index).ok_or_else(|| Error("no such page".into()))
     }
 
-    /// Maps page space to top-left based device pixels.
-    fn transform(&self, page: &document::Page, scale: f32) -> Transform {
-        let [x0, y0, x1, y1] = page.crop.map(|v| v as f32);
-        let t = match page.rotate {
-            90 => Transform::from_row(0.0, 1.0, 1.0, 0.0, -y0, -x0),
-            180 => Transform::from_row(-1.0, 0.0, 0.0, 1.0, x1, -y0),
-            270 => Transform::from_row(0.0, -1.0, -1.0, 0.0, y1, x1),
-            _ => Transform::from_row(1.0, 0.0, 0.0, -1.0, -x0, y1),
-        };
-        t.post_scale(scale, scale)
-    }
-
     /// `scale` is output pixels per point.
     pub fn render(&self, index: usize, scale: f32) -> Result<Rendered, Error> {
         let (w, h) = self.page_size(index);
@@ -109,7 +112,7 @@ impl Document {
         let page = self.page(index)?;
         let size = (area[2], area[3]);
         let canvas = Pixmap::new(size.0, size.1).ok_or_else(|| Error("page too large".into()))?;
-        let transform = self.transform(page, scale).post_translate(-(area[0] as f32), -(area[1] as f32));
+        let transform = page_transform(page, scale).post_translate(-(area[0] as f32), -(area[1] as f32));
         let mut run = interpret::Interpreter::new(&self.file, &self.cache, size, transform);
         run.canvas = Some(canvas);
         run.page(page);
@@ -146,7 +149,7 @@ impl Document {
         let page = self.page(index)?;
         let (w, h) = self.page_size(index);
         let size = (w.ceil() as u32, h.ceil() as u32);
-        let mut run = interpret::Interpreter::new(&self.file, &self.cache, size, self.transform(page, 1.0));
+        let mut run = interpret::Interpreter::new(&self.file, &self.cache, size, page_transform(page, 1.0));
         run.text = Some(Vec::new());
         run.page(page);
         Ok(run.text.unwrap_or_default())
