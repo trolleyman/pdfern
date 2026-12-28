@@ -2613,6 +2613,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "harfrust"
+version = "0.16.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d29463af2039b1bd7ccf60cb9f11fafbfe14b18ab6fb1790dab57aba456e155f"
+dependencies = [
+ "bitflags 2.13.2",
+ "bytemuck",
+ "read-fonts 0.47.0",
+ "smallvec",
+ "yoke",
+]
+
+[[package]]
 name = "hash32"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4327,6 +4340,7 @@ version = "0.1.0"
 dependencies = [
  "aes 0.8.4",
  "cbc 0.1.2",
+ "harfrust 0.16.2",
  "hayro-ccitt",
  "hayro-cmap",
  "hayro-jbig2",
@@ -4338,6 +4352,7 @@ dependencies = [
  "sha2 0.10.9",
  "skrifa 0.50.0",
  "tiny-skia 0.11.4",
+ "unicode-bidi",
  "zune-core",
  "zune-jpeg",
 ]

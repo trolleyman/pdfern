@@ -241,9 +241,16 @@ mod desktop {
                 let glyph = |data: &[u8], index| Some(skrifa::FontRef::from_index(data, index).ok()?.charmap().map(c)?.to_u32());
                 FONTS.with_face_data(*id, glyph).flatten().is_some_and(|g| g != 0)
             };
-            let rank = |f: &&fontdb::FaceInfo| good.iter().position(|g| f.families.iter().any(|(n, _)| n == g)).unwrap_or(good.len());
+            let rank = |f: &&fontdb::FaceInfo| {
+                let named = |test: &dyn Fn(&str) -> bool| f.families.iter().any(|(n, _)| test(n));
+                good.iter().position(|g| named(&|n| n == *g)).unwrap_or_else(|| {
+                    // Fonts for a single script, then any, and last those that are only there so that something shows.
+                    let last = named(&|n| ["Unifont", "Mono", "Bitmap", "LastResort"].iter().any(|w| n.contains(w)));
+                    good.len() + if named(&|n| n.starts_with("Noto Sans")) { 0 } else if last { 2 } else { 1 }
+                })
+            };
             let mut faces: Vec<_> =
-                FONTS.faces().filter(|f| f.style == fontdb::Style::Normal && f.weight == fontdb::Weight::NORMAL).collect();
+                FONTS.faces().filter(|f| f.style == fontdb::Style::Normal && f.weight == fontdb::Weight::NORMAL && f.stretch == fontdb::Stretch::Normal).collect();
             faces.sort_by_key(rank);
             let found = faces.into_iter().map(|f| f.id).find(has);
             FOUND.lock().unwrap().insert(c, found);

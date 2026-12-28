@@ -1,7 +1,7 @@
 //! Marking up pages: highlights, comments, text boxes, drawings and pictures, all of which are annotations.
 //! Every change makes a new version of the document. Positions are in points from the top-left of the displayed page.
 use crate::document::Page;
-use crate::font::{text_outline, win_ansi_byte};
+use crate::font::{shaped, text_width, win_ansi_byte};
 use crate::links::{decode_text, displayed};
 use crate::object::{Data, Dict, Object, Stream};
 use crate::{Document, Error, font::Font, page_transform};
@@ -600,6 +600,7 @@ impl<'a> Edit<'a> {
         let align = match file.get(annotation, "Q").int() {
             Some(1) => 0.5,
             Some(2) => 1.0,
+            None if is_right_to_left(text) => 1.0,
             _ => 0.0,
         };
         for (i, line) in lines.iter().enumerate() {
@@ -681,8 +682,9 @@ pub(crate) fn lay_out(document: &Document, font: &Dict, text: &str, size: f32, w
     let font = Font::new(&document.file, font);
     let measured = |c: char| match win_ansi_byte(c) {
         Some(b) => (Run::Text(vec![b], 0.0), font.glyphs(&[b])[0].advance * size / 1000.0),
-        None => match text_outline(c) {
-            Some((path, advance)) => (Run::Outline(path, 0.0), advance * size / 1000.0),
+        // How letters join only shows once it is known which are on a line.
+        None => match text_width(c) {
+            Some(advance) => (Run::Outline(None, 0.0), advance * size / 1000.0),
             None => (Run::Text(vec![b'?'], 0.0), font.glyphs(b"?")[0].advance * size / 1000.0),
         },
     };
@@ -712,6 +714,16 @@ pub(crate) fn lay_out(document: &Document, font: &Dict, text: &str, size: f32, w
             }
         }
         starts.push(chars.len());
+        if chars.iter().any(|c| win_ansi_byte(c.0).is_none()) {
+            let byte_width = |b: u8| font.glyphs(&[b])[0].advance * size / 1000.0;
+            let text: String = chars.iter().map(|c| c.0).collect();
+            let base = first_direction(&text);
+            for pair in starts.windows(2) {
+                let line: String = chars[pair[0]..pair[1]].iter().map(|c| c.0).collect();
+                lines.push(visual_line(line.trim_end_matches(' '), base, size, &byte_width));
+            }
+            continue;
+        }
         let mut chars = chars.into_iter();
         for pair in starts.windows(2) {
             let mut line: Vec<Run> = vec![];
@@ -734,6 +746,67 @@ pub(crate) fn lay_out(document: &Document, font: &Dict, text: &str, size: f32, w
         }
     }
     lines
+}
+
+/// The direction of the first letter that has one.
+fn first_direction(text: &str) -> unicode_bidi::Level {
+    unicode_bidi::BidiInfo::new(text, None).paragraphs.first().map_or(unicode_bidi::Level::ltr(), |p| p.level)
+}
+
+/// Whether text is read from right to left.
+pub(crate) fn is_right_to_left(text: &str) -> bool {
+    first_direction(text).is_rtl()
+}
+
+/// What a bracket looks like from the other side.
+fn mirrored(c: char) -> char {
+    const PAIRS: [(char, char); 6] = [('(', ')'), ('[', ']'), ('{', '}'), ('<', '>'), ('\u{ab}', '\u{bb}'), ('\u{2039}', '\u{203a}')];
+    PAIRS.iter().find_map(|(a, b)| if c == *a { Some(*b) } else if c == *b { Some(*a) } else { None }).unwrap_or(c)
+}
+
+/// A line with characters that the standard font lacks, from left to right.
+fn visual_line(text: &str, base: unicode_bidi::Level, size: f32, byte_width: &dyn Fn(u8) -> f32) -> Vec<Run> {
+    let info = unicode_bidi::BidiInfo::new(text, Some(base));
+    let Some(paragraph) = info.paragraphs.first() else { return vec![] };
+    let (levels, runs) = info.visual_runs(paragraph, 0..text.len());
+    let mut out: Vec<Run> = vec![];
+    let byte = |b: u8, out: &mut Vec<Run>| match out.last_mut() {
+        Some(Run::Text(bytes, width)) => {
+            bytes.push(b);
+            *width += byte_width(b);
+        }
+        _ => out.push(Run::Text(vec![b], byte_width(b))),
+    };
+    for run in runs {
+        let backwards = levels[run.start].is_rtl();
+        // Parts for the standard font and for others.
+        let mut parts: Vec<(bool, String)> = vec![];
+        for c in text[run].chars() {
+            let standard = win_ansi_byte(c).is_some();
+            match parts.last_mut() {
+                Some((kind, part)) if *kind == standard => part.push(c),
+                _ => parts.push((standard, c.into())),
+            }
+        }
+        if backwards {
+            parts.reverse();
+        }
+        for (standard, part) in parts {
+            if !standard {
+                for glyph in shaped(&part, backwards) {
+                    match glyph {
+                        Some((path, width)) => out.push(Run::Outline(path, width * size / 1000.0)),
+                        None => byte(b'?', &mut out),
+                    }
+                }
+            } else if backwards {
+                part.chars().rev().filter_map(|c| win_ansi_byte(mirrored(c))).for_each(|b| byte(b, &mut out));
+            } else {
+                part.chars().filter_map(win_ansi_byte).for_each(|b| byte(b, &mut out));
+            }
+        }
+    }
+    out
 }
 
 /// Gives a text box the height of its lines, keeping its top where it is.
@@ -1346,6 +1419,18 @@ mod tests {
                 assert_eq!(pixel(&page, at.0, at.1), pixel(&same, at.0, at.1), "{rotate} {matrix} {x} {y}");
             }
         }
+    }
+
+    #[test]
+    fn right_to_left_text_is_reordered() {
+        // Without fonts, every other letter shows as a question mark.
+        let line = |text: &str| -> String {
+            let runs = visual_line(text, first_direction(text), 10.0, &|_| 5.0);
+            runs.iter().flat_map(|r| if let Run::Text(bytes, _) = r { bytes.clone() } else { vec![] }).map(|b| b as char).collect()
+        };
+        assert_eq!(line("\u{5d0}\u{5d1} (test) 12"), "12 (test) ??");
+        assert_eq!(line("ab \u{5d0}\u{5d1}\u{5d2}!"), "ab ???!");
+        assert!(is_right_to_left("1. \u{5d0}") && !is_right_to_left("a \u{5d0}"));
     }
 
     #[test]

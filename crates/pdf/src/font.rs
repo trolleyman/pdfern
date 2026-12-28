@@ -7,9 +7,9 @@ use skrifa::font::Kind;
 use skrifa::raw::ps::cff::CffFontRef;
 use skrifa::raw::FontRef;
 use skrifa::{DrawMemory, GlyphId, GlyphSource, GlyphSourceOrder, PathSink, ScalerFont, Tag};
-use std::collections::HashMap;
-use std::sync::{Arc, OnceLock, RwLock};
-use tiny_skia::{Path, PathBuilder};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use tiny_skia::{Path, PathBuilder, Transform};
 
 /// Outlines use 1000 units per em.
 struct Program {
@@ -69,6 +69,10 @@ pub fn set_system_fonts(find: fn(Wanted) -> Option<SystemFont>) {
 impl Program {
     fn system(wanted: Wanted) -> Option<Program> {
         let (data, index) = SYSTEM_FONTS.get()?(wanted)?;
+        Self::load(data, index)
+    }
+
+    fn load(data: Arc<dyn AsRef<[u8]> + Send + Sync>, index: u32) -> Option<Program> {
         let font = skrifa::Font::new(data, index)?;
         let scaler = ScalerFont::unhinted(font.clone(), Some(1000.0));
         Some(Program { font, scaler, outlines: Default::default() })
@@ -679,11 +683,74 @@ pub(crate) fn win_ansi_byte(c: char) -> Option<u8> {
     codes.get(&c).copied()
 }
 
-/// The shape of a character from a font of the system, and its advance, both in thousandths of the text size.
-pub(crate) fn text_outline(c: char) -> Option<(Option<Arc<Path>>, f32)> {
-    let program = Program::system(Wanted { script: Script::Character(c), serif: false, bold: false })?;
-    let glyph = program.by_char(c)?;
-    Some((program.outline(glyph), program.advance(glyph)?))
+/// The font of the system for a character, which is only loaded once.
+fn program_with(c: char) -> Option<Arc<Program>> {
+    static KNOWN: Mutex<BTreeMap<(usize, u32), Arc<Program>>> = Mutex::new(BTreeMap::new());
+    let (data, index) = SYSTEM_FONTS.get()?(Wanted { script: Script::Character(c), serif: false, bold: false })?;
+    let key = (Arc::as_ptr(&data) as *const u8 as usize, index);
+    if let Some(program) = KNOWN.lock().unwrap().get(&key) {
+        return Some(program.clone());
+    }
+    let program = Arc::new(Program::load(data, index)?);
+    KNOWN.lock().unwrap().insert(key, program.clone());
+    Some(program)
+}
+
+/// The width of a character in a font of the system, in thousandths of the text size.
+pub(crate) fn text_width(c: char) -> Option<f32> {
+    let program = program_with(c)?;
+    program.advance(program.by_char(c)?)
+}
+
+/// A letter, or several that join, drawn from its place on the line. All in thousandths of the text size.
+pub(crate) type Drawn = (Option<Arc<Path>>, f32);
+
+/// Text in one direction as it looks from left to right, with letters joined and marks placed where the font says so.
+/// `None` for characters that no font has.
+pub(crate) fn shaped(text: &str, right_to_left: bool) -> Vec<Option<Drawn>> {
+    let mut parts: Vec<(Option<Arc<Program>>, String)> = vec![];
+    for c in text.chars() {
+        // It stays in the font of what is before it if it can, since marks and joined letters need that.
+        if let Some((Some(program), part)) = parts.last_mut()
+            && program.by_char(c).is_some()
+        {
+            part.push(c);
+            continue;
+        }
+        parts.push((program_with(c).filter(|p| p.by_char(c).is_some()), c.into()));
+    }
+    if right_to_left {
+        parts.reverse();
+    }
+    let mut out = vec![];
+    for (program, part) in parts {
+        let Some(program) = program else {
+            out.push(None);
+            continue;
+        };
+        // Finer than a thousandth, as these are whole numbers.
+        const FINE: f32 = 16.0;
+        let font = harfrust::ShaperFont::new(&program.font).with_scale(1000 * FINE as i32);
+        let mut buffer = harfrust::Buffer::new();
+        buffer.push_str(&part);
+        buffer.guess_segment_properties();
+        buffer.set_direction(if right_to_left { harfrust::Direction::RightToLeft } else { harfrust::Direction::LeftToRight });
+        if harfrust::shape(&font, &mut buffer, harfrust::ShapeOptions::new()).is_err() {
+            out.push(None);
+            continue;
+        }
+        for (glyph, place) in buffer.glyph_infos().iter().zip(buffer.glyph_positions()) {
+            let (x, y) = (place.x_offset as f32 / FINE, place.y_offset as f32 / FINE);
+            let path = program.outline(glyph.glyph_id);
+            let path = if (x, y) == (0.0, 0.0) {
+                path
+            } else {
+                path.and_then(|p| (*p).clone().transform(Transform::from_translate(x, y))).map(Arc::new)
+            };
+            out.push(Some((path, place.x_advance as f32 / FINE)));
+        }
+    }
+    out
 }
 
 fn read_code(cmap: &CMap, bytes: &[u8]) -> (u32, usize) {

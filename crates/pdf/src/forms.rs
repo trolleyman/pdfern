@@ -1,6 +1,6 @@
 //! Filling in forms. A field has a value and one or more places on pages that show it, called widgets.
 use crate::annotate::{
-    LINE, Rgb, Run, compressed, dict, draw_outline, fraction, lay_out, name, numbers, string,
+    LINE, Rgb, Run, compressed, dict, draw_outline, fraction, is_right_to_left, lay_out, name, numbers, string,
 };
 use crate::document::Page;
 use crate::links::{decode_text, displayed};
@@ -564,6 +564,9 @@ impl Document {
         let comb = max.filter(|_| is_text && flags & COMB != 0 && flags & (MULTILINE | PASSWORD) == 0);
         let border = self.border_width(widget);
         let mut style = self.form_style(widget);
+        if self.inherited(widget, "Q").is_null() && is_right_to_left(text) {
+            style.align = 1.0;
+        }
         let hidden = "*".repeat(text.chars().count());
         let text = if is_text && flags & PASSWORD != 0 { &hidden } else { text };
 

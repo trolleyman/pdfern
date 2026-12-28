@@ -35,7 +35,7 @@ A phone version may come later.
 | --- | --- |
 | Highlighting (also underline and strike out) | Done on Linux |
 | Comments. The box to type in starts empty, with nothing filled in or suggested. | Done on Linux |
-| Text boxes on the page. Hebrew and Arabic do not come out right yet. | Done on Linux |
+| Text boxes on the page, in any script that the system has a font for | Done on Linux |
 | Drawing by hand | Done on Linux |
 | Pasting and inserting pictures, such as screenshots, then moving, resizing, rotating and cropping them | Done on Linux |
 | Signatures, drawn or from a picture without its paper, kept for the next time | Done on Linux |
@@ -87,7 +87,7 @@ searching have been tried.
 - KDE. macOS and Windows have not been built at all, and printing only shows a message there.
 - In the browser: the print dialog (headless Chrome crashes when it prints any PDF), saving, and the warning about unsaved changes.
 - East Asian text without its own font uses the system's fonts, which the web build can not do.
-- **TODO:** Hebrew and Arabic in text boxes. Letters have to run from right to left, and Arabic ones have to join.
+- On the web, text boxes and forms only show the letters of Western European languages, as browsers do not share their fonts.
 - Right-to-left or vertical text selection.
 - On the web, characters that arrive within one frame over selected text can get lost. Seen with automated input only.
 
