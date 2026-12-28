@@ -21,7 +21,7 @@ For the web, run `scripts/build-web-app.sh` (needs the `wasm-bindgen` command, v
 | 3 | Marking up: see [below](#step-3-in-parts) | Done on Linux |
 | 4 | Filling in forms (AcroForm; the older XFA format is left out) | Built, being reviewed |
 | 5 | Moving, deleting and rotating pages, appending other PDFs | Built, being reviewed |
-| 6 | OCR, as an optional download | Built, to be reviewed. Letters of English only. |
+| 6 | OCR | Built, to be reviewed. Letters of English only. |
 | 7 | Moving text and images around on a page | Not started |
 | 8 | Certificate signatures | Not started; confirmed, comes after step 7 |
 | 9 | Installers and the web release | Not started |
@@ -61,9 +61,9 @@ in `scripts/test-desktop.py`, the others were tried once:
 - Changing the pages in the sidebar: dragging them to another place, choosing several with Ctrl or Shift, and turning, deleting
   or adding pages with the right mouse button or the button below the last page. A PDF or picture dropped on the sidebar should be
   added there too, but that was not tried. Pages that are deleted no longer show, but what they contained can stay in the file.
-- Recognising the text of scans, so that it can be selected, copied and searched. The models of `ocrs` (12 MB) are downloaded
-  after asking, once, and checked against a fixed hash. A page takes about a second. Accents and other scripts come out wrong;
-  Tesseract would know more languages. Not in the web version.
+- Recognising the text of scans with the button beside the search, so that it can be selected, copied and searched. The models of
+  `ocrs` (12 MB) are part of the app, and on the web they are fetched from the same site when they are needed. A page takes about
+  a second on the desktop. Only English letters are right; Tesseract would know more languages.
 - Settings (Ctrl+,): light, dark or system appearance, the zoom on opening, whether the sidebar shows at the start,
   and whether the graphics card is used (Linux)
 - High density screens
@@ -98,6 +98,7 @@ searching have been tried.
 - The interface uses GPUI, so that one source covers desktop and web. If it needs changes, fork it into this repository. So far that is
   its renderer, in `vendor/gpui_renderer_wgpu`.
 - Everything happens on the user's computer. No Electron.
+- The models for OCR are part of the app rather than a separate download, as they are small.
 - Every PDF that can be opened can be edited. Restrictions that a file asks for in its permissions are ignored on purpose.
 - Design: nothing that looks generated, no titles in capitals, nothing moves while loading, neighbouring text shares a
   baseline. Soft shadows are good, subtle gradients are acceptable.

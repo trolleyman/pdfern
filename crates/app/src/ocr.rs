@@ -1,107 +1,29 @@
-//! Recognising text in pictures of pages with the engine `ocrs`. Its models are downloaded once, when they are first needed.
+//! Recognising text in pictures of pages, with the engine `ocrs`.
 use ocrs::{ImageSource, OcrEngine, OcrEngineParams, TextItem};
 use pdfern_pdf::{Document, Word};
-use sha2::{Digest, Sha256};
-use std::io::{Read, Write};
-use std::path::PathBuf;
 
-struct Model {
-    file: &'static str,
-    size: u64,
-    /// So that nothing else can take its place.
-    hash: &'static str,
-}
+/// What the engine has learned: a model that finds words, and one that reads them.
+pub struct Models([Vec<u8>; 2]);
 
-const FROM: &str = "https://ocrs-models.s3-accelerate.amazonaws.com/";
-const MODELS: [Model; 2] = [
-    Model { file: "text-detection.onnx", size: 2499479, hash: "a917b23dbd9524b465df7e922641b3ff2981623df4ded5a0234004ef2fee7cfe" },
-    Model { file: "text-recognition.onnx", size: 9713177, hash: "86c145c2edb96c8caed5b1ebb8f44d706408922211451c309c625157dd6061c5" },
-];
-
-fn folder() -> Option<PathBuf> {
-    let var = |name| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
-    let base = if cfg!(target_os = "windows") {
-        var("LOCALAPPDATA")
-    } else if cfg!(target_os = "macos") {
-        var("HOME").map(|h| h.join("Library/Application Support"))
-    } else {
-        var("XDG_DATA_HOME").or_else(|| Some(var("HOME")?.join(".local/share")))
-    };
-    Some(base?.join("pdfern/ocr"))
-}
-
-/// Whether everything needed is here. The contents are checked when they are used.
-pub fn is_ready() -> bool {
-    let Some(folder) = folder() else { return false };
-    MODELS.iter().all(|m| std::fs::metadata(folder.join(m.file)).is_ok_and(|d| d.len() == m.size))
-}
-
-/// Fetches what is missing. `progress` gets the part that is done, and says whether to go on.
-pub fn download(progress: impl Fn(f32) -> bool) -> Result<(), String> {
-    let folder = folder().ok_or("there is no folder for it")?;
-    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-    let agent = ureq::Agent::config_builder()
-        .https_only(true)
-        .timeout_connect(Some(std::time::Duration::from_secs(20)))
-        .build()
-        .new_agent();
-    let whole: u64 = MODELS.iter().map(|m| m.size).sum();
-    let mut done = 0;
-    for model in &MODELS {
-        let place = folder.join(model.file);
-        if std::fs::metadata(&place).is_ok_and(|d| d.len() == model.size) {
-            done += model.size;
-            continue;
-        }
-        let mut answer = agent.get(format!("{FROM}{}", model.file)).call().map_err(|e| e.to_string())?;
-        let mut from = answer.body_mut().as_reader().take(model.size + 1);
-        // It only gets its name once it is complete.
-        let mut to = tempfile::NamedTempFile::new_in(&folder).map_err(|e| e.to_string())?;
-        let (mut hash, mut part) = (Sha256::new(), vec![0; 64 * 1024]);
-        loop {
-            let read = from.read(&mut part).map_err(|e| e.to_string())?;
-            if read == 0 {
-                break;
-            }
-            hash.update(&part[..read]);
-            to.write_all(&part[..read]).map_err(|e| e.to_string())?;
-            done += read as u64;
-            if !progress(done as f32 / whole as f32) {
-                return Ok(());
-            }
-        }
-        if hex(&hash.finalize()) != model.hash {
-            return Err("what arrived is not what was expected".into());
-        }
-        to.persist(place).map_err(|e| e.to_string())?;
+impl Models {
+    #[cfg(not(target_family = "wasm"))]
+    pub async fn load() -> Option<Models> {
+        Some(Models([&include_bytes!("../assets/ocr/text-detection.onnx")[..], include_bytes!("../assets/ocr/text-recognition.onnx")].map(<[u8]>::to_vec)))
     }
-    Ok(())
-}
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    /// On the web they are only fetched when they are needed.
+    #[cfg(target_family = "wasm")]
+    pub async fn load() -> Option<Models> {
+        Some(Models([crate::fetch("ocr/text-detection.onnx").await?, crate::fetch("ocr/text-recognition.onnx").await?]))
+    }
 }
 
 pub struct Reader(OcrEngine);
 
 impl Reader {
-    pub fn new() -> Result<Reader, String> {
-        let folder = folder().ok_or("there is no folder for it")?;
-        let load = |model: &Model| -> Result<rten::Model, String> {
-            let data = std::fs::read(folder.join(model.file)).map_err(|e| e.to_string())?;
-            if hex(&Sha256::digest(&data)) != model.hash {
-                // It is downloaded again next time.
-                let _ = std::fs::remove_file(folder.join(model.file));
-                return Err("the downloaded files are damaged. Try again to download them anew".into());
-            }
-            rten::Model::load(data).map_err(|e| e.to_string())
-        };
-        let [detection, recognition] = &MODELS;
-        let params = OcrEngineParams {
-            detection_model: Some(load(detection)?),
-            recognition_model: Some(load(recognition)?),
-            ..Default::default()
-        };
+    pub fn new(models: Models) -> Result<Reader, String> {
+        let [detection, recognition] = models.0.map(|data| rten::Model::load(data).map_err(|e| e.to_string()));
+        let params = OcrEngineParams { detection_model: Some(detection?), recognition_model: Some(recognition?), ..Default::default() };
         OcrEngine::new(params).map(Reader).map_err(|e| e.to_string())
     }
 

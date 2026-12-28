@@ -3,7 +3,6 @@ mod color;
 mod edit;
 mod forms;
 mod markup;
-#[cfg(not(target_family = "wasm"))]
 mod ocr;
 mod pages;
 mod signature;
@@ -234,8 +233,8 @@ pub struct Viewer {
     /// The field, by page and number, whose choices are shown.
     form_menu: Option<(usize, usize)>,
     picked: pages::Picked,
-    #[cfg(not(target_family = "wasm"))]
-    recognition: Option<ocr::Recognition>,
+    /// Recognising text, while that goes on.
+    recognition: Option<Arc<ocr::Progress>>,
     /// Page pictures that were just replaced, with the frames since and how many pictures the graphics card had refused.
     /// They stay below the new ones until those are sure to show.
     replaced: HashMap<usize, (Bitmap, u8, u64)>,
@@ -346,7 +345,6 @@ impl Viewer {
             fields: HashMap::new(),
             form_menu: None,
             picked: Default::default(),
-            #[cfg(not(target_family = "wasm"))]
             recognition: None,
             replaced: HashMap::new(),
             clock: 0,
@@ -513,7 +511,6 @@ impl Viewer {
         self.fields.clear();
         self.form_menu = None;
         self.picked = Default::default();
-        #[cfg(not(target_family = "wasm"))]
         self.stop_recognition(cx);
         self.reset_markup(cx);
         let replaced = self.replaced.drain().map(|(page, (bitmap, ..))| (page, bitmap));
@@ -1786,13 +1783,6 @@ impl Viewer {
             (true, false) => Look::Normal,
         };
         let able = |on: bool| if on { Look::Normal } else { Look::Disabled };
-        #[cfg(target_family = "wasm")]
-        let reading: Option<Div> = None;
-        #[cfg(not(target_family = "wasm"))]
-        let reading = Some(
-            icon_button("scan", "Recognise the text of scans", look(self.recognition.is_some()), t)
-                .on_click(cx.listener(|this, _, _, cx| this.recognize(cx))),
-        );
         let this = cx.weak_entity();
         let close = move |window: &mut Window, cx: &mut App| {
             let _ = this.update(cx, |this, cx| this.unless_modified(edit::After::Close, window, cx));
@@ -1869,7 +1859,10 @@ impl Viewer {
                         icon_button("rotate", "Rotate this page (Ctrl+])", look(false), t)
                             .on_click(cx.listener(|this, _, _, cx| this.rotate(1, cx))),
                     )
-                    .children(reading)
+                    .child(
+                        icon_button("scan", "Recognise text in scans", look(self.recognition.is_some()), t)
+                            .on_click(cx.listener(|this, _, _, cx| this.recognize(cx))),
+                    )
                     .child(
                         icon_button("search", "Find (Ctrl+F)", look(self.search.open), t)
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -2251,9 +2244,6 @@ impl Render for Viewer {
         let password = self.password.as_ref().map(|p| p.wrong).map(|wrong| self.password_panel(wrong, t, cx));
 
         let page_menu = self.draw_page_menu(t, cx);
-        #[cfg(target_family = "wasm")]
-        let recognition: Option<Div> = None;
-        #[cfg(not(target_family = "wasm"))]
         let recognition = self.draw_recognition(t, cx);
         let asking = self.versions.asking.is_some().then(|| self.save_panel(t, cx));
         if self.unsaved != self.is_modified(cx) {
@@ -2322,10 +2312,6 @@ impl Render for Viewer {
                 }
                 if this.signing.is_some() {
                     return this.close_signing(cx);
-                }
-                #[cfg(not(target_family = "wasm"))]
-                if this.is_asking_to_download() {
-                    return this.stop_recognition(cx);
                 }
                 if this.settings_open {
                     return this.toggle_settings(window, cx);

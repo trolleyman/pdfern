@@ -4,9 +4,12 @@ set -eu
 cd "$(dirname "$0")/.."
 out=dist/web
 mkdir -p "$out"
-cargo build --release --target wasm32-unknown-unknown -p pdfern-app
+# Recognising text is far too slow without SIMD, which every current browser has.
+RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+simd128" cargo build --release --target wasm32-unknown-unknown -p pdfern-app
 "${WASM_BINDGEN:-wasm-bindgen}" --target web --no-typescript --out-dir "$out" \
     "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/pdfern-app.wasm"
 cp crates/app/index.html "$out/"
+mkdir -p "$out/ocr"
+cp crates/app/assets/ocr/*.onnx crates/app/assets/ocr/README.md "$out/ocr/"
 # Browsers do not share their fonts. TODO: choose a font to ship; until then this uses one from the system.
 cp "${FONT:-$(fc-match -f '%{file}' Ubuntu)}" "$out/font.ttf"
