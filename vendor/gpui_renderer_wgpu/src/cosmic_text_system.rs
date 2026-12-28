@@ -130,6 +130,11 @@ impl CosmicTextSystem {
 
     pub fn new(system_font_fallback: &str) -> Self {
         let font_system = FontSystem::new();
+        // PDFern: the wanted font is rarely installed. These are what GPUI would take instead, with a warning each time.
+        let usual = ["Helvetica", "Segoe UI", "Ubuntu", "Adwaita Sans", "Cantarell", "Noto Sans", "DejaVu Sans", "Arial", "Liberation Sans"];
+        let installed = |name: &&str| font_system.db().faces().any(|f| f.families.iter().any(|(n, _)| n == name));
+        let system_font_fallback =
+            std::iter::once(system_font_fallback).chain(usual).find(installed).unwrap_or(system_font_fallback);
 
         Self(RwLock::new(CosmicTextSystemState {
             font_system,

@@ -76,7 +76,8 @@ struct Logger;
 #[cfg(not(target_family = "wasm"))]
 impl log::Log for Logger {
     fn enabled(&self, about: &log::Metadata) -> bool {
-        about.level() <= log::Level::Warn
+        // zbus warns each time a file chooser closes before it has read everything about it, which harms nothing.
+        about.level() <= if about.target().starts_with("zbus") { log::Level::Error } else { log::Level::Warn }
     }
     fn log(&self, record: &log::Record) {
         if self.enabled(record.metadata()) {
