@@ -6,6 +6,7 @@ mod crypt;
 mod document;
 mod filter;
 mod font;
+mod forms;
 mod image;
 mod interpret;
 mod links;
@@ -17,6 +18,7 @@ mod tables;
 mod words;
 
 pub use annotate::{Annotation, Change, Kind, LINE, Mark, New, PADDING, Picture, Rgb, Shape};
+pub use forms::{Fill, FormField, Input};
 pub use font::{Script, SystemFont, Wanted, set_system_fonts};
 pub use links::{Bookmark, Link, Target};
 pub use words::PageText;

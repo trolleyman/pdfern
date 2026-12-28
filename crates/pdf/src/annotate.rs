@@ -153,16 +153,16 @@ pub struct Picture {
     turn: Option<[i8; 6]>,
 }
 
-fn name(text: &str) -> Object {
+pub(crate) fn name(text: &str) -> Object {
     Object::Name(text.into())
 }
 
-fn numbers(values: impl IntoIterator<Item = f32>) -> Object {
+pub(crate) fn numbers(values: impl IntoIterator<Item = f32>) -> Object {
     // Three decimals are plenty for points, and keep files small.
     Object::Array(Arc::new(values.into_iter().map(|v| Object::Real((v as f64 * 1000.0).round() / 1000.0)).collect()))
 }
 
-fn dict<const N: usize>(entries: [(&str, Object); N]) -> Dict {
+pub(crate) fn dict<const N: usize>(entries: [(&str, Object); N]) -> Dict {
     Dict(entries.into_iter().map(|(k, v)| (k.into(), v)).collect())
 }
 
@@ -171,12 +171,12 @@ fn stream(mut dict: Dict, data: Vec<u8>) -> Object {
     Object::Stream(Arc::new(Stream { dict, data: Data::Owned(data.into()) }))
 }
 
-fn compressed(mut dict: Dict, data: &[u8]) -> Object {
+pub(crate) fn compressed(mut dict: Dict, data: &[u8]) -> Object {
     dict.0.insert("Filter".into(), name("FlateDecode"));
     stream(dict, miniz_oxide::deflate::compress_to_vec_zlib(data, 6))
 }
 
-fn string(text: &str) -> Object {
+pub(crate) fn string(text: &str) -> Object {
     if text.bytes().all(|b| (32..127).contains(&b) || b == b'\n') {
         return Object::Str(text.as_bytes().into());
     }
@@ -197,15 +197,15 @@ fn is_finite(p: &(f32, f32)) -> bool {
     p.0.abs() < 1e6 && p.1.abs() < 1e6
 }
 
-fn bounds(points: impl IntoIterator<Item = (f32, f32)>) -> [f32; 4] {
+pub(crate) fn bounds(points: impl IntoIterator<Item = (f32, f32)>) -> [f32; 4] {
     points.into_iter().fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |r, (x, y)| [r[0].min(x), r[1].min(y), r[2].max(x), r[3].max(y)])
 }
 
-fn corners([a, b, c, d]: [f32; 4]) -> [(f32, f32); 4] {
+pub(crate) fn corners([a, b, c, d]: [f32; 4]) -> [(f32, f32); 4] {
     [(a, b), (c, b), (a, d), (c, d)]
 }
 
-fn fraction(color: Rgb) -> [f32; 3] {
+pub(crate) fn fraction(color: Rgb) -> [f32; 3] {
     color.map(|v| v as f32 / 255.0)
 }
 
@@ -604,7 +604,7 @@ impl<'a> Edit<'a> {
         };
         for (i, line) in lines.iter().enumerate() {
             let base = shape.size.1 - PADDING - size * (LINE * i as f32 + 0.93);
-            let long: f32 = line.iter().map(|r| match r { Run::Text(_, w) | Run::Outline(_, w) => *w }).sum();
+            let long: f32 = line.iter().map(Run::width).sum();
             let mut x = PADDING + (shape.size.0 - 2.0 * PADDING - long).max(0.0) * align;
             for run in line {
                 match run {
@@ -662,14 +662,22 @@ fn helvetica() -> Dict {
 }
 
 /// Part of a line of a text box, and its width.
-enum Run {
+pub(crate) enum Run {
     Text(Vec<u8>, f32),
     /// A character that the standard font lacks, drawn as a shape.
     Outline(Option<Arc<tiny_skia::Path>>, f32),
 }
 
+impl Run {
+    pub(crate) fn width(&self) -> f32 {
+        match self {
+            Run::Text(_, w) | Run::Outline(_, w) => *w,
+        }
+    }
+}
+
 /// Breaks text into lines that fit the width.
-fn lay_out(document: &Document, font: &Dict, text: &str, size: f32, width: f32) -> Vec<Vec<Run>> {
+pub(crate) fn lay_out(document: &Document, font: &Dict, text: &str, size: f32, width: f32) -> Vec<Vec<Run>> {
     let font = Font::new(&document.file, font);
     let measured = |c: char| match win_ansi_byte(c) {
         Some(b) => (Run::Text(vec![b], 0.0), font.glyphs(&[b])[0].advance * size / 1000.0),
@@ -737,7 +745,7 @@ fn with_height(mut shape: Shape, lines: usize, size: f32) -> Shape {
     shape
 }
 
-fn draw_outline(out: &mut String, path: &Option<Arc<tiny_skia::Path>>, scale: f32, x: f32, y: f32) {
+pub(crate) fn draw_outline(out: &mut String, path: &Option<Arc<tiny_skia::Path>>, scale: f32, x: f32, y: f32) {
     let Some(path) = path else { return };
     let at = |p: Point| (x + p.x * scale, y + p.y * scale);
     let mut last = (0.0, 0.0);
@@ -814,7 +822,7 @@ impl Document {
     }
 
     /// The colour and size in the appearance string of a text box.
-    fn text_style(&self, annotation: &Dict) -> (Rgb, f32) {
+    pub(crate) fn text_style(&self, annotation: &Dict) -> (Rgb, f32) {
         let text = self.file.get(annotation, "DA");
         let text = String::from_utf8_lossy(text.str().unwrap_or_default()).into_owned();
         let words: Vec<&str> = text.split_whitespace().collect();
