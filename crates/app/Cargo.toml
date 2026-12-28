@@ -2,6 +2,11 @@
 name = "pdfern-app"
 version = "0.1.0"
 edition = "2024"
+description = "Views, marks up, fills in, signs and changes PDF files"
+
+[[bin]]
+name = "pdfern"
+path = "src/main.rs"
 
 [dependencies]
 gpui = { version = "0.3", default-features = false, features = ["font-kit", "wayland", "x11"] }
@@ -34,3 +39,24 @@ wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
 web-sys = { version = "0.3", features = ["Window", "Storage", "Response", "console", "Location", "Url", "UrlSearchParams"] }
 web-time = "1"
+
+# For `cargo packager`, which makes the installers.
+[package.metadata.packager]
+product-name = "PDFern"
+identifier = "org.trolleyman.pdfern"
+authors = ["trolleyman <trolleyman@users.noreply.github.com>"]
+category = "Productivity"
+before-packaging-command = "cargo build --release -p pdfern-app"
+binaries-dir = "../../target/release"
+out-dir = "../../dist/packages"
+icons = ["assets/app/pdfern-32.png", "assets/app/pdfern-128.png", "assets/app/pdfern-256.png", "assets/app/pdfern-512.png", "assets/app/pdfern.ico"]
+resources = [{ src = "assets/ocr/README.md", target = "licences/ocrs-models.md" }]
+file-associations = [{ extensions = ["pdf"], mime-type = "application/pdf", description = "PDF document", role = "editor", name = "PDF" }]
+
+[package.metadata.packager.deb]
+package-name = "pdfern"
+depends = ["libc6", "libfontconfig1", "libfreetype6", "libxkbcommon0", "libxkbcommon-x11-0", "libxcb1", "libvulkan1", "libwayland-client0"]
+section = "text"
+
+[package.metadata.packager.nsis]
+installer-mode = "currentUser"

@@ -1,6 +1,6 @@
 //! PDFern. The same code runs on the desktop and the web.
 //!
-//! Desktop: `pdfern-app [file.pdf] [--bench]`. Web: `?file=path` opens a file from the same site.
+//! Desktop: `pdfern [file.pdf] [--bench]`. Web: `?file=path` opens a file from the same site.
 #![cfg_attr(target_family = "wasm", no_main)]
 
 mod bench;

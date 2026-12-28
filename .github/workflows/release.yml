@@ -1,0 +1,80 @@
+# Makes the installers and the web version. For a tag like v1.2.3 they go into a draft release, to be looked at and published by hand.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest one there is, as programs only run where the C library is as new.
+          - { name: linux, os: ubuntu-22.04, formats: deb }
+          - { name: windows, os: windows-latest, formats: nsis }
+          - { name: macos-arm, os: macos-15, formats: dmg }
+          - { name: macos-intel, os: macos-15-intel, formats: dmg }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install what GPUI needs
+        if: matrix.name == 'linux'
+        run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo install cargo-packager --version 0.11.8 --locked
+      - run: cargo packager --release -p pdfern-app --formats ${{ matrix.formats }}
+      - name: An archive for other distributions
+        if: matrix.name == 'linux'
+        run: |
+          mkdir -p pdfern
+          dpkg-deb -x dist/packages/*.deb package
+          cp -r package/usr/bin package/usr/share pdfern/
+          tar -czf dist/packages/pdfern-linux-x86_64.tar.gz pdfern
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            dist/packages/*.deb
+            dist/packages/*.tar.gz
+            dist/packages/*.exe
+            dist/packages/*.dmg
+          if-no-files-found: error
+
+  web:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y fonts-ubuntu fontconfig binaryen
+      - run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install wasm-bindgen in the version of the lock file
+        run: |
+          version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/version = "\(.*\)"/\1/p')
+          cargo install wasm-bindgen-cli --version "$version" --locked
+      - run: scripts/build-web-app.sh
+      - run: tar -C dist/web -czf pdfern-web.tar.gz .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web
+          path: pdfern-web.tar.gz
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [desktop, web]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+          merge-multiple: true
+      - run: gh release create "$TAG" files/* --draft --title "PDFern $TAG" --generate-notes --repo "$REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPOSITORY: ${{ github.repository }}

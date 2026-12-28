@@ -7,7 +7,7 @@ mkdir -p "$out"
 # Recognising text is far too slow without SIMD, which every current browser has.
 RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+simd128" cargo build --release --target wasm32-unknown-unknown -p pdfern-app
 "${WASM_BINDGEN:-wasm-bindgen}" --target web --no-typescript --out-dir "$out" \
-    "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/pdfern-app.wasm"
+    "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/pdfern.wasm"
 cp crates/app/index.html "$out/"
 mkdir -p "$out/ocr"
 cp crates/app/assets/ocr/*.onnx crates/app/assets/ocr/README.md "$out/ocr/"

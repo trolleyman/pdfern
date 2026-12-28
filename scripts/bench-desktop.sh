@@ -1,6 +1,6 @@
 #!/bin/sh
-# Runs `pdfern-app --bench` on the GPU in a private, invisible GNOME session.
-#   scripts/bench-desktop.sh <pdfern-app binary> <file.pdf>
+# Runs `pdfern --bench` on the GPU in a private, invisible GNOME session.
+#   scripts/bench-desktop.sh <pdfern binary> <file.pdf>
 set -eu
 export APP="$1" PDF="$2"
 exec dbus-run-session -- sh -c '

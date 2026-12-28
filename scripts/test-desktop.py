@@ -9,7 +9,7 @@ Needs gnome-shell, dbus-run-session, wl-copy, the `gi` module of the system's Py
 import os, shutil, struct, subprocess, sys, tempfile, time, zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-APP = os.path.join(os.environ.get("CARGO_TARGET_DIR", ROOT + "/target"), "release/pdfern-app")
+APP = os.path.join(os.environ.get("CARGO_TARGET_DIR", ROOT + "/target"), "release/pdfern")
 ORIGINAL = ROOT + "/corpus/pdfjs/tracemonkey.pdf"
 FORM = ROOT + "/corpus/pdfjs/annotation-text-widget.pdf"
 TOOLBAR = 22  # The middle of it.
