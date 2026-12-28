@@ -60,6 +60,7 @@ impl DeviceErrorState {
     }
 
     /// PDFern: treats the device as lost, so that the window gets another one.
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn give_up(&self) {
         self.lost.store(true, Ordering::Relaxed);
     }
