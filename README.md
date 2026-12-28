@@ -2,7 +2,7 @@
 
 A fast, local replacement for Adobe Acrobat, for the desktop and the web. Written in Rust, with its own PDF library.
 
-**Status (27 December 2026): steps 1 and 2 of 9 are finished on Linux and nearly on the web.** Step 3 is being worked on.
+**Status (28 December 2026): steps 1 to 3 of 9 are finished on Linux.** Step 4 is being worked on.
 See [what has not been tried](#not-tried-or-missing).
 
 ## Running it
@@ -19,7 +19,7 @@ For the web, run `scripts/build-web-app.sh` (needs the `wasm-bindgen` command, v
 | 1 | Viewer: open, thumbnails, bookmarks, links, search, select and copy, passwords, printing, settings | Done on Linux |
 | 2 | Saving PDFs, with undo | Done on Linux |
 | 3 | Marking up: see [below](#step-3-in-parts) | Done on Linux |
-| 4 | Filling in forms (AcroForm; the older XFA format is left out) | Not started |
+| 4 | Filling in forms (AcroForm; the older XFA format is left out) | In progress |
 | 5 | Moving, deleting and rotating pages, appending other PDFs | Not started |
 | 6 | OCR, as an optional download | Not started |
 | 7 | Moving text and images around on a page | Not started |
@@ -72,6 +72,7 @@ searching have been tried.
 - KDE. macOS and Windows have not been built at all, and printing only shows a message there.
 - In the browser: the print dialog (headless Chrome crashes when it prints any PDF), saving, and the warning about unsaved changes.
 - East Asian text without its own font uses the system's fonts, which the web build can not do.
+- **TODO:** Hebrew and Arabic in text boxes. Letters have to run from right to left, and Arabic ones have to join.
 - Right-to-left or vertical text selection.
 - On the web, characters that arrive within one frame over selected text can get lost. Seen with automated input only.
 
@@ -90,6 +91,7 @@ searching have been tried.
 - The interface uses GPUI, so that one source covers desktop and web. If it needs changes, fork it into this repository. So far that is
   its renderer, in `vendor/gpui_renderer_wgpu`.
 - Everything happens on the user's computer. No Electron.
+- Every PDF that can be opened can be edited. Restrictions that a file asks for in its permissions are ignored on purpose.
 - Design: nothing that looks generated, no titles in capitals, nothing moves while loading, neighbouring text shares a
   baseline. Soft shadows are good, subtle gradients are acceptable.
 
