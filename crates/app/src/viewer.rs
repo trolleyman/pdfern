@@ -16,7 +16,7 @@ use crate::bench::Bench;
 use crate::field::{Field, FieldEvent, Placed};
 use crate::frame;
 use crate::platform::{self, Chosen};
-use crate::settings::{Acceleration, Appearance, SIDEBAR_WIDTH, SIDEBAR_WIDTHS, Settings, Sidebar, Zoom};
+use crate::settings::{Acceleration, Appearance, SIDEBAR_WIDTH, SIDEBAR_WIDTHS, Settings, Sidebar, Smooth, Zoom};
 use crate::style::{Look, Theme, bind, boxed, icon_button, options, text_button, tip};
 use gpui::{prelude::FluentBuilder, *};
 use pdfrond_pdf::{Bookmark, Document, Link, PageText, Target};
@@ -169,6 +169,17 @@ enum Unit {
     Line,
 }
 
+/// What is still to be scrolled after steps of a mouse wheel, in window pixels.
+#[derive(Default)]
+struct Coast {
+    pages: (f32, f32),
+    thumbs: f32,
+    last: Option<Instant>,
+}
+
+/// After a tenth of a second, a fifth of the way is left.
+const COAST: f32 = 16.0;
+
 #[derive(Clone, Copy, PartialEq)]
 enum List {
     Sidebar,
@@ -260,6 +271,7 @@ pub struct Viewer {
     form_menu: Option<(usize, usize)>,
     picked: pages::Picked,
     glide: pages::Glide,
+    coast: Coast,
     arrange: arrange::Arrange,
     certifying: Option<certificate::Certifying>,
     /// The certificate signatures of the document.
@@ -400,6 +412,7 @@ impl Viewer {
             form_menu: None,
             picked: Default::default(),
             glide: Default::default(),
+            coast: Default::default(),
             arrange: Default::default(),
             certifying: None,
             signed: vec![],
@@ -772,6 +785,7 @@ impl Viewer {
 
     pub fn scroll_to(&mut self, x: f32, y: f32) {
         let spare = ((self.widest * self.zoom + 2.0 * GAP - self.view.0) / 2.0).max(0.0);
+        self.coast.pages = (0.0, 0.0);
         self.scroll = (x.clamp(-spare, spare), y.clamp(0.0, (self.height() - self.view.1).max(0.0)));
     }
 
@@ -1090,6 +1104,7 @@ impl Viewer {
         // GPUI would move the focus afterwards.
         window.prevent_default();
         self.mouse = e.position;
+        self.coast.pages = (0.0, 0.0);
         if self.document.is_none() {
             return self.focus.focus(window, cx);
         }
@@ -1262,8 +1277,48 @@ impl Viewer {
         }
     }
 
+    /// Goes on with what a mouse wheel started. Whether there is more to go.
+    fn coast(&mut self) -> bool {
+        let ((x, y), thumbs) = (self.coast.pages, self.coast.thumbs);
+        if (x, y, thumbs) == (0.0, 0.0, 0.0) {
+            self.coast.last = None;
+            return false;
+        }
+        let now = Instant::now();
+        let seconds = self.coast.last.replace(now).map_or(1.0 / 60.0, |last| (now - last).as_secs_f32().min(0.05));
+        // The last pixel at once.
+        let step = |v: f32| if v.abs() < 1.0 { v } else { v * (1.0 - (-COAST * seconds).exp()) };
+        if (x, y) != (0.0, 0.0) {
+            let before = self.scroll;
+            let (dx, dy) = (step(x), step(y));
+            self.scroll_by(dx, dy);
+            // Unless an end is reached.
+            let left = |v: f32, d: f32, moved: bool| if moved { v - d } else { 0.0 };
+            self.coast.pages = (left(x, dx, self.scroll.0 != before.0), left(y, dy, self.scroll.1 != before.1));
+            if self.drag.is_some() {
+                self.update_drag();
+            }
+        }
+        if thumbs != 0.0 {
+            let (offset, most) = (self.thumb_scroll.offset(), self.thumb_scroll.max_offset().y);
+            let by = step(thumbs);
+            let new = (offset.y - px(by)).clamp(-most, px(0.0));
+            self.coast.thumbs = if new == offset.y { 0.0 } else { thumbs - by };
+            self.thumb_scroll.set_offset(point(offset.x, new));
+        }
+        true
+    }
+
+    /// Whether a movement of the wheel is one of the steps that are smoothed.
+    fn is_step(e: &ScrollEvent, cx: &App) -> bool {
+        matches!(e.delta, ScrollDelta::Lines(_)) && Settings::of(cx).smooth == Smooth::On
+    }
+
     /// Scrolls while text is being dragged past the top or bottom.
     fn autoscroll(&mut self, window: &mut Window) {
+        if self.coast() {
+            window.request_animation_frame();
+        }
         self.drop_drawn();
         if self.is_keeping() {
             window.request_animation_frame();
@@ -1753,7 +1808,14 @@ impl Viewer {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.thumb_scroll)
-            .child(div().relative().w_full().h(px(height + pages::ADD)).children(rows).children(extra.into_iter().flatten()))
+            .child(div().id("thumb-list").relative().w_full().on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
+                if Self::is_step(e, cx) {
+                    // Instead of what the list would do by itself.
+                    cx.stop_propagation();
+                    this.coast.thumbs -= f32::from(e.delta.pixel_delta(px(40.0)).y);
+                    cx.notify();
+                }
+            })).h(px(height + pages::ADD)).children(rows).children(extra.into_iter().flatten()))
     }
 
     /// The indices of the bookmarks not hidden inside a folded one.
@@ -2111,7 +2173,7 @@ impl Viewer {
             div().flex().items_center().child(div().w(px(150.0)).flex_none().child(name)).child(options.flex_1())
         };
         let now = Settings::of(cx).clone();
-        let (appearance, zoom, sidebar, acceleration) = (change.clone(), change.clone(), change.clone(), change);
+        let (appearance, zoom, sidebar, smooth, acceleration) = (change.clone(), change.clone(), change.clone(), change.clone(), change);
         let panel = div()
             .id("settings-panel")
             .w(px(440.0))
@@ -2139,6 +2201,10 @@ impl Viewer {
             .child(row("Appearance", options(Appearance::ALL, now.appearance, t, move |v, _, cx| appearance(cx, &|s| s.appearance = v))))
             .child(row("Zoom on opening", options(Zoom::ALL, now.zoom, t, move |v, _, cx| zoom(cx, &|s| s.zoom = v))))
             .child(row("Sidebar at start", options(Sidebar::ALL, now.sidebar, t, move |v, _, cx| sidebar(cx, &|s| s.sidebar = v))))
+            // macOS smooths by itself.
+            .when(!cfg!(target_os = "macos"), |d| {
+                d.child(row("Smooth scrolling", options(Smooth::ALL, now.smooth, t, move |v, _, cx| smooth(cx, &|s| s.smooth = v))))
+            })
             .when(cfg!(target_os = "linux"), |d| {
                 let choose = move |v, _: &mut Window, cx: &mut App| {
                     #[cfg(target_os = "linux")]
@@ -2247,6 +2313,9 @@ impl Viewer {
                     let (x, y) = this.local(e.position);
                     this.fit_width = false;
                     this.zoom_about(this.zoom * (f32::from(d.y) / 500.0).exp(), x, y);
+                } else if Self::is_step(e, cx) {
+                    let (x, y) = this.coast.pages;
+                    this.coast.pages = (x - f32::from(d.x), y - f32::from(d.y));
                 } else {
                     this.scroll_by(-f32::from(d.x), -f32::from(d.y));
                 }

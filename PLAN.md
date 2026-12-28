@@ -25,8 +25,11 @@ In this order. Finished ones are ticked, and removed with the next release.
 - [x] A review of all of this
 - [x] Dragging several pages, as [planned](#plan-dragging-several-pages)
 - [x] The signature box, as [planned](#plan-signatures)
-- [ ] Smooth scrolling with a mouse wheel, on by default on Linux, with a setting to switch it off
-- [ ] v0.1.1 with everything above
+- [x] Smooth scrolling with a mouse wheel, on by default on Linux, with a setting to switch it off
+- [ ] Web: a loading screen with a bar while the app is fetched, rather than a blank page
+- [ ] Narrow windows and phones: the toolbar must not overlap (page number over the buttons at about 400 pixels), and what does not fit goes in the menu
+- [ ] Phones: no sidebar at first, and over the pages when opened. Touch: one finger scrolls, two zoom.
+- [ ] v0.1.1 with everything above (the version is set; new screenshots are in `docs`, and have to go to the website too)
 - [ ] Text boxes: other fonts, bold and italic, also for only the selected part
 - [ ] Huge images: read them a strip at a time and shrink them on the way, so that only what is shown is in memory (`issue19517`)
 - [ ] Signing the installers: SignPath for Windows and an Apple developer account, both of which need the owner of the project
@@ -112,7 +115,7 @@ in `scripts/test-desktop.py`, the others were tried once:
   a second on the desktop. Only English letters are right; Tesseract would know more languages.
 - The title of a document, which shows with its path over the file name, and can be changed in the document panel
 - Settings (Ctrl+,): light, dark or system appearance, the zoom on opening, whether the sidebar shows at the start,
-  and whether the graphics card is used (Linux)
+  whether a mouse wheel scrolls smoothly, and whether the graphics card is used (Linux)
 - High density screens
 - A full graphics card: PDFrond goes on drawing with the processor. Tried on a card that was full.
 

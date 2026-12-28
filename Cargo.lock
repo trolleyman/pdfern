@@ -4299,7 +4299,7 @@ dependencies = [
 
 [[package]]
 name = "pdfrond-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ashpd 0.13.13",
  "fontdb 0.24.0",
