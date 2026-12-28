@@ -1,6 +1,6 @@
 //! Signs whole PDF files, and has Poppler's `pdfsig` check them. Does nothing without it, `openssl` or the corpus.
 use pdfern_pdf::{Document, NewSignature};
-use pdfern_sign::{Identity, check};
+use pdfern_sign::{Identity, Verdict, check};
 use std::path::Path;
 use std::process::Command;
 
@@ -51,7 +51,22 @@ fn others_accept_signed_files() {
         let all = again.signatures();
         assert_eq!(all.len(), before + 1, "{name}");
         let checked = check(&all[before].contents, &again.signed_parts(&all[before])).unwrap();
-        assert_eq!((checked.name.as_str(), checked.intact), ("Ada", Some(true)), "{name}");
+        assert_eq!((checked.name.as_str(), checked.verdict), ("Ada", Verdict::Intact), "{name}");
+
+        // All that was signed, with another document hidden in the gap that the signature leaves.
+        let parts = again.signed_parts(&all[before]).concat();
+        let (last, first) = parts.split_last().unwrap();
+        let other = b"\n1 0 obj <</Type/Catalog/Pages 2 0 R/AcroForm<</Fields[4 0 R]>>>> endobj 2 0 obj <</Type/Pages/Count 1/Kids[3 0 R]>> endobj\n\
+              3 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 99 99]>> endobj 4 0 obj <</FT/Sig/T(x)/V 5 0 R>> endobj\n";
+        let hex: String = all[before].contents.iter().map(|b| format!("{b:02X}")).collect();
+        let value = |end: usize| format!("5 0 obj <</Type/Sig/ByteRange[0 {:010} {end:010} 1]/Contents<{hex}>>> endobj trailer <</Root 1 0 R/Size 6>>\n", first.len());
+        let end = first.len() + 1 + other.len() + value(0).len() + 1;
+        let forged = [first, b"<", other, value(end).as_bytes(), b">", &[*last]].concat();
+        if let Ok(forged) = Document::open(forged) {
+            for signature in forged.signatures() {
+                assert!(!signature.is_sound, "{name}: a forged file passes");
+            }
+        }
 
         // A single other byte in the file shows.
         let mut changed = signed;
@@ -60,7 +75,7 @@ fn others_accept_signed_files() {
         if let Ok(changed) = Document::open_with_password(changed, password)
             && let Some(last) = changed.signatures().last()
         {
-            assert_eq!(check(&last.contents, &changed.signed_parts(last)).unwrap().intact, Some(false), "{name}");
+            assert_eq!(check(&last.contents, &changed.signed_parts(last)).unwrap().verdict, Verdict::Changed, "{name}");
         }
         tried += 1;
     }
@@ -88,13 +103,14 @@ fn agrees_with_poppler_about_real_signatures() {
             let Ok(document) = Document::open(data) else { continue };
             for signature in document.signatures() {
                 let checked = check(&signature.contents, &document.signed_parts(&signature));
-                println!("{} {} {checked:?}", path.display(), signature.format);
+                println!("{} {checked:?}", path.display());
             }
             let Ok(report) = Command::new("pdfsig").arg("-nocert").arg(&path).output() else { continue };
             let report = String::from_utf8_lossy(&report.stdout).into_owned();
             let theirs = (report.matches("Signature is Valid").count(), report.matches("Digest Mismatch").count());
-            let ours: Vec<Option<bool>> =
-                document.signatures().iter().filter_map(|s| check(&s.contents, &document.signed_parts(s))?.intact.into()).collect();
+            let ours: Vec<Verdict> =
+                document.signatures().iter().filter(|s| s.is_sound).filter_map(|s| Some(check(&s.contents, &document.signed_parts(s))?.verdict)).collect();
+            assert!(ours.iter().filter(|v| **v == Verdict::Intact).count() >= theirs.0, "{}", path.display());
             println!("  poppler: {theirs:?}, here: {ours:?}");
             compared += 1;
         }

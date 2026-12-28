@@ -1,5 +1,5 @@
 //! Compares with OpenSSL, whose certificates are made anew each time. Does nothing without the `openssl` command.
-use pdfern_sign::{Error, Identity, check};
+use pdfern_sign::{Error, Identity, Verdict, check};
 use std::path::Path;
 use std::process::Command;
 
@@ -26,8 +26,8 @@ fn signatures_agree_with_openssl() {
 
         let signature = identity.sign(&[b"Hello, ", b"world"]).unwrap();
         let checked = check(&signature, &[b"Hello, world"]).unwrap();
-        assert_eq!((checked.name.as_str(), checked.self_signed, checked.intact), ("Ada,L", true, Some(true)), "{i}");
-        assert_eq!(check(&signature, &[b"Hello, World"]).unwrap().intact, Some(false));
+        assert_eq!((checked.name.as_str(), checked.self_signed, checked.verdict), ("Ada,L", true, Verdict::Intact), "{i}");
+        assert_eq!(check(&signature, &[b"Hello, World"]).unwrap().verdict, Verdict::Changed);
         std::fs::write(folder.join("signature"), &signature).unwrap();
         let verify = "cms -verify -inform DER -in signature -content data -binary -CAfile cert -purpose any -out out";
         assert!(openssl(&folder, verify), "{key}{legacy}");
@@ -35,8 +35,38 @@ fn signatures_agree_with_openssl() {
         // And the other way around, also with other digests.
         for digest in ["sha256", "sha512"] {
             assert!(openssl(&folder, &format!("cms -sign -binary -md {digest} -in data -signer cert -inkey key -outform DER -out theirs")));
-            assert_eq!(check(&read("theirs"), &[b"Hello, world"]).unwrap().intact, Some(true), "{key} {digest}");
+            assert_eq!(check(&read("theirs"), &[b"Hello, world"]).unwrap().verdict, Verdict::Intact, "{key} {digest}");
         }
     }
+
+    // A signer named by the key, among other certificates, and signatures with random parts of any length.
+    let run = |command: &str| assert!(openssl(&folder, command), "{command}");
+    run("req -x509 -newkey rsa:2048 -nodes -keyout rootkey -out root -days 30 -subj /CN=Root");
+    run("req -newkey rsa:2048 -nodes -keyout key -out request -subj /CN=Bea");
+    std::fs::write(folder.join("extensions"), "subjectKeyIdentifier=hash").unwrap();
+    run("x509 -req -in request -CA root -CAkey rootkey -set_serial 5 -days 30 -extfile extensions -out cert");
+    let sign = "cms -sign -binary -in data -signer cert -inkey key -certfile root -outform DER -out theirs";
+    for more in ["-keyid", "-keyopt rsa_padding_mode:pss -keyopt rsa_pss_saltlen:0", "-keyopt rsa_padding_mode:pss -keyopt rsa_pss_saltlen:20"] {
+        run(&format!("{sign} {more}"));
+        let checked = check(&read("theirs"), &[b"Hello, world"]).unwrap();
+        assert_eq!((checked.name.as_str(), checked.issuer.as_str(), checked.verdict), ("Bea", "Root", Verdict::Intact), "{more}");
+    }
+
+    // Another certificate with the same key, issuer and number does not take the place of the real one.
+    run("pkcs12 -export -inkey key -in cert -certfile root -out id.p12 -passout pass:secret");
+    let identity = Identity::open(&read("id.p12"), "secret").unwrap();
+    let signature = identity.sign(&[b"Hello, world"]).unwrap();
+    run("req -new -key key -out request -subj /CN=Eve");
+    run("x509 -req -in request -CA root -CAkey rootkey -set_serial 5 -days 30 -extfile extensions -out eve");
+    run("x509 -in eve -outform DER -out eve.der");
+    run("x509 -in cert -outform DER -out cert.der");
+    let (real, fake) = (read("cert.der"), read("eve.der"));
+    assert_eq!(real.len(), fake.len(), "so that all lengths stay right");
+    let at = signature.windows(real.len()).position(|w| w == real).unwrap();
+    let mut swapped = signature.clone();
+    swapped[at..at + fake.len()].copy_from_slice(&fake);
+    assert_eq!(check(&signature, &[b"Hello, world"]).unwrap().verdict, Verdict::Intact);
+    assert_ne!(check(&swapped, &[b"Hello, world"]).unwrap().verdict, Verdict::Intact);
+
     let _ = std::fs::remove_dir_all(folder);
 }

@@ -88,6 +88,18 @@ fn page_transform(page: &document::Page, scale: f32) -> Transform {
     t.post_scale(scale, scale)
 }
 
+/// Metadata in XML with another title, if it has one.
+fn retitled(data: &[u8], title: &str) -> Option<Vec<u8>> {
+    let text = std::str::from_utf8(data).ok()?;
+    let start = text.find("<dc:title")?;
+    let end = start + text[start..].find("</dc:title>")?;
+    let item = start + text[start..end].find("<rdf:li")?;
+    let from = item + text[item..end].find('>')? + 1;
+    let to = from + text[from..end].find("</rdf:li>")?;
+    let title = title.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    Some([&text[..from], &title, &text[to..]].concat().into_bytes())
+}
+
 impl Document {
     pub fn open(data: Vec<u8>) -> Result<Document, Error> {
         Self::open_with_password(data, "")
@@ -140,6 +152,34 @@ impl Document {
         let title = self.file.get(about.dict()?, "Title");
         let title = links::decode_text(title.str()?).trim().to_string();
         (!title.is_empty()).then_some(title)
+    }
+
+    /// A version with another title, or none if it is empty.
+    pub fn with_title(&self, title: &str) -> Result<Document, Error> {
+        use object::Object;
+        let old = self.file.trailer.raw("Info");
+        let mut about = self.file.resolve(old).dict().cloned().unwrap_or_default();
+        if title.is_empty() {
+            about.0.remove("Title");
+        } else {
+            about.0.insert("Title".into(), annotate::string(title));
+        }
+        let num = if let Object::Ref(num, _) = old { *num } else { self.file.fresh_number() };
+        let mut changes = vec![(num, Object::Dict(about.into()))];
+        // Newer programs look for it here first.
+        let root = self.file.get(&self.file.trailer, "Root");
+        if let Some(Object::Ref(num, _)) = root.dict().map(|r| r.raw("Metadata").clone())
+            && let Some(stream) = self.file.object(num).stream()
+            && let Some(new) = retitled(&self.file.decode(stream), title)
+        {
+            let mut dict = stream.dict.clone();
+            dict.0.remove("Filter");
+            dict.0.remove("DecodeParms");
+            changes.push((num, Object::Stream(object::Stream { dict, data: object::Data::Owned(new.into()) }.into())));
+        }
+        let mut new = self.with(changes);
+        new.file.trailer.0.insert("Info".into(), Object::Ref(num, self.file.generation(num)));
+        Ok(new)
     }
 
     /// Whether a page is the same in another version of this document.

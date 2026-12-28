@@ -2,7 +2,9 @@
 use crate::annotate::{Run, compressed, dict, draw_outline, fraction, lay_out, name, numbers, string};
 use crate::links::{decode_text, displayed};
 use crate::object::{Dict, Object};
+use crate::parser::Parser;
 use crate::{Document, Error, page_transform};
+use std::collections::HashSet;
 use std::fmt::Write;
 use std::sync::Arc;
 
@@ -12,15 +14,14 @@ pub struct Signature {
     pub place: Option<(usize, [f32; 4])>,
     /// The signature itself, in the format CMS.
     pub contents: Vec<u8>,
+    /// It says which part of the file it is about, and that is all of it but the signature. Otherwise it says nothing.
+    pub is_sound: bool,
     /// The parts of the file that were signed.
     ranges: Vec<std::ops::Range<usize>>,
     /// The file goes on after what was signed.
     pub is_followed: bool,
     /// When, if it says so, as the file has it: `D:20261228120000Z`.
     pub time: String,
-    pub reason: String,
-    /// The kind of the signature is not the usual one.
-    pub format: String,
 }
 
 /// What a new signature says, and where it goes.
@@ -43,20 +44,28 @@ impl Document {
         let form = root.dict().map(|r| self.file.get(r, "AcroForm")).unwrap_or_default();
         let fields = form.dict().map(|f| self.file.get(f, "Fields")).unwrap_or_default();
         let mut found = vec![];
-        let mut queue: Vec<(Object, usize)> = fields.array().unwrap_or_default().iter().rev().map(|f| (f.clone(), 0)).collect();
-        let mut seen = 0;
-        while let Some((field, depth)) = queue.pop() {
+        // With what they get from the fields they belong to.
+        let fields = fields.array().unwrap_or_default().iter().rev();
+        let mut queue: Vec<(Object, bool, Object, usize)> = fields.map(|f| (f.clone(), false, Object::Null, 0)).collect();
+        let (mut seen, mut known) = (0, HashSet::new());
+        while let Some((field, is_signature, value, depth)) = queue.pop() {
             seen += 1;
-            if seen > 100_000 {
+            if seen > 100_000 || found.len() >= MOST {
                 break;
             }
             let object = self.file.resolve(&field);
             let Some(dict) = object.dict() else { continue };
+            let is_signature = if dict.has("FT") { self.file.get(dict, "FT").name() == Some("Sig") } else { is_signature };
+            let value = if dict.has("V") { dict.raw("V").clone() } else { value };
+            let kids = self.file.get(dict, "Kids");
+            let kids = kids.array().unwrap_or_default();
             if depth < 32 {
-                queue.extend(self.file.get(dict, "Kids").array().unwrap_or_default().iter().rev().map(|k| (k.clone(), depth + 1)));
+                queue.extend(kids.iter().rev().map(|k| (k.clone(), is_signature, value.clone(), depth + 1)));
             }
-            if self.file.get(dict, "FT").name() == Some("Sig")
-                && let Some(value) = self.file.get(dict, "V").dict()
+            // Several fields can show the same one.
+            let is_new = !matches!(value, Object::Ref(num, _) if !known.insert(num) && kids.is_empty());
+            if is_signature && kids.is_empty() && is_new
+                && let Some(value) = self.file.resolve(&value).dict()
             {
                 found.push(self.signature(&field, value));
             }
@@ -66,25 +75,26 @@ impl Document {
 
     fn signature(&self, field: &Object, value: &Dict) -> Signature {
         let data = &self.file.data;
+        let contents = self.file.get(value, "Contents").str().unwrap_or_default().to_vec();
         let numbers: Vec<usize> =
             self.file.numbers(value.raw("ByteRange")).iter().map(|v| if *v >= 0.0 { *v as usize } else { usize::MAX }).collect();
         let ranges: Vec<_> = numbers.chunks_exact(2).map(|r| r[0]..r[0].saturating_add(r[1])).collect();
-        // The usual two parts, around the signature itself. Anything else could hide something.
-        let sound = ranges.len() == 2 && ranges[0].start == 0 && ranges[0].end < ranges[1].start && ranges[1].end <= data.len();
-        let sound = sound && {
-            let gap = data[ranges[0].end..ranges[1].start].trim_ascii();
-            gap.starts_with(b"<") && gap.ends_with(b">")
-        };
-        // Then nothing in the file is what was signed.
-        let ranges = if sound { ranges } else { vec![] };
+        // The usual two parts, with nothing but the signature itself between them. Anything else could hide another document.
+        let is_sound = numbers.len() == 4
+            && !self.file.had_junk
+            && ranges[0].start == 0
+            && ranges[0].end < ranges[1].start
+            && ranges[1].end <= data.len()
+            && {
+                let gap = &data[ranges[0].end..ranges[1].start];
+                let digits = gap.strip_prefix(b"<").and_then(|g| g.strip_suffix(b">"));
+                let only_digits = digits.is_some_and(|d| d.iter().all(|b| b.is_ascii_hexdigit() || b.is_ascii_whitespace()));
+                only_digits && !contents.is_empty() && Parser::new(gap, 0).object().str() == Some(&contents)
+            };
+        let ranges = if is_sound { ranges } else { vec![] };
         let place = self.file.pages.iter().enumerate().find_map(|(i, page)| {
             let list = self.file.get(&page.dict, "Annots");
-            let here = |a: &Object| match (a, field) {
-                (Object::Ref(a, _), Object::Ref(b, _)) => {
-                    a == b || self.file.object(*a).dict().is_some_and(|d| matches!(d.raw("Parent"), Object::Ref(p, _) if p == b))
-                }
-                _ => false,
-            };
+            let here = |a: &Object| matches!((a, field), (Object::Ref(a, _), Object::Ref(b, _)) if a == b);
             let widget = list.array()?.iter().find(|a| here(a))?;
             let rect = displayed(page, &self.file.numbers(self.file.resolve(widget).dict()?.raw("Rect")))?;
             (rect[2] - rect[0] > 1.0 && rect[3] - rect[1] > 1.0).then_some((i, rect))
@@ -92,13 +102,17 @@ impl Document {
         let text = |key: &str| decode_text(self.file.get(value, key).str().unwrap_or_default());
         Signature {
             place,
-            contents: self.file.get(value, "Contents").str().unwrap_or_default().to_vec(),
+            contents,
+            is_sound,
             is_followed: ranges.last().is_none_or(|r| !data[r.end..].trim_ascii().is_empty()),
             ranges,
             time: text("M"),
-            reason: text("Reason"),
-            format: self.file.get(value, "SubFilter").name().unwrap_or_default().to_string(),
         }
+    }
+
+    /// Whether saving writes the file anew, which no signature survives, because it is damaged.
+    pub fn breaks_signatures(&self) -> bool {
+        self.file.rebuilt && self.signatures().iter().any(|s| s.is_sound)
     }
 
     /// The parts of the file that a signature is about.
@@ -108,6 +122,9 @@ impl Document {
 
     /// The contents of a file with this document and a new signature. `sign` gets the parts to sign.
     pub fn sign(&self, new: &NewSignature, sign: impl FnOnce(&[&[u8]]) -> Result<Vec<u8>, String>) -> Result<Vec<u8>, Error> {
+        if self.breaks_signatures() {
+            return Err(Error("the file is damaged, and repairing it would break the signature it has".into()));
+        }
         let page = self.file.pages.get(new.page).ok_or_else(|| Error("no such page".into()))?;
         let num = page.num.ok_or_else(|| Error("this page is not an object of its own".into()))?;
         let Object::Ref(root, _) = *self.file.trailer.raw("Root") else { return Err(Error("the file is damaged".into())) };
@@ -260,6 +277,9 @@ impl Document {
     }
 }
 
+/// More signatures than this are not looked at.
+const MOST: usize = 50;
+
 /// As many digits as a place in a file can have.
 const HOLE: i64 = 9_999_999_999;
 
@@ -283,7 +303,7 @@ mod tests {
         let signed = Document::open(signed).unwrap();
         let found = signed.signatures().remove(0);
         assert_eq!(signed.signed_parts(&found).concat(), seen);
-        assert!(found.contents.starts_with(&[0x30, 0xAB]) && !found.is_followed && found.time == new.time);
+        assert!(found.is_sound && found.contents.starts_with(&[0x30, 0xAB]) && !found.is_followed && found.time == new.time);
         let (page, rect) = found.place.unwrap();
         assert!(page == 0 && rect.iter().zip(new.rect).all(|(a, b)| (a - b).abs() < 0.1));
         // A second one leaves the first as it is.

@@ -2,7 +2,7 @@
 mod der;
 
 use der::{INTEGER, OCTETS, OID, Reader, SEQUENCE, SET, group, set, value};
-use p12_keystore::{KeyStore, Pkcs12ImportPolicy};
+use p12_keystore::Pkcs12Archive;
 use rsa::pkcs8::{DecodePrivateKey, DecodePublicKey};
 use rsa::signature::hazmat::{PrehashSigner, PrehashVerifier};
 use sha1::Sha1;
@@ -15,6 +15,7 @@ const SIGNED_DATA: &[u8] = &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x0
 const CONTENT_TYPE: &[u8] = &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x09, 0x03];
 const MESSAGE_DIGEST: &[u8] = &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x09, 0x04];
 const SIGNING_CERTIFICATE: &[u8] = &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x09, 0x10, 0x02, 0x2F];
+const SIGNING_CERTIFICATE_1: &[u8] = &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x09, 0x10, 0x02, 0x0C];
 const SHA1: &[u8] = &[0x2B, 0x0E, 0x03, 0x02, 0x1A];
 const SHA256: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01];
 const SHA384: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02];
@@ -50,6 +51,28 @@ enum Key {
     P384(p384::ecdsa::SigningKey),
 }
 
+impl Key {
+    fn read(key: &[u8]) -> Option<Key> {
+        if let Ok(key) = rsa::PrivateKey::from_pkcs8_der(key) {
+            return Some(Key::Rsa(key));
+        }
+        if let Ok(key) = p256::ecdsa::SigningKey::from_pkcs8_der(key) {
+            return Some(Key::P256(key));
+        }
+        p384::ecdsa::SigningKey::from_pkcs8_der(key).ok().map(Key::P384)
+    }
+
+    /// The public part, as certificates have it.
+    fn public(&self) -> Option<Vec<u8>> {
+        use rsa::pkcs8::EncodePublicKey;
+        Some(match self {
+            Key::Rsa(key) => key.to_public_key().to_public_key_der().ok()?.into_vec(),
+            Key::P256(key) => key.verifying_key().to_public_key_der().ok()?.into_vec(),
+            Key::P384(key) => key.verifying_key().to_public_key_der().ok()?.into_vec(),
+        })
+    }
+}
+
 /// A certificate with its private key, from a file.
 pub struct Identity {
     key: Key,
@@ -63,48 +86,92 @@ pub struct Identity {
 
 /// The name in a certificate that people know: of the person, or else of the organisation.
 fn common_name(name: &x509_cert::name::Name) -> String {
-    let text = name.to_string();
-    // Parts look like `CN=Some One`, with a backslash before special characters.
-    let mut parts = vec![String::new()];
-    let mut escaped = false;
-    for c in text.chars() {
-        match c {
-            _ if escaped => {
-                parts.last_mut().unwrap().push(c);
-                escaped = false;
+    let find = |kind: &[u8]| {
+        let all = name.to_der().ok()?;
+        let mut parts = Reader(&all).take(SEQUENCE)?.inside();
+        while let Some(part) = parts.next() {
+            let mut pairs = part.inside();
+            while let Some(pair) = pairs.take(SEQUENCE) {
+                let mut pair = pair.inside();
+                if pair.take(OID)?.content == kind {
+                    return Some(plain(&text_of(&pair.next()?))).filter(|t| !t.is_empty());
+                }
             }
-            '\\' => escaped = true,
-            ',' | '+' => parts.push(String::new()),
-            _ => parts.last_mut().unwrap().push(c),
         }
+        None
+    };
+    const COMMON: &[u8] = &[0x55, 0x04, 0x03];
+    const ORGANISATION: &[u8] = &[0x55, 0x04, 0x0A];
+    const EMAIL: &[u8] = &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x09, 0x01];
+    find(COMMON).or_else(|| find(ORGANISATION)).or_else(|| find(EMAIL)).unwrap_or_else(|| "someone without a name".into())
+}
+
+/// Text in one of the ways that certificates have it.
+fn text_of(value: &der::Value) -> String {
+    match value.tag {
+        // Two bytes for each letter.
+        0x1E => {
+            let units: Vec<u16> = value.content.chunks_exact(2).map(|b| u16::from_be_bytes([b[0], b[1]])).collect();
+            String::from_utf16_lossy(&units)
+        }
+        0x14 if std::str::from_utf8(value.content).is_err() => value.content.iter().map(|b| *b as char).collect(),
+        _ => String::from_utf8_lossy(value.content).into_owned(),
     }
-    let find = |key: &str| parts.iter().find_map(|p| p.trim().strip_prefix(key).map(str::to_string));
-    find("CN=").or_else(|| find("O=")).or_else(|| find("emailAddress=")).unwrap_or(text)
+}
+
+/// Without what could make a name look like something else: line breaks, unseen letters, and changes of direction.
+fn plain(text: &str) -> String {
+    let unseen = |c: &char| {
+        c.is_control() || matches!(*c as u32, 0xAD | 0x61C | 0x180E | 0x200B..=0x200F | 0x2028..=0x202E | 0x2060..=0x206F | 0xFEFF | 0xFFF9..=0xFFFB | 0xE0000..=0xE0FFF)
+    };
+    let text: String = text.chars().filter(|c| !unseen(c)).collect();
+    let text = text.trim();
+    if text.chars().count() > 64 { text.chars().take(61).collect::<String>() + "..." } else { text.to_string() }
 }
 
 impl Identity {
     /// From a file ending in `.p12` or `.pfx`.
     pub fn open(file: &[u8], password: &str) -> Result<Identity, Error> {
-        let store = KeyStore::from_pkcs12(file, password, Pkcs12ImportPolicy::Relaxed).map_err(|e| {
+        let store = Pkcs12Archive::from_pkcs12(file, password).map_err(|e| {
             let text = e.to_string();
             let lower = text.to_lowercase();
             // A wrong password shows in different ways.
             if ["password", "mac", "decrypt", "padding"].iter().any(|w| lower.contains(w)) { Error::Password } else { Error::Other(text) }
         })?;
-        let (_, chain) = store.private_key_chain().ok_or_else(|| other("there is no private key in this file"))?;
-        let key = chain.key().as_der();
-        let key = if let Ok(key) = rsa::PrivateKey::from_pkcs8_der(key) {
-            Key::Rsa(key)
-        } else if let Ok(key) = p256::ecdsa::SigningKey::from_pkcs8_der(key) {
-            Key::P256(key)
-        } else if let Ok(key) = p384::ecdsa::SigningKey::from_pkcs8_der(key) {
-            Key::P384(key)
-        } else {
-            return Err(other("this kind of key is not supported"));
-        };
-        let certificates: Vec<Vec<u8>> = chain.certs().iter().map(|c| c.as_der().to_vec()).collect();
-        let own = certificates.first().ok_or_else(|| other("there is no certificate in this file"))?;
-        let own = Certificate::from_der(own).map_err(other)?;
+        if store.keys.is_empty() {
+            return Err(other("there is no private key in this file"));
+        }
+        let all: Vec<&[u8]> = store.certs.iter().map(|c| c.cert.as_der()).collect();
+        // What the file says about which belong together can be missing or wrong, so the keys themselves decide.
+        let mut problem = "there is no certificate for the private key in this file";
+        let mut found = None;
+        for bag in &store.keys {
+            let Some(key) = Key::read(bag.key.as_der()) else {
+                problem = "this kind of key is not supported";
+                continue;
+            };
+            let public = key.public();
+            let fits = |c: &&&[u8]| {
+                Certificate::from_der(c).ok().and_then(|c| c.tbs_certificate().subject_public_key_info().to_der().ok()).as_ref() == public.as_ref()
+            };
+            if let Some(own) = all.iter().find(fits) {
+                found = Some((key, own.to_vec()));
+                break;
+            }
+        }
+        let (key, own) = found.ok_or_else(|| other(problem))?;
+        // Then each that vouches for the one before.
+        let mut certificates = vec![own.clone()];
+        while certificates.len() < 16 {
+            let last = Certificate::from_der(&certificates[certificates.len() - 1]).map_err(other)?;
+            let issuer = last.tbs_certificate().issuer().clone();
+            let next = all.iter().find(|c| {
+                Certificate::from_der(c).is_ok_and(|c| *c.tbs_certificate().subject() == issuer) && !certificates.iter().any(|o| o == *c)
+            });
+            let Some(next) = next else { break };
+            certificates.push(next.to_vec());
+        }
+        let own = Certificate::from_der(&own).map_err(other)?;
         let about = own.tbs_certificate();
         let time = |t: &x509_cert::time::Time| t.to_unix_duration().as_secs();
         Ok(Identity {
@@ -161,6 +228,18 @@ impl Identity {
     }
 }
 
+/// Whether signed data is as it was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Intact,
+    /// It is not the data that was signed.
+    Changed,
+    /// The signature itself was not made with the key of the certificate.
+    Forged,
+    /// This kind of signature is not known.
+    Unknown,
+}
+
 /// What a signature says.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Checked {
@@ -169,8 +248,7 @@ pub struct Checked {
     pub issuer: String,
     /// The person vouches for themself.
     pub self_signed: bool,
-    /// Whether the data is still what was signed, or `None` if this kind of signature is not known.
-    pub intact: Option<bool>,
+    pub verdict: Verdict,
 }
 
 fn digest(kind: &[u8], data: &[&[u8]]) -> Option<Vec<u8>> {
@@ -188,7 +266,45 @@ fn digest(kind: &[u8], data: &[&[u8]]) -> Option<Vec<u8>> {
     })
 }
 
-/// Checks a signature of some data. `None` if it can not be read at all.
+/// The attributes that count, of which there can only be one each.
+#[derive(Default)]
+struct Attributes<'a> {
+    content_type: Option<&'a [u8]>,
+    digest: Option<&'a [u8]>,
+    /// The digest of the certificate that is meant, and its kind.
+    certificate: Option<(&'a [u8], &'a [u8])>,
+}
+
+impl<'a> Attributes<'a> {
+    fn read(content: &'a [u8]) -> Option<Attributes<'a>> {
+        let mut found = Attributes::default();
+        let mut list = Reader(content);
+        while !list.0.is_empty() {
+            let mut parts = list.take(SEQUENCE)?.inside();
+            let kind = parts.take(OID)?.content;
+            let mut values = parts.take(SET)?.inside();
+            let twice = match kind {
+                CONTENT_TYPE => found.content_type.replace(values.take(OID)?.content).is_some(),
+                MESSAGE_DIGEST => found.digest.replace(values.take(OCTETS)?.content).is_some(),
+                SIGNING_CERTIFICATE | SIGNING_CERTIFICATE_1 => {
+                    let mut meant = values.take(SEQUENCE)?.inside().take(SEQUENCE)?.inside().take(SEQUENCE)?.inside();
+                    let usual = if kind == SIGNING_CERTIFICATE { SHA256 } else { SHA1 };
+                    let named = meant.take(SEQUENCE).and_then(|a| a.inside().take(OID)).map(|o| o.content);
+                    // Both kinds can be there.
+                    found.certificate = Some((named.unwrap_or(usual), meant.take(OCTETS)?.content));
+                    false
+                }
+                _ => false,
+            };
+            if twice {
+                return None;
+            }
+        }
+        Some(found)
+    }
+}
+
+/// Checks a signature of some data. `None` if it can not be read, or does not say whose it is.
 pub fn check(signature: &[u8], data: &[&[u8]]) -> Option<Checked> {
     let mut content = Reader(signature).take(SEQUENCE)?.inside();
     if content.take(OID)?.content != SIGNED_DATA {
@@ -198,82 +314,122 @@ pub fn check(signature: &[u8], data: &[&[u8]]) -> Option<Checked> {
     signed.take(INTEGER)?;
     signed.take(SET)?;
     let mut encapsulated = signed.take(SEQUENCE)?.inside();
-    encapsulated.take(OID)?;
+    let content_type = encapsulated.take(OID)?.content;
     // An older kind signs the digest of the data, which is inside.
     let inner = encapsulated.take(0xA0).and_then(|c| c.inside().next()).map(|o| o.octets());
     let mut certificates = vec![];
     if let Some(all) = signed.take(0xA0) {
         let mut all = all.inside();
         while let Some(one) = all.next() {
-            certificates.extend(Certificate::from_der(one.all).ok());
+            certificates.extend(Certificate::from_der(one.all).ok().map(|c| (c, one.all)));
         }
     }
     signed.take(0xA1);
-    let mut signer = signed.take(SET)?.inside().take(SEQUENCE)?.inside();
+    let mut signers = signed.take(SET)?.inside();
+    let mut signer = signers.take(SEQUENCE)?.inside();
+    let is_only = signers.0.is_empty();
     signer.take(INTEGER)?;
-    // By issuer and number, or by an identifier of the key.
+    // By issuer and number, or by an identifier of the key. Anyone can add certificates, so no other one will do.
     let whose = signer.next()?;
-    let own = certificates.iter().find(|c| {
+    let (own, own_bytes) = certificates.iter().find(|(c, _)| {
         let about = c.tbs_certificate();
+        if whose.tag == 0x80 {
+            return key_identifier(c).is_some_and(|id| id == whose.content);
+        }
         let mut parts = whose.inside();
         let issuer = parts.next().map(|i| i.all.to_vec());
         whose.tag == SEQUENCE
             && issuer == about.issuer().to_der().ok()
             && parts.take(INTEGER).is_some_and(|n| n.content == about.serial_number().as_bytes())
-    });
-    let own = own.or(certificates.first())?;
+    })?;
     let digest_kind = signer.take(SEQUENCE)?.inside().take(OID)?.content;
     let attributes = signer.take(0xA0);
     let mut algorithm = signer.take(SEQUENCE)?.inside();
     let algorithm_kind = algorithm.take(OID)?.content;
+    let parameters = algorithm.next();
     let value_of = signer.next()?.octets();
 
-    let intact = (|| {
+    let verdict = (|| {
+        // Time stamps, for one, sign something else than the data.
+        if content_type != DATA || !is_only {
+            return Some(Verdict::Unknown);
+        }
         let mut hash = digest(digest_kind, data)?;
         if let Some(inner) = &inner {
             if *inner != digest(SHA1, data)? {
-                return Some(false);
+                return Some(Verdict::Changed);
             }
             hash = digest(digest_kind, &[inner])?;
         }
         let signed_part = match attributes {
-            Some(attributes) => {
-                let mut list = attributes.inside();
-                let mut found = false;
-                while let Some(attribute) = list.take(SEQUENCE) {
-                    let mut parts = attribute.inside();
-                    if parts.take(OID)?.content == MESSAGE_DIGEST {
-                        found = parts.take(SET)?.inside().take(OCTETS)?.content == hash;
-                    }
+            Some(all) => {
+                let Some(found) = Attributes::read(all.content) else { return Some(Verdict::Unknown) };
+                if found.content_type != Some(content_type) {
+                    return Some(Verdict::Unknown);
                 }
-                if !found {
-                    return Some(false);
+                if let Some((kind, meant)) = found.certificate
+                    && digest(kind, &[own_bytes])? != meant
+                {
+                    return Some(Verdict::Forged);
                 }
-                digest(digest_kind, &[&value(SET, attributes.content)])?
+                if found.digest? != hash {
+                    return Some(Verdict::Changed);
+                }
+                digest(digest_kind, &[&value(SET, all.content)])?
             }
             None => hash,
         };
-        verify(own, algorithm_kind, digest_kind, &signed_part, &value_of)
+        let genuine = verify(own, algorithm_kind, parameters.map(|p| p.content), digest_kind, &signed_part, &value_of)?;
+        // Without attributes, there is no telling whether the data or the signature is another one.
+        Some(if genuine { Verdict::Intact } else if attributes.is_none() { Verdict::Changed } else { Verdict::Forged })
     })();
     let about = own.tbs_certificate();
     Some(Checked {
         name: common_name(about.subject()),
         issuer: common_name(about.issuer()),
         self_signed: about.subject() == about.issuer(),
-        intact,
+        verdict: verdict.unwrap_or(Verdict::Unknown),
     })
 }
 
+fn key_identifier(certificate: &Certificate) -> Option<Vec<u8>> {
+    let all = certificate.tbs_certificate().extensions()?;
+    let one = all.iter().find(|e| e.extn_id.as_bytes() == [0x55, 0x1D, 0x0E])?;
+    Some(Reader(one.extn_value.as_bytes()).take(OCTETS)?.content.to_vec())
+}
+
+/// How long the random part of a signature is, from the parameters of its kind.
+fn salt_length(parameters: &[u8]) -> Option<usize> {
+    let mut parts = Reader(parameters);
+    while let Some(part) = parts.next() {
+        if part.tag == 0xA2 {
+            let number = part.inside().take(INTEGER)?.content;
+            return (number.len() <= 4).then(|| number.iter().fold(0, |n, b| n << 8 | *b as usize));
+        }
+    }
+    // The usual length, as the standard has it.
+    Some(20)
+}
+
 /// Whether a signature of a digest is by the owner of a certificate, or `None` for unknown kinds.
-fn verify(certificate: &Certificate, algorithm: &[u8], digest: &[u8], hash: &[u8], signature: &[u8]) -> Option<bool> {
+fn verify(
+    certificate: &Certificate,
+    algorithm: &[u8],
+    parameters: Option<&[u8]>,
+    digest: &[u8],
+    hash: &[u8],
+    signature: &[u8],
+) -> Option<bool> {
     let key = certificate.tbs_certificate().subject_public_key_info().to_der().ok()?;
     if let Ok(key) = rsa::PublicKey::from_public_key_der(&key) {
         if algorithm == RSA_PSS {
+            use rsa::pss::VerifyingKey;
+            let salt = salt_length(parameters.unwrap_or_default())?;
             let signature = rsa::pss::Signature::try_from(signature).ok()?;
             return Some(match digest {
-                SHA256 => rsa::pss::VerifyingKey::<Sha256>::new(key).verify_prehash(hash, &signature),
-                SHA384 => rsa::pss::VerifyingKey::<Sha384>::new(key).verify_prehash(hash, &signature),
-                SHA512 => rsa::pss::VerifyingKey::<Sha512>::new(key).verify_prehash(hash, &signature),
+                SHA256 => VerifyingKey::<Sha256>::new_with_salt_len(key, salt).verify_prehash(hash, &signature),
+                SHA384 => VerifyingKey::<Sha384>::new_with_salt_len(key, salt).verify_prehash(hash, &signature),
+                SHA512 => VerifyingKey::<Sha512>::new_with_salt_len(key, salt).verify_prehash(hash, &signature),
                 _ => return None,
             }.is_ok());
         }
@@ -293,4 +449,15 @@ fn verify(certificate: &Certificate, algorithm: &[u8], digest: &[u8], hash: &[u8
         return Some(p384::ecdsa::Signature::from_der(signature).is_ok_and(|s| key.verify_prehash(hash, &s).is_ok()));
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_can_not_pretend() {
+        assert_eq!(plain("Ada\n\u{202e}Love\u{200b}lace "), "AdaLovelace");
+        assert_eq!(plain(&"x".repeat(100)).chars().count(), 64);
+    }
 }

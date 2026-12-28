@@ -731,6 +731,16 @@ mod tests {
     }
 
     #[test]
+    fn the_title_can_change() {
+        let four = four();
+        assert_eq!(four.title(), None);
+        let named = Document::open(four.with_title("Zwölf (12) Farne").unwrap().save()).unwrap();
+        assert_eq!(named.title().as_deref(), Some("Zwölf (12) Farne"));
+        let bare = Document::open(named.with_title("").unwrap().save()).unwrap();
+        assert_eq!(bare.title(), None);
+    }
+
+    #[test]
     fn adds_other_documents() {
         let four = four();
         let twice = four.insert_pages(&four, 1).unwrap();

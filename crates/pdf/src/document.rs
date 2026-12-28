@@ -43,6 +43,8 @@ pub struct File {
     pub(crate) locks: Dict,
     /// The cross references were unusable, so the file can not be added to.
     pub(crate) rebuilt: bool,
+    /// There was something in front of the file, which is left out.
+    pub(crate) had_junk: bool,
     /// To open other versions of the same file.
     pub(crate) password: Arc<str>,
     /// New and changed objects by number, which replace those in the file.
@@ -61,9 +63,11 @@ const MAX_PAGES: usize = 200_000;
 
 impl File {
     pub fn open(mut data: Vec<u8>, password: &str) -> Result<File, Error> {
+        let mut had_junk = false;
         // Offsets count from the header, which some files put after junk.
         if let Some(start) = find(&data[..data.len().min(1024)], b"%PDF-", 0).filter(|s| *s > 0) {
             data.drain(..start);
+            had_junk = true;
         }
         let mut file = File {
             data: data.into(),
@@ -72,6 +76,7 @@ impl File {
             crypt: None,
             locks: Dict::default(),
             rebuilt: false,
+            had_junk,
             password: password.into(),
             changes: BTreeMap::new(),
             cache: Default::default(),
@@ -497,12 +502,9 @@ impl File {
         if matches!(self.trailer.raw("Encrypt"), Object::Ref(n, _) if *n == num) {
             return object;
         }
-        // Certificate signatures are never encrypted.
-        let signature = object.dict().filter(|d| d.has("ByteRange")).map(|d| d.raw("Contents").clone());
+        let original = object.clone();
         let mut object = crypt.strings(num, generation, object);
-        if let (Some(signature @ Object::Str(_)), Object::Dict(dict)) = (signature, &mut object) {
-            Arc::make_mut(dict).0.insert("Contents".into(), signature);
-        }
+        keep_signatures(&original, &mut object);
         let Object::Stream(s) = &object else { return object };
         let Some(data) = crypt.stream(num, generation, &s.dict, self.bytes(s)) else { return object };
         Object::Stream(Stream { dict: s.dict.clone(), data: Data::Owned(data.into()) }.into())
@@ -656,6 +658,26 @@ impl File {
         let rotate = self.get(&merged, "Rotate").int().unwrap_or(0).rem_euclid(360) as u16 / 90 * 90;
         let num = if let Object::Ref(num, _) = node { Some(*num) } else { None };
         pages.push(Page { num, dict: dict.clone(), resources: self.get(&merged, "Resources"), crop, rotate });
+    }
+}
+
+/// Certificate signatures are never encrypted, so they stay as they are in the file.
+fn keep_signatures(original: &Object, object: &mut Object) {
+    if let (Object::Dict(original), Object::Dict(dict)) = (original, object) {
+        let is_signature = original.has("ByteRange");
+        for (key, value) in &original.0 {
+            match value {
+                Object::Str(_) if is_signature && &**key == "Contents" => {
+                    Arc::make_mut(dict).0.insert(key.clone(), value.clone());
+                }
+                Object::Dict(_) => {
+                    if let Some(new) = Arc::make_mut(dict).0.get_mut(key) {
+                        keep_signatures(value, new);
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 }
 
