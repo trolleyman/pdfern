@@ -312,7 +312,8 @@ impl Viewer {
                         this.name = place.name.into();
                         this.path = place.path;
                         this.versions.stamp = place.stamp;
-                        this.versions.saved = Some(document);
+                        this.versions.saved = Some(document.clone());
+                        this.check_again(document, cx);
                         this.versions.picture = None;
                         this.message = None;
                         this.retitle(window);

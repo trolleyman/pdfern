@@ -1,4 +1,5 @@
 //! The main window: page view, thumbnails, search, selection and the toolbar.
+mod about;
 mod arrange;
 mod certificate;
 mod color;
@@ -197,6 +198,8 @@ pub struct Viewer {
     password_field: Entity<Field>,
     color_field: Entity<Field>,
     certificate_field: Entity<Field>,
+    title_field: Entity<Field>,
+    about: Option<about::About>,
     /// Page sizes in points, and the top of each page without gaps.
     sizes: Vec<(f32, f32)>,
     tops: Vec<f32>,
@@ -291,6 +294,7 @@ impl Viewer {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let page_field = cx.new(|cx| Field::new("", cx));
         let color_field = cx.new(|cx| Field::new("", cx));
+        let title_field = cx.new(|cx| Field::new("No title", cx));
         let certificate_field = cx.new(|cx| {
             let mut field = Field::new("Password", cx);
             field.masked = true;
@@ -314,6 +318,7 @@ impl Viewer {
             cx.subscribe_in(markup.field(), window, Self::markup_event),
             cx.subscribe_in(&color_field, window, Self::color_event),
             cx.subscribe_in(&certificate_field, window, Self::certificate_event),
+            cx.subscribe_in(&title_field, window, Self::title_event),
             cx.subscribe_in(&page_field, window, Self::page_field_event),
             cx.subscribe_in(&zoom_field, window, Self::zoom_field_event),
             cx.subscribe_in(&search_field, window, Self::search_event),
@@ -332,6 +337,8 @@ impl Viewer {
             password_field,
             color_field,
             certificate_field,
+            title_field,
+            about: None,
             sizes: vec![],
             tops: vec![],
             thumb_tops: vec![0.0],
@@ -531,8 +538,8 @@ impl Viewer {
         self.picked = Default::default();
         self.arrange.leave();
         self.certifying = None;
-        if !signed.is_empty() {
-            self.message = Some(signed.iter().map(|s| s.text.as_str()).collect::<Vec<_>>().join("\n").into());
+        if let Some(summary) = certificate::summary(&signed) {
+            self.message = Some(summary.into());
         }
         self.signed = signed;
         self.stop_recognition(cx);
@@ -1807,12 +1814,18 @@ impl Viewer {
     }
 
     /// The name of the file. Where it is and its title show when the mouse is over it.
-    fn file_name(&self) -> Stateful<Div> {
+    fn file_name(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let path = self.path.as_ref().map(|p| std::path::absolute(p).unwrap_or(p.clone()).to_string_lossy().into_owned());
         let title = self.document.as_ref().and_then(|d| d.title());
-        let about: Vec<String> = title.into_iter().chain(path).collect();
+        let about: Vec<String> = title.into_iter().chain(path).chain(["Click to change the title".to_string()]).collect();
         let name = div().id("file-name").pl_2().min_w_0().truncate().child(self.name.clone());
-        if about.is_empty() { name } else { name.tooltip(tip(about.join("\n"))) }
+        if self.document.is_none() {
+            return name;
+        }
+        name.tooltip(tip(about.join("\n")))
+            // The toolbar can also be the title bar, which moves the window.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, window, cx| this.show_about(Some(about::About::Title), window, cx)))
     }
 
     fn toolbar(&mut self, window: &Window, t: Theme, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1854,7 +1867,7 @@ impl Viewer {
                         icon_button("save", "Save (Ctrl+S)", able(self.can_save(cx)), t)
                             .on_click(cx.listener(|this, _, window, cx| this.save(false, None, window, cx))),
                     )
-                    .child(self.file_name())
+                    .child(self.file_name(cx))
                     .when(self.is_modified(cx), |d| d.child(div().pl_1().flex_none().text_color(t.faint).child("Edited"))),
             )
             .child(
@@ -2042,7 +2055,11 @@ impl Viewer {
                     acceleration(cx, &|s| s.acceleration = v)
                 };
                 d.child(row("Hardware acceleration", options(Acceleration::ALL, now.acceleration, t, choose)))
-            });
+            })
+            .child(div().flex().child(
+                text_button("about-app", "About PDFern", false, t)
+                    .on_click(cx.listener(|this, _, window, cx| this.show_about(Some(about::About::App), window, cx))),
+            ));
         Self::over_pages().id("settings").on_click(cx.listener(|this, _, window, cx| this.toggle_settings(window, cx))).child(panel)
     }
 
@@ -2219,6 +2236,10 @@ impl Render for Viewer {
         self.clock += 1;
         // Typing can end in many ways, and its field no longer shows then.
         self.leave_field(window, cx);
+        // The key is not kept longer than it is needed.
+        if matches!(self.certifying, Some(certificate::Certifying::Placing { .. })) && !self.is_certifying() {
+            self.certifying = None;
+        }
         // A file that was dragged out of the window says no more.
         if !cx.has_active_drag() && !matches!(self.drag, Some(Drag::Pages(..))) {
             self.picked.gap = None;
@@ -2291,6 +2312,7 @@ impl Render for Viewer {
         let page_menu = self.draw_page_menu(t, cx);
         let recognition = self.draw_recognition(t, cx);
         let certifying = self.certificate_panel(t, cx);
+        let about = self.about_panel(t, cx);
         let asking = self.versions.asking.is_some().then(|| self.save_panel(t, cx));
         if self.unsaved != self.is_modified(cx) {
             self.unsaved = !self.unsaved;
@@ -2359,6 +2381,9 @@ impl Render for Viewer {
                 if this.signing.is_some() {
                     return this.close_signing(cx);
                 }
+                if this.about.is_some() {
+                    return this.show_about(None, window, cx);
+                }
                 if this.settings_open {
                     return this.toggle_settings(window, cx);
                 }
@@ -2399,6 +2424,7 @@ impl Render for Viewer {
             .children(password)
             .children(page_menu)
             .children(certifying)
+            .children(about)
             .children(recognition)
             .children(asking)
             .when(self.drag.is_some(), |d| d.child(Self::follow_drag(cx)))

@@ -3,7 +3,7 @@ use super::markup::{Spot, Tool, lines};
 use super::*;
 use crate::field::FieldEvent;
 use pdfern_pdf::NewSignature;
-use pdfern_sign::{Error, Identity, check};
+use pdfern_sign::{Error, Identity, Verdict, check};
 
 /// Signing, from the password of the certificate to the place on the page.
 pub(super) enum Certifying {
@@ -11,9 +11,10 @@ pub(super) enum Certifying {
     Placing { identity: Arc<Identity>, from: Option<(usize, Spot)> },
 }
 
-/// A certificate signature of the document, in words, and where it shows.
+/// What a certificate signature of the document is worth, in words.
 pub(super) struct Signed {
-    pub(super) place: Option<(usize, [f32; 4])>,
+    /// The signature itself, by which it is found again.
+    contents: Vec<u8>,
     pub(super) text: String,
 }
 
@@ -52,25 +53,37 @@ fn now() -> u64 {
 /// What to say about each signature. Takes a moment, for large files.
 pub(super) fn describe(document: &Document) -> Vec<Signed> {
     let about = |s: &pdfern_pdf::Signature| {
-        let Some(checked) = check(&s.contents, &document.signed_parts(s)) else {
-            return "This document has a signature that can not be read.".to_string();
-        };
+        let checked = if s.is_sound { check(&s.contents, &document.signed_parts(s)) } else { None };
+        // Someone could sign nothing at all, and seem to have signed everything.
+        let Some(checked) = checked else { return "This document has a signature that PDFern can not check.".to_string() };
+        // In quotes, since anyone can make a certificate with any name, even one that looks like a verdict.
+        let (name, issuer) = (format!("\"{}\"", checked.name), format!("\"{}\"", checked.issuer));
         let date = written_date(&s.time).map(|d| format!(" on {d}")).unwrap_or_default();
-        let state = match checked.intact {
-            Some(true) if s.is_followed => "Something was added to the file after that.",
-            Some(true) => "Not changed since.",
-            Some(false) => return format!("The signature by {} is broken: the document was changed after signing.", checked.name),
-            None => "PDFern can not check this kind of signature.",
+        let state = match checked.verdict {
+            Verdict::Intact if s.is_followed => "The file was changed after that, so what you see may not be what was signed.",
+            Verdict::Intact => "Not changed since.",
+            Verdict::Changed => return format!("The signature by {name} does not fit: the document is not the one that was signed."),
+            Verdict::Forged => return format!("The signature by {name} is not genuine."),
+            Verdict::Unknown => return format!("This document has a signature by {name}, of a kind that PDFern can not check."),
         };
-        // Anyone can make a certificate with any name.
         let trust = if checked.self_signed {
             "The certificate is self-made, so it does not prove who that is.".to_string()
         } else {
-            format!("The certificate says it is from {}, which PDFern does not check.", checked.issuer)
+            format!("The certificate says it is from {issuer}, which PDFern does not check.")
         };
-        format!("Signed by {}{date}. {state} {trust}", checked.name)
+        format!("Signed by {name}{date}. {state} {trust}")
     };
-    document.signatures().iter().map(|s| Signed { place: s.place, text: about(s) }).collect()
+    document.signatures().into_iter().map(|s| Signed { text: about(&s), contents: s.contents }).collect()
+}
+
+/// The message about all signatures, or about the first ones if there are many.
+pub(super) fn summary(signed: &[Signed]) -> Option<String> {
+    const SHOWN: usize = 3;
+    let mut lines: Vec<String> = signed.iter().take(SHOWN).map(|s| s.text.clone()).collect();
+    if signed.len() > SHOWN {
+        lines.push(format!("There are {} more signatures. Click one to see what it says.", signed.len() - SHOWN));
+    }
+    (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
 impl Viewer {
@@ -118,7 +131,11 @@ impl Viewer {
                 self.markup.set_tool(Tool::Certify);
                 self.certifying = Some(Certifying::Placing { identity: Arc::new(identity), from: None });
                 self.focus.focus(window, cx);
-                self.say("Drag a box where the signature goes.", cx);
+                let name = match &self.certifying {
+                    Some(Certifying::Placing { identity, .. }) => identity.name.clone(),
+                    _ => String::new(),
+                };
+                self.say(format!("Drag a box where the signature of {name} goes."), cx);
             }
             Err(Error::Password) => *wrong = true,
             Err(e) => {
@@ -166,15 +183,19 @@ impl Viewer {
         *from = None;
         let (Some((page, mut rect)), identity) = (place, identity.clone()) else { return };
         if (rect[2] - rect[0]) * self.zoom < 20.0 {
-            // Only a click: a box of the usual size.
+            // Only a click: a box of the usual size, on the page.
             let (w, h) = self.sizes[page];
-            rect = [rect[0], rect[1], (rect[0] + 180.0).min(w), (rect[1] + 44.0).min(h)];
+            let (wide, high) = (180.0_f32.min(w), 44.0_f32.min(h));
+            let (x, y) = (rect[0].min(w - wide), rect[1].min(h - high));
+            rect = [x, y, x + wide, y + high];
         }
+        rect[1] = rect[1].min(self.sizes[page].1 - 12.0);
         rect[3] = rect[3].max(rect[1] + 12.0);
         self.pick(None, cx);
         self.certifying = None;
         self.message = None;
         let Some(document) = self.document.clone() else { return };
+        let signed_version = document.clone();
         let time = now();
         let [y, m, d, hour, minute, second] = calendar(time);
         let stamp = format!("D:{y:04}{m:02}{d:02}{hour:02}{minute:02}{second:02}Z");
@@ -184,7 +205,15 @@ impl Viewer {
         let file = self.versions.file();
         let work = cx.background_executor().spawn(async move {
             let new = NewSignature { page, rect, name: &identity.name, lines: &words, time: &stamp };
-            let data = document.sign(&new, |parts| identity.sign(parts).map_err(|e| e.to_string())).map_err(|e| e.0)?;
+            let sign = |parts: &[&[u8]]| {
+                let signature = identity.sign(parts).map_err(|e| e.to_string())?;
+                // Better not signed than signed wrongly.
+                match check(&signature, parts) {
+                    Some(checked) if checked.verdict == Verdict::Intact => Ok(signature),
+                    _ => Err("the certificate and its key do not work together".into()),
+                }
+            };
+            let data = document.sign(&new, sign).map_err(|e| e.0)?;
             // Once to save, and once to show.
             let open = |data| document.reopen(data).map_err(|e| e.0);
             Ok::<_, String>((open(data.clone())?, open(data)?))
@@ -194,7 +223,6 @@ impl Viewer {
                 Ok(both) => both,
                 Err(e) => return drop(this.update(cx, |this, cx| this.say(format!("Could not sign: {e}."), cx))),
             };
-            // A signed file is a new one. Saving changes to it later would break nothing, but show.
             let Ok(place) = this.update(cx, |_, cx| platform::save(format!("{stem} signed.pdf"), folder, None, Arc::new(saved), cx)) else { return };
             let place = place.await;
             let signed = cx.background_executor().spawn(async move { (describe(&shown), shown.bookmarks(), shown) }).await;
@@ -203,7 +231,10 @@ impl Viewer {
                     let (signed, bookmarks, document) = signed;
                     let file = Chosen { name: place.name, path: place.path, data: vec![], stamp: place.stamp };
                     let opened = edit::Opened { file, document, bookmarks, picture: false, signed };
-                    this.go_on(edit::After::Show(Box::new(opened)), window, cx);
+                    let after = edit::After::Show(Box::new(opened));
+                    // Changes made in the meantime are not in the signed file.
+                    let same = this.document.as_ref().is_some_and(|d| Arc::ptr_eq(d, &signed_version));
+                    if same { this.go_on(after, window, cx) } else { this.unless_modified(after, window, cx) }
                 }
                 Ok(_) => {}
                 Err(e) => this.say(e, cx),
@@ -214,12 +245,38 @@ impl Viewer {
 
     /// A press on a signature says what it is worth. Whether there is one.
     pub(super) fn signature_down(&mut self, page: usize, at: Spot, cx: &mut Context<Self>) -> bool {
-        let here = |s: &&Signed| {
+        let Some(document) = self.document.as_ref().filter(|_| !self.signed.is_empty()) else { return false };
+        // Where it is now, as pages can have moved.
+        let here = |s: &pdfern_pdf::Signature| {
             s.place.is_some_and(|(on, r)| on == page && at.0 >= r[0] && at.0 <= r[2] && at.1 >= r[1] && at.1 <= r[3])
         };
-        let Some(text) = self.signed.iter().find(here).map(|s| s.text.clone()) else { return false };
+        let Some(signature) = document.signatures().into_iter().find(here) else { return false };
+        let Some(text) = self.signed.iter().find(|s| s.contents == signature.contents).map(|s| s.text.clone()) else { return false };
+        let text = if self.is_modified(cx) { format!("You changed the document since it was opened or saved. Before that: {text}") } else { text };
         self.say(text, cx);
         true
+    }
+
+    /// Checks again what signatures say, after the file was saved.
+    pub(super) fn check_again(&mut self, saved: Arc<Document>, cx: &mut Context<Self>) {
+        if self.signed.is_empty() {
+            return;
+        }
+        let file = self.versions.file();
+        let breaks = saved.breaks_signatures();
+        let work = cx.background_executor().spawn(async move { saved.reopen(saved.save()).map(|d| describe(&d)).unwrap_or_default() });
+        cx.spawn(async move |this, cx| {
+            let signed = work.await;
+            let _ = this.update(cx, |this, cx| {
+                if Arc::ptr_eq(&file, &this.versions.file()) {
+                    this.signed = signed;
+                    if breaks {
+                        this.say("The file was damaged, so saving it repaired it. Its signature does not fit any more.", cx);
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     pub(super) fn draw_certifying(&self, page: usize, t: Theme) -> Option<AnyElement> {
