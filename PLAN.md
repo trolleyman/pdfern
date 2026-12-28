@@ -1,18 +1,10 @@
-# PDFern
+# The plan
 
-A fast, local replacement for Adobe Acrobat, for the desktop and the web. Written in Rust, with its own PDF library.
+What is done, what comes next, and why things are the way they are. For what PDFern is, see [README.md](README.md).
 
-**Status (28 December 2026): steps 1 to 5 of 10 are finished on Linux.** Steps 6 to 8 are being reviewed.
-See [what has not been tried](#not-tried-or-missing).
+**Status (28 December 2026): steps 1 to 5 of 10 are finished on Linux.** Steps 6 to 8 are being reviewed, and step 9 is being worked on.
 
-## Running it
-
-    cargo run --release -p pdfern-app -- file.pdf
-
-For the web, run `scripts/build-web-app.sh` (needs the `wasm-bindgen` command, version 0.2.131), then
-`python3 -m http.server 8000 --bind 127.0.0.1 -d dist/web`.
-
-## Plan
+## Steps
 
 | Step | What | State |
 | --- | --- | --- |
@@ -24,7 +16,7 @@ For the web, run `scripts/build-web-app.sh` (needs the `wasm-bindgen` command, v
 | 6 | OCR | Built, being reviewed. Letters of English only. |
 | 7 | Moving text and images around on a page | Built, being reviewed |
 | 8 | Certificate signatures | Built, being reviewed |
-| 9 | Installers and the web release, with GitHub Actions making the releases, and screenshots here | Not started |
+| 9 | Installers and the web release, with GitHub Actions making the releases, and screenshots in the README | In progress |
 | 10 | A writeup for trolleyman.org/projects, with the features and screenshots, and the web version on a sub page of that site | Not started |
 
 A phone version may come later.
