@@ -21,7 +21,7 @@ const KNOB: f32 = 24.0;
 /// Strokes this soon after each other are one drawing.
 const PAUSE: Duration = Duration::from_millis(1200);
 
-type Spot = (f32, f32);
+pub(super) type Spot = (f32, f32);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Tool {
@@ -59,6 +59,9 @@ pub(super) struct Markup {
     pub(super) tool: Option<Tool>,
     light: Rgb,
     strong: Rgb,
+    /// Whether the last tool was one with light colours.
+    lately_light: bool,
+    pub(super) picker: Option<super::color::Picker>,
     text_size: f32,
     pen: f32,
     /// Page and id.
@@ -85,6 +88,8 @@ impl Markup {
             tool: None,
             light: LIGHT[0],
             strong: STRONG[1],
+            lately_light: true,
+            picker: None,
             text_size: 12.0,
             pen: 2.0,
             chosen: None,
@@ -106,11 +111,25 @@ impl Markup {
     }
 
     fn color(&self, tool: Tool) -> Rgb {
-        if matches!(tool, Tool::Mark(Mark::Highlight) | Tool::Comment) { self.light } else { self.strong }
+        if Self::is_light(tool) { self.light } else { self.strong }
+    }
+
+    fn is_light(tool: Tool) -> bool {
+        matches!(tool, Tool::Mark(Mark::Highlight) | Tool::Comment)
+    }
+
+    /// Whether the bar has the light colours: those of what is being made, or else of the last tool.
+    fn shows_light(&self) -> bool {
+        match (&self.editing, self.tool) {
+            (Some(Editing::NewText(..) | Editing::Text(..)), _) => false,
+            (Some(Editing::NewComment(..)), _) => true,
+            (_, Some(tool)) => Self::is_light(tool),
+            _ => self.lately_light,
+        }
     }
 }
 
-fn color(c: Rgb) -> Hsla {
+pub(super) fn color(c: Rgb) -> Hsla {
     rgb((c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32).into()
 }
 
@@ -148,6 +167,7 @@ impl Viewer {
             action: None,
             strokes: None,
             editing: None,
+            picker: None,
             ..old
         };
     }
@@ -205,6 +225,9 @@ impl Viewer {
             return;
         }
         self.finish_markup(cx);
+        if let Some(tool) = tool {
+            self.markup.lately_light = Markup::is_light(tool);
+        }
         // Text that is already selected is marked right away.
         if let Some(Tool::Mark(mark)) = tool
             && self.selected().is_some()
@@ -248,6 +271,7 @@ impl Viewer {
         self.complete_markup(cx);
         self.markup.chosen = None;
         self.markup.cropping = false;
+        self.markup.picker = None;
     }
 
     /// Puts what is being typed, drawn or moved in the document. What is chosen stays chosen.
@@ -261,7 +285,9 @@ impl Viewer {
     /// The Escape key. Whether there was something to leave.
     pub(super) fn leave_markup(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let m = &mut self.markup;
-        if m.action.is_some() {
+        if m.picker.is_some() {
+            m.picker = None;
+        } else if m.action.is_some() {
             m.action = None;
             self.drag = None;
             self.abandon(cx);
@@ -376,26 +402,40 @@ impl Viewer {
 
     // Pictures
 
-    /// Puts a picture in the middle of what is visible.
+    /// Puts a picture in the middle of what is visible, as large as on the screen it came from if there is room.
     pub(super) fn place_picture(&mut self, picture: &Picture, cx: &mut Context<Self>) {
+        self.put_picture(picture, 0.75, cx);
+    }
+
+    pub(super) fn put_picture(&mut self, picture: &Picture, scale: f32, cx: &mut Context<Self>) {
         if self.document.is_none() {
             return;
         }
+        let (w, h) = (picture.width as f32 * scale, picture.height as f32 * scale);
+        let (page, (x, y), fit) = self.spot_for(w, h);
+        let (w, h) = (w * fit, h * fit);
+        let shape = Shape::new([x - w / 2.0, y - h / 2.0, x + w / 2.0, y + h / 2.0]);
+        self.add_chosen(page, New::Picture { shape, picture }, cx);
+    }
+
+    /// Adds something and chooses it.
+    pub(super) fn add_chosen(&mut self, page: usize, new: New, cx: &mut Context<Self>) {
         self.finish_markup(cx);
+        self.markup.tool = None;
+        self.markup.chosen = self.add(page, new, cx).map(|id| (page, id));
+    }
+
+    /// Where something of this size goes: the page, the middle of what is visible, and how much smaller it has to be.
+    pub(super) fn spot_for(&self, w: f32, h: f32) -> (usize, Spot, f32) {
         let page = self.current_page();
         let (pw, ph) = self.sizes[page];
-        // As large as on the screen it came from, if there is room.
-        let (w, h) = (picture.width as f32 * 0.75, picture.height as f32 * 0.75);
         let fit = (pw * 0.8 / w).min(ph * 0.8 / h).min(1.0);
         let (w, h) = (w * fit, h * fit);
         let (left, top) = self.place(page);
         let middle = |start: f32, view: f32, side: f32, page: f32| {
             ((view / 2.0 - start) / self.zoom).clamp((side / 2.0).min(page / 2.0), (page - side / 2.0).max(page / 2.0))
         };
-        let (x, y) = (middle(left, self.view.0, w, pw), middle(top, self.view.1, h, ph));
-        let shape = Shape::new([x - w / 2.0, y - h / 2.0, x + w / 2.0, y + h / 2.0]);
-        self.markup.tool = None;
-        self.markup.chosen = self.add(page, New::Picture { shape, picture }, cx).map(|id| (page, id));
+        (page, (middle(left, self.view.0, w, pw), middle(top, self.view.1, h, ph)), fit)
     }
 
     pub(super) fn paste(&mut self, cx: &mut Context<Self>) {
@@ -538,7 +578,11 @@ impl Viewer {
             None => {}
         }
 
-        let found = self.annotations(page).iter().rev().find(|a| a.contains((x, y))).cloned();
+        // The lines of a drawing are thin, but once it is chosen it can be held anywhere in its frame.
+        let framed = self.chosen().filter(|(on, a)| {
+            *on == page && a.kind == Kind::Drawing && (a.rect[0]..=a.rect[2]).contains(&x) && (a.rect[1]..=a.rect[3]).contains(&y)
+        });
+        let found = framed.map(|(_, a)| a).or_else(|| self.annotations(page).iter().rev().find(|a| a.contains((x, y))).cloned());
         let old = self.markup.chosen;
         self.markup.chosen = found.as_ref().map(|a| (page, a.id));
         if self.markup.chosen != old {
@@ -822,9 +866,55 @@ impl Viewer {
         out
     }
 
-    /// A row of colours to choose from.
-    fn colors(all: [Rgb; 5], now: Rgb, t: Theme, cx: &mut Context<Self>, choose: fn(&mut Self, Rgb, &mut Context<Self>)) -> Div {
-        div().flex().items_center().gap(px(5.0)).px(px(4.0)).children(all.into_iter().enumerate().map(|(i, c)| {
+    /// Uses a colour for what is chosen, or for what is made from now on.
+    pub(super) fn use_color(&mut self, chosen: bool, c: Rgb, cx: &mut Context<Self>) {
+        if !chosen {
+            // What is already drawn keeps its colour.
+            self.finish_strokes(cx);
+            let light = self.markup.shows_light();
+            *(if light { &mut self.markup.light } else { &mut self.markup.strong }) = c;
+        }
+        let retypes = matches!(self.markup.editing, Some(Editing::Text(..)));
+        if retypes {
+            self.complete_markup(cx);
+        }
+        if (chosen || retypes)
+            && let Some((page, a)) = self.chosen()
+            && a.color != c
+        {
+            self.change(page, a.id, Change::Color(c), cx);
+        }
+        cx.notify();
+    }
+
+    /// The colour that the bar or the card of what is chosen shows.
+    pub(super) fn color_now(&mut self, chosen: bool) -> Option<Rgb> {
+        if chosen {
+            return self.chosen().map(|(_, a)| a.color);
+        }
+        Some(if self.markup.shows_light() { self.markup.light } else { self.markup.strong })
+    }
+
+    /// A row of colours to choose from, the last of which can be any.
+    fn colors(all: [Rgb; 5], now: Rgb, chosen: bool, t: Theme, cx: &mut Context<Self>) -> Div {
+        let own = !all.contains(&now);
+        let any = div()
+            .id("any-color")
+            .size(px(20.0))
+            .rounded_full()
+            .border_2()
+            .border_color(if own { t.accent } else { gpui::transparent_black() })
+            .p(px(2.0))
+            .child(if own {
+                div().size_full().rounded_full().bg(color(now)).into_any_element()
+            } else {
+                div().size_full().rounded_full().border_1().border_color(t.faint).flex().items_center().justify_center()
+                    .child(svg().path("plus").size(px(10.0)).text_color(t.text)).into_any_element()
+            })
+            .tooltip(|_, cx| cx.new(|_| crate::style::Tip("Another colour".into())).into())
+            .on_click(cx.listener(move |this, _, window, cx| this.toggle_picker(chosen, window, cx)));
+        let row = div().flex().items_center().gap(px(5.0)).px(px(4.0));
+        row.children(all.into_iter().enumerate().map(|(i, c)| {
             div()
                 .id(("color", i))
                 .size(px(20.0))
@@ -833,8 +923,12 @@ impl Viewer {
                 .border_color(if c == now { t.accent } else { gpui::transparent_black() })
                 .p(px(2.0))
                 .child(div().size_full().rounded_full().bg(color(c)))
-                .on_click(cx.listener(move |this, _, _, cx| choose(this, c, cx)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.markup.picker = None;
+                    this.use_color(chosen, c, cx);
+                }))
         }))
+        .child(any)
     }
 
     /// The bar of tools at the bottom of the pages. Always the same size.
@@ -843,13 +937,7 @@ impl Viewer {
             let look = if self.markup.tool == Some(tool) { Look::On } else { Look::Normal };
             icon_button(icon, tip, look, t).on_click(cx.listener(move |this, _, _, cx| this.pick(Some(tool), cx)))
         };
-        let light = !matches!(self.markup.tool, Some(Tool::Text | Tool::Draw | Tool::Mark(Mark::Underline | Mark::StrikeOut)));
-        let (all, now) = if light { (LIGHT, self.markup.light) } else { (STRONG, self.markup.strong) };
-        let choose = |this: &mut Self, c: Rgb, cx: &mut Context<Self>| {
-            // The two sets have no colour in common.
-            *(if LIGHT.contains(&c) { &mut this.markup.light } else { &mut this.markup.strong }) = c;
-            cx.notify();
-        };
+        let (all, now) = if self.markup.shows_light() { (LIGHT, self.markup.light) } else { (STRONG, self.markup.strong) };
         let line = || div().w(px(1.0)).h(px(20.0)).mx_1().bg(t.line);
         let bar = div()
             .p(px(5.0))
@@ -873,8 +961,12 @@ impl Viewer {
                 icon_button("picture", "Add a picture (paste one with Ctrl+V)", Look::Normal, t)
                     .on_click(cx.listener(|this, _, window, cx| this.insert_picture(window, cx))),
             )
+            .child(
+                icon_button("sign", "Add your signature", Look::Normal, t)
+                    .on_click(cx.listener(|this, _, window, cx| this.sign(window, cx))),
+            )
             .child(line())
-            .child(Self::colors(all, now, t, cx, choose));
+            .child(Self::colors(all, now, false, t, cx));
         div().absolute().bottom(px(16.0)).w_full().flex().justify_center().child(bar)
     }
 
@@ -898,11 +990,6 @@ impl Viewer {
         }
         let small = icon_button;
         let locked = a.as_ref().is_some_and(|a| a.locked);
-        let recolor = |this: &mut Self, c: Rgb, cx: &mut Context<Self>| {
-            if let Some((page, a)) = this.chosen() {
-                this.change(page, a.id, Change::Color(c), cx);
-            }
-        };
         let kind = a.as_ref().map(|a| a.kind);
         let palette = match kind {
             Some(Kind::Mark(Mark::Highlight) | Kind::Comment) => Some(LIGHT),
@@ -910,7 +997,7 @@ impl Viewer {
             _ => None,
         };
         let row = div().flex().items_center().gap(px(2.0)).when(!locked, |d| {
-            d.children(palette.zip(a.as_ref()).map(|(all, a)| Self::colors(all, a.color, t, cx, recolor)))
+            d.children(palette.zip(a.as_ref()).map(|(all, a)| Self::colors(all, a.color, true, t, cx)))
                 .when(kind == Some(Kind::Text), |d| {
                     let step = |by: f32| {
                         cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -999,7 +1086,7 @@ fn bounds(points: [Spot; 4]) -> [f32; 4] {
 }
 
 /// Lines over a page, given where its points are in the window.
-fn lines(points: impl FnOnce(&dyn Fn(Spot) -> Point<Pixels>) -> Vec<Vec<Point<Pixels>>> + 'static, width: f32, color: Hsla) -> AnyElement {
+pub(super) fn lines(points: impl FnOnce(&dyn Fn(Spot) -> Point<Pixels>) -> Vec<Vec<Point<Pixels>>> + 'static, width: f32, color: Hsla) -> AnyElement {
     canvas(
         |_, _, _| (),
         move |area, _, window, _| {

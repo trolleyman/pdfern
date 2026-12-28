@@ -37,7 +37,7 @@ A phone version may come later.
 | Text boxes on the page | Done on Linux |
 | Drawing by hand | Done on Linux |
 | Pasting and inserting pictures, such as screenshots, then moving, resizing, rotating and cropping them | Done on Linux |
-| Signatures, drawn or from a picture | Not started |
+| Signatures, drawn or from a picture without its paper, kept for the next time | Done on Linux |
 | Opening a picture in the viewer, and saving it as a PDF | Done on Linux |
 
 ### What works
@@ -54,6 +54,7 @@ in `scripts/test-desktop.py`, the others were tried once:
 - Printing to a file with the print dialog, also of a PDF with a password. Nothing has been printed on paper.
 - Rotating pages (Ctrl+] and Ctrl+[), undo, redo, saving and saving as. Closing or opening something else asks about changes first.
 - Marking up (F6): highlights, comments, text boxes, drawings and pictures, changing and removing them, and undoing that.
+  Any colour can be chosen. A signature is kept on the computer, in a file that only its user can read.
   A picture that is opened by itself is saved as a PDF. Poppler draws a cropped and turned picture in the same way.
 - Settings (Ctrl+,): light, dark or system appearance, the zoom on opening, whether the sidebar shows at the start,
   and whether the graphics card is used (Linux)

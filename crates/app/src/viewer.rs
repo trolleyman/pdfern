@@ -1,6 +1,8 @@
 //! The main window: page view, thumbnails, search, selection and the toolbar.
+mod color;
 mod edit;
 mod markup;
+mod signature;
 
 use crate::bench::Bench;
 use crate::field::{Field, FieldEvent};
@@ -178,6 +180,7 @@ pub struct Viewer {
     message: Option<SharedString>,
     password: Option<Password>,
     password_field: Entity<Field>,
+    color_field: Entity<Field>,
     /// Page sizes in points, and the top of each page without gaps.
     sizes: Vec<(f32, f32)>,
     tops: Vec<f32>,
@@ -193,6 +196,7 @@ pub struct Viewer {
     /// The size of the window's content.
     content: (f32, f32),
     settings_open: bool,
+    signing: Option<signature::Signing>,
     /// The toolbar is held, and moving the mouse moves the window.
     title_held: bool,
     /// The size of the page area, as of the last frame.
@@ -256,6 +260,7 @@ pub struct Viewer {
 impl Viewer {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let page_field = cx.new(|cx| Field::new("", cx));
+        let color_field = cx.new(|cx| Field::new("", cx));
         let zoom_field = cx.new(|cx| Field::new("Zoom in %", cx));
         let search_field = cx.new(|cx| Field::new("Find in document", cx));
         let password_field = cx.new(|cx| {
@@ -272,6 +277,7 @@ impl Viewer {
         let markup = markup::Markup::new(cx);
         let subscriptions = vec![
             cx.subscribe_in(markup.field(), window, Self::markup_event),
+            cx.subscribe_in(&color_field, window, Self::color_event),
             cx.subscribe_in(&page_field, window, Self::page_field_event),
             cx.subscribe_in(&zoom_field, window, Self::zoom_field_event),
             cx.subscribe_in(&search_field, window, Self::search_event),
@@ -288,6 +294,7 @@ impl Viewer {
             message: None,
             password: None,
             password_field,
+            color_field,
             sizes: vec![],
             tops: vec![],
             thumb_tops: vec![0.0],
@@ -318,6 +325,7 @@ impl Viewer {
             sidebar: Settings::of(cx).sidebar == Sidebar::Shown,
             sidebar_size: Settings::of(cx).sidebar_width,
             settings_open: false,
+            signing: None,
             thumb_scroll: ScrollHandle::new(),
             bookmark_scroll: UniformListScrollHandle::new(),
             thumb_range: 0..0,
@@ -2031,6 +2039,7 @@ impl Viewer {
         // The same goes for text on a page.
         let typing = self.draw_typing(t);
         let card = self.card(t, cx);
+        let picker = self.color_picker(t, cx);
         let tools = (self.markup.open && self.document.is_some()).then(|| self.tools(t, cx));
         div()
             .relative()
@@ -2043,6 +2052,7 @@ impl Viewer {
             .children(typing)
             .children(card)
             .children(tools)
+            .children(picker)
             .when(self.search.open, |d| d.child(self.search_panel(t, cx)))
     }
 }
@@ -2135,6 +2145,7 @@ impl Render for Viewer {
             platform::set_unsaved(self.unsaved);
         }
 
+        let signing = self.signature_panel(t, cx).filter(|_| password.is_none());
         let settings = (self.settings_open && password.is_none()).then(|| self.settings_panel(t, cx));
 
         let content = div()
@@ -2191,6 +2202,9 @@ impl Render for Viewer {
                 if this.versions.asking.is_some() {
                     return this.answer_cancel(cx);
                 }
+                if this.signing.is_some() {
+                    return this.close_signing(cx);
+                }
                 if this.settings_open {
                     return this.toggle_settings(window, cx);
                 }
@@ -2224,6 +2238,7 @@ impl Render for Viewer {
             )
             .children(message)
             .children(settings)
+            .children(signing)
             .children(password)
             .children(asking)
             .when(self.drag.is_some(), |d| d.child(Self::follow_drag(cx)))

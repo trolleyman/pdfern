@@ -72,9 +72,9 @@ macro_rules! icons {
 }
 icons![
     "sidebar", "open", "search", "print", "plus", "minus", "up", "down", "right", "close", "width", "minimize", "maximize", "restore", "settings", "save",
-    "undo", "redo", "rotate", "markup", "highlight", "underline", "strike", "comment", "text", "pen", "picture", "crop", "delete"];
+    "undo", "redo", "rotate", "markup", "highlight", "underline", "strike", "comment", "text", "pen", "picture", "sign", "crop", "delete"];
 
-struct Tip(SharedString);
+pub struct Tip(pub SharedString);
 
 impl Render for Tip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

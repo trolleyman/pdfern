@@ -111,7 +111,7 @@ mod store {
     use std::io::{Error, ErrorKind, Result};
     use std::path::PathBuf;
 
-    fn path() -> Option<PathBuf> {
+    pub fn path() -> Option<PathBuf> {
         let var = |name| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
         let folder = if cfg!(target_os = "windows") {
             var("APPDATA")
@@ -149,6 +149,64 @@ mod store {
 
     pub fn save(text: &str) -> Result<(), &'static str> {
         storage().and_then(|s| s.set_item("settings", text).ok()).ok_or("the browser does not allow it")
+    }
+}
+
+/// The signature, kept apart from the settings.
+#[cfg(not(target_family = "wasm"))]
+pub mod signature {
+    use std::io::{Error, ErrorKind, Result, Write};
+    use std::path::PathBuf;
+
+    fn path() -> Option<PathBuf> {
+        Some(super::store::path()?.with_file_name("signature"))
+    }
+
+    pub fn load() -> Option<Vec<u8>> {
+        std::fs::read(path()?).ok()
+    }
+
+    pub fn save(data: &[u8]) -> Result<()> {
+        let path = path().ok_or_else(|| Error::new(ErrorKind::NotFound, "no home folder"))?;
+        std::fs::create_dir_all(path.parent().expect("a file in a folder"))?;
+        let new = path.with_extension("new");
+        let _ = std::fs::remove_file(&new);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        // Nobody else on the computer can read it.
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        options.open(&new)?.write_all(data)?;
+        std::fs::rename(new, path)
+    }
+
+    pub fn remove() -> Result<()> {
+        match path().map(std::fs::remove_file) {
+            Some(Err(e)) if e.kind() != ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+}
+
+#[cfg(target_family = "wasm")]
+pub mod signature {
+    fn storage() -> Option<web_sys::Storage> {
+        web_sys::window()?.local_storage().ok()?
+    }
+
+    pub fn load() -> Option<Vec<u8>> {
+        // Two digits for each byte, as only text can be stored.
+        let text = storage()?.get_item("signature").ok()??;
+        text.as_bytes().chunks(2).map(|b| u8::from_str_radix(std::str::from_utf8(b).ok()?, 16).ok()).collect()
+    }
+
+    pub fn save(data: &[u8]) -> Result<(), &'static str> {
+        let text: String = data.iter().map(|b| format!("{b:02x}")).collect();
+        storage().and_then(|s| s.set_item("signature", &text).ok()).ok_or("the browser does not allow it")
+    }
+
+    pub fn remove() -> Result<(), &'static str> {
+        storage().and_then(|s| s.remove_item("signature").ok()).ok_or("the browser does not allow it")
     }
 }
 

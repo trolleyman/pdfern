@@ -1,0 +1,233 @@
+//! Choosing any colour, with the mouse or by its number.
+use super::markup::color;
+use super::*;
+use pdfern_pdf::Rgb;
+use std::cell::Cell;
+use std::rc::Rc;
+
+const SQUARE: (f32, f32) = (220.0, 130.0);
+const STRIP: f32 = 14.0;
+
+pub(super) struct Picker {
+    /// For what is chosen on the page, or else for what is made next.
+    chosen: bool,
+    /// From 0 to 1. The square shows the last two.
+    hue: f32,
+    strength: f32,
+    light: f32,
+    held: Option<Part>,
+    square: Rc<Cell<Point<Pixels>>>,
+    strip: Rc<Cell<Point<Pixels>>>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Part {
+    Square,
+    Strip,
+}
+
+fn to_rgb(hue: f32, strength: f32, light: f32) -> Rgb {
+    [5.0, 3.0, 1.0].map(|n| {
+        let k = (n + hue * 6.0) % 6.0;
+        ((light - light * strength * k.min(4.0 - k).clamp(0.0, 1.0)) * 255.0).round() as u8
+    })
+}
+
+/// Hue, strength and light.
+fn from_rgb(c: Rgb) -> (f32, f32, f32) {
+    let [r, g, b] = c.map(|v| v as f32 / 255.0);
+    let (most, least) = (r.max(g).max(b), r.min(g).min(b));
+    let range = most - least;
+    let hue = match () {
+        _ if range == 0.0 => 0.0,
+        _ if most == r => ((g - b) / range).rem_euclid(6.0),
+        _ if most == g => (b - r) / range + 2.0,
+        _ => (r - g) / range + 4.0,
+    };
+    (hue / 6.0, if most > 0.0 { range / most } else { 0.0 }, most)
+}
+
+fn number(c: Rgb) -> String {
+    format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
+}
+
+fn from_number(text: &str) -> Option<Rgb> {
+    let digits = text.trim().trim_start_matches('#');
+    let digits = match digits.len() {
+        3 => digits.chars().flat_map(|c| [c, c]).collect(),
+        6 => digits.to_string(),
+        _ => return None,
+    };
+    if !digits.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let n = u32::from_str_radix(&digits, 16).ok()?;
+    Some([(n >> 16) as u8, (n >> 8) as u8, n as u8])
+}
+
+impl Viewer {
+    pub(super) fn toggle_picker(&mut self, chosen: bool, _: &mut Window, cx: &mut Context<Self>) {
+        let was = self.markup.picker.take();
+        if was.is_none_or(|p| p.chosen != chosen)
+            && let Some(now) = self.color_now(chosen)
+        {
+            let (hue, strength, light) = from_rgb(now);
+            self.markup.picker =
+                Some(Picker { chosen, hue, strength, light, held: None, square: Default::default(), strip: Default::default() });
+            self.color_field.update(cx, |f, cx| f.set_text(number(now), cx));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn color_event(&mut self, _: &Entity<Field>, event: &FieldEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            FieldEvent::Changed => {}
+            FieldEvent::Enter { .. } => {
+                let Some(c) = from_number(self.color_field.read(cx).text()) else {
+                    return self.say("A colour is written like #1f5fbf", cx);
+                };
+                if let Some(picker) = self.markup.picker.take() {
+                    self.use_color(picker.chosen, c, cx);
+                }
+                self.focus.focus(window, cx);
+            }
+            FieldEvent::Escape => {
+                self.markup.picker = None;
+                self.focus.focus(window, cx);
+                cx.notify();
+            }
+        }
+    }
+
+    fn pick_at(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(picker) = &mut self.markup.picker else { return };
+        let share = |from: &Cell<Point<Pixels>>| {
+            let p = at - from.get();
+            ((f32::from(p.x) / SQUARE.0).clamp(0.0, 1.0), (f32::from(p.y) / SQUARE.1).clamp(0.0, 1.0))
+        };
+        match picker.held {
+            Some(Part::Square) => {
+                let (x, y) = share(&picker.square);
+                (picker.strength, picker.light) = (x, 1.0 - y);
+            }
+            Some(Part::Strip) => picker.hue = share(&picker.strip).0,
+            None => return,
+        }
+        let now = number(to_rgb(picker.hue, picker.strength, picker.light));
+        self.color_field.update(cx, |f, cx| f.set_text(now, cx));
+        cx.notify();
+    }
+
+    /// Only now, so that it is a single step to undo.
+    fn picked(&mut self, cx: &mut Context<Self>) {
+        let Some(picker) = &mut self.markup.picker else { return };
+        if picker.held.take().is_some() {
+            let (chosen, c) = (picker.chosen, to_rgb(picker.hue, picker.strength, picker.light));
+            self.use_color(chosen, c, cx);
+        }
+    }
+
+    pub(super) fn color_picker(&mut self, t: Theme, cx: &mut Context<Self>) -> Option<Div> {
+        let picker = self.markup.picker.as_ref()?;
+        if picker.chosen {
+            self.color_now(true)?;
+        }
+        let picker = self.markup.picker.as_ref()?;
+        let (hue, strength, light, held) = (picker.hue, picker.strength, picker.light, picker.held);
+        let area = |part: Part, h: f32, place: Rc<Cell<Point<Pixels>>>, cx: &mut Context<Self>| {
+            div()
+                .relative()
+                .w(px(SQUARE.0))
+                .h(px(h))
+                .cursor(CursorStyle::Crosshair)
+                .child(canvas(move |area, _, _| place.set(area.origin), |_, _, _, _| ()).absolute().size_full())
+                .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    if let Some(picker) = &mut this.markup.picker {
+                        picker.held = Some(part);
+                    }
+                    this.pick_at(e.position, cx);
+                }))
+        };
+        let knob = |x: f32, y: f32, c: Rgb| {
+            let place = div().absolute().left(px(x - 7.0)).top(px(y - 7.0)).size(px(14.0)).rounded_full();
+            place.bg(color(c)).border_2().border_color(white()).shadow_md()
+        };
+        let stop = linear_color_stop;
+        let square = area(Part::Square, SQUARE.1, picker.square.clone(), cx)
+            .rounded(px(4.0))
+            .bg(linear_gradient(90.0, stop(white(), 0.0), stop(color(to_rgb(hue, 1.0, 1.0)), 1.0)))
+            .child(div().absolute().size_full().rounded(px(4.0)).bg(linear_gradient(180.0, stop(black().opacity(0.0), 0.0), stop(black(), 1.0))))
+            .child(knob(strength * SQUARE.0, (1.0 - light) * SQUARE.1, to_rgb(hue, strength, light)));
+        let rainbow = div().absolute().size_full().flex().children((0..6).map(|i| {
+            let at = |i: i32| color(to_rgb(i as f32 / 6.0, 1.0, 1.0));
+            div().flex_1().h_full().bg(linear_gradient(90.0, stop(at(i), 0.0), stop(at(i + 1), 1.0)))
+        }));
+        let strip = area(Part::Strip, STRIP, picker.strip.clone(), cx)
+            .child(rainbow)
+            .child(knob(hue * SQUARE.0, STRIP / 2.0, to_rgb(hue, 1.0, 1.0)));
+        let swatch = div().size(px(28.0)).flex_none().rounded(px(5.0)).border_1().border_color(t.line).bg(color(to_rgb(hue, strength, light)));
+        let panel = div()
+            .p(px(12.0))
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .rounded(px(10.0))
+            .bg(t.panel)
+            .border_1()
+            .border_color(t.line)
+            .shadow_lg()
+            .occlude()
+            .child(square)
+            .child(strip)
+            .child(div().flex().items_center().gap_2().child(swatch).child(div().flex_1().child(boxed(&self.color_field, t))));
+        let place = div().absolute().bottom(px(68.0)).w_full().flex().justify_center().child(panel);
+        Some(place.when(held.is_some(), |d| d.child(follow(cx, |this, e, cx| this.pick_at(e.position, cx), Self::picked))))
+    }
+}
+
+/// Follows the mouse everywhere until its button is let go.
+pub(super) fn follow(
+    cx: &mut Context<Viewer>,
+    moved: fn(&mut Viewer, &MouseMoveEvent, &mut Context<Viewer>),
+    released: fn(&mut Viewer, &mut Context<Viewer>),
+) -> impl IntoElement {
+    let this = cx.entity();
+    canvas(
+        |_, _, _| (),
+        move |_, _, window, _| {
+            let other = this.clone();
+            window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture {
+                    this.update(cx, |this, cx| if e.pressed_button.is_some() { moved(this, e, cx) } else { released(this, cx) });
+                }
+            });
+            window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture {
+                    other.update(cx, released);
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_0()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{from_number, from_rgb, number, to_rgb};
+
+    #[test]
+    fn converts_colours() {
+        assert_eq!(to_rgb(0.0, 1.0, 1.0), [255, 0, 0]);
+        assert_eq!(to_rgb(1.0 / 3.0, 1.0, 1.0), [0, 255, 0]);
+        assert_eq!(to_rgb(1.0, 1.0, 1.0), [255, 0, 0]);
+        for c in [[255, 214, 10], [31, 95, 191], [0, 0, 0], [255; 3], [120, 119, 121], [122, 63, 160]] {
+            let (h, s, l) = from_rgb(c);
+            assert_eq!(to_rgb(h, s, l), c);
+            assert_eq!(from_number(&number(c)), Some(c));
+        }
+        assert_eq!(from_number(" fa0 "), Some([255, 170, 0]));
+        assert_eq!(from_number("#12345"), None);
+        assert_eq!(from_number("+12345"), None);
+    }
+}
