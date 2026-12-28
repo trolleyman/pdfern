@@ -1,0 +1,186 @@
+//! The zip file that an office file is, its parts, and how they refer to each other.
+use crate::{Error, Result};
+use roxmltree::{Document, Node};
+use std::collections::HashMap;
+use std::io::{Cursor, Read};
+
+/// More than this unpacked is not a document but an attack.
+const MOST: u64 = 1 << 29;
+
+pub struct Package {
+    parts: HashMap<String, Vec<u8>>,
+}
+
+/// What one part says about another, or about an address.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Relation {
+    /// The last word of its type, such as `image`, `hyperlink` or `slideLayout`.
+    pub kind: String,
+    /// The name of the part, or an address if it is external.
+    pub target: String,
+    pub external: bool,
+}
+
+impl Package {
+    pub fn open(data: &[u8]) -> Result<Package> {
+        let broken = |_| Error("the file is damaged".into());
+        let mut zip = zip::ZipArchive::new(Cursor::new(data)).map_err(broken)?;
+        let mut parts = HashMap::new();
+        let mut left = MOST;
+        for i in 0..zip.len() {
+            // Password protected files are not zip files at all, so this one is damaged. The rest may be fine.
+            let Ok(file) = zip.by_index(i) else { continue };
+            let Ok(name) = file.name().map(|n| n.trim_start_matches('/').to_string()) else { continue };
+            let mut content = vec![];
+            // A damaged part gives what comes before the damage.
+            let _ = file.take(left + 1).read_to_end(&mut content);
+            left = left.checked_sub(content.len() as u64).ok_or(Error("the file is too large".into()))?;
+            parts.insert(name, content);
+        }
+        Ok(Package { parts })
+    }
+
+    pub fn part(&self, name: &str) -> Option<&[u8]> {
+        self.parts.get(name).map(Vec::as_slice)
+    }
+
+    /// The text of an XML part, to be parsed with `parse`.
+    pub fn text(&self, name: &str) -> Option<String> {
+        let data = self.part(name)?;
+        let utf16 = |swap: bool| {
+            let unit = |b: &[u8]| if swap { u16::from_be_bytes([b[0], b[1]]) } else { u16::from_le_bytes([b[0], b[1]]) };
+            String::from_utf16_lossy(&data[2..].chunks_exact(2).map(unit).collect::<Vec<_>>())
+        };
+        Some(match data {
+            [0xFF, 0xFE, ..] => utf16(false),
+            [0xFE, 0xFF, ..] => utf16(true),
+            _ => String::from_utf8_lossy(data).trim_start_matches('\u{feff}').to_string(),
+        })
+    }
+
+    /// The part that the file is about.
+    pub fn main(&self) -> Option<String> {
+        self.relations("").into_values().find(|r| r.kind == "officeDocument").map(|r| r.target)
+    }
+
+    /// What a part refers to, by id.
+    pub fn relations(&self, part: &str) -> HashMap<String, Relation> {
+        let (folder, file) = part.rsplit_once('/').unwrap_or(("", part));
+        let name = if folder.is_empty() { format!("_rels/{file}.rels") } else { format!("{folder}/_rels/{file}.rels") };
+        let Some(text) = self.text(&name) else { return HashMap::new() };
+        let Ok(xml) = parse(&text) else { return HashMap::new() };
+        let relation = |n: Node| {
+            let target = n.attribute("Target")?;
+            let external = n.attribute("TargetMode") == Some("External");
+            let kind = n.attribute("Type")?.rsplit('/').next()?.to_string();
+            let target = if external { target.to_string() } else { resolve(folder, target) };
+            Some((n.attribute("Id")?.to_string(), Relation { kind, target, external }))
+        };
+        xml.root_element().children().filter_map(relation).collect()
+    }
+}
+
+/// The name of a part that is named from within a folder.
+fn resolve(folder: &str, target: &str) -> String {
+    let mut path: Vec<&str> = if target.starts_with('/') { vec![] } else { folder.split('/').filter(|p| !p.is_empty()).collect() };
+    for step in target.split('/') {
+        match step {
+            "" | "." => {}
+            ".." => {
+                path.pop();
+            }
+            step => path.push(step),
+        }
+    }
+    path.join("/")
+}
+
+pub fn parse(text: &str) -> Result<Document<'_>> {
+    Document::parse(text).map_err(|_| Error("the file is damaged".into()))
+}
+
+/// Shortcuts that go by the name without its namespace, as those differ between the two versions of the formats.
+pub trait Xml<'a, 'input> {
+    fn child(&self, name: &str) -> Option<Node<'a, 'input>>;
+    fn all(&self, name: &str) -> impl Iterator<Item = Node<'a, 'input>>
+    where
+        'input: 'a;
+    fn is(&self, name: &str) -> bool;
+    /// An attribute, whatever its namespace.
+    fn attr(&self, name: &str) -> Option<&'a str>;
+    fn num(&self, name: &str) -> Option<f32>;
+    /// The `val` attribute of a child.
+    fn val(&self, name: &str) -> Option<&'a str>;
+    /// Whether a child that stands for yes or no is there and says yes.
+    fn flag(&self, name: &str) -> Option<bool>;
+}
+
+impl<'a, 'input> Xml<'a, 'input> for Node<'a, 'input> {
+    fn child(&self, name: &str) -> Option<Node<'a, 'input>> {
+        self.children().find(|n| n.is(name))
+    }
+    fn all(&self, name: &str) -> impl Iterator<Item = Node<'a, 'input>>
+    where
+        'input: 'a,
+    {
+        self.children().filter(move |n| n.is(name))
+    }
+    fn is(&self, name: &str) -> bool {
+        self.is_element() && self.tag_name().name() == name
+    }
+    fn attr(&self, name: &str) -> Option<&'a str> {
+        self.attributes().find(|a| a.name() == name).map(|a| a.value())
+    }
+    fn num(&self, name: &str) -> Option<f32> {
+        self.attr(name)?.trim().parse().ok().filter(|v: &f32| v.is_finite())
+    }
+    fn val(&self, name: &str) -> Option<&'a str> {
+        self.child(name)?.attr("val")
+    }
+    fn flag(&self, name: &str) -> Option<bool> {
+        Some(!matches!(self.child(name)?.attr("val"), Some("0" | "false" | "off" | "none")))
+    }
+}
+
+/// Points from the units of drawings, of which an inch has 914,400.
+pub fn emu(v: f32) -> f32 {
+    v / 12700.0
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use std::io::Write;
+
+    /// A file made of parts, for tests.
+    pub fn zipped(parts: &[(&str, &str)]) -> Vec<u8> {
+        let mut zip = zip::ZipWriter::new(Cursor::new(vec![]));
+        for (name, text) in parts {
+            zip.start_file(*name, zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated)).unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    }
+
+    /// The relations of a part, from an id, the last word of the type and the target.
+    pub fn relations(all: &[(&str, &str, &str)]) -> String {
+        let one = |(id, kind, target): &(&str, &str, &str)| {
+            format!(r#"<Relationship Id="{id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}" Target="{target}"/>"#)
+        };
+        let all: String = all.iter().map(one).collect();
+        format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{all}</Relationships>"#)
+    }
+
+    #[test]
+    fn follows_relations() {
+        let main = relations(&[("rId1", "officeDocument", "word/document.xml")]);
+        let of_main = relations(&[("rId4", "image", "../media/a.png"), ("rId5", "theme", "/word/theme/theme1.xml")]);
+        let file = zipped(&[("_rels/.rels", &main), ("word/_rels/document.xml.rels", &of_main), ("word/document.xml", "<a/>")]);
+        let package = Package::open(&file).unwrap();
+        assert_eq!(package.main().as_deref(), Some("word/document.xml"));
+        let all = package.relations("word/document.xml");
+        assert_eq!((all["rId4"].target.as_str(), all["rId5"].target.as_str()), ("media/a.png", "word/theme/theme1.xml"));
+        assert_eq!(crate::kind(&file), Some(crate::Kind::Word));
+        assert_eq!(crate::kind(b"PK\x03\x04 nothing"), None);
+    }
+}

@@ -1,0 +1,17 @@
+[package]
+name = "pdfrond-office"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/trolleyman/pdfrond"
+description = "Turns Word and PowerPoint files into PDFs, for PDFrond"
+
+[dependencies]
+krilla = "0.8"
+parley = "0.14"
+roxmltree = "0.21"
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+flate2 = "1"
+
+[dev-dependencies]
+pdfrond-pdf = { path = "../pdf" }

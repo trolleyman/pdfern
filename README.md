@@ -39,6 +39,7 @@ For the web version, run `scripts/build-web-app.sh` and serve `dist/web`.
 | --- | --- |
 | `crates/pdf` | PDF library |
 | `crates/sign` | Certificate signatures |
+| `crates/office` | Word and PowerPoint files as PDFs |
 | `crates/app` | Desktop and web app, using [GPUI](https://www.gpui.rs) |
 | `crates/bench` | Rendering comparisons |
 
