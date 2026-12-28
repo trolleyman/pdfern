@@ -31,6 +31,8 @@ pub struct Items {
     pub list: Vec<Item>,
     data: Vec<u8>,
     steps: Vec<Step>,
+    /// Where each operator draws something.
+    rects: BTreeMap<usize, [f32; 4]>,
 }
 
 pub enum Rework {
@@ -84,11 +86,17 @@ fn lines(pieces: Vec<Piece>) -> Vec<Piece> {
         let fits = |line: &&mut Piece| {
             let [s, t, e, b] = line.upright();
             let high = height.max(b - t);
+            let (big, small) = if height > b - t { ((top, bottom), (t, b)) } else { ((t, b), (top, bottom)) };
+            let center = (small.0 + small.1) / 2.0;
+            let on_line = (bottom - b).abs() < 0.35 * high && height.min(b - t) > 0.45 * high;
+            // Raised and lowered marks are small and close.
+            let beside = big.0 - 0.15 * high < center && center < big.1 + 0.15 * high && start < e + 0.4 * high && end > s - 0.4 * high;
             line.turn == piece.turn
-                && (bottom - b).abs() < 0.35 * high
-                && height.min(b - t) > 0.45 * high
+                && (on_line || beside)
                 && start < e + 1.2 * high
                 && end > s - 1.2 * high
+                // Text on top of other text does not belong to it.
+                && end.min(e) - start.max(s) < 0.4 * high
         };
         match lines.iter_mut().rev().take(200).find(fits) {
             Some(line) => {
@@ -119,7 +127,7 @@ fn blocks(lines: Vec<Piece>) -> Vec<Vec<Piece>> {
             let shared = end.min(e) - start.max(s);
             last.turn == line.turn
                 && low > 0.75 * high
-                && top > t
+                && top - t > 0.6 * low
                 && top - b < 0.55 * high
                 && shared > 0.3 * (end - start).min(e - s)
         };
@@ -181,6 +189,7 @@ impl Document {
 
         let mut pieces = vec![];
         let mut list = vec![];
+        let mut rects = BTreeMap::new();
         for (i, step) in steps.iter().enumerate() {
             match &step.kind {
                 StepKind::Show { chars: range, .. } => pieces.extend(piece(chars.get(range.clone()).unwrap_or_default(), i)),
@@ -191,6 +200,7 @@ impl Document {
                     if rect.iter().any(|v| !v.is_finite()) || rect[2] - rect[0] < 1.0 || rect[3] - rect[1] < 1.0 {
                         continue;
                     }
+                    rects.insert(i, rect);
                     let is_unit = *area == [0.0, 0.0, 1.0, 1.0];
                     let shape = shape_of(*ctm).filter(|_| is_unit).unwrap_or(Shape::new(rect));
                     list.push(Item { kind: ItemKind::Picture, rect, shape, text: String::new(), lines: vec![(rect, vec![i])] });
@@ -198,13 +208,14 @@ impl Document {
                 _ => {}
             }
         }
+        rects.extend(pieces.iter().map(|p: &Piece| (p.steps[0], p.rect)));
         for block in blocks(lines(pieces)) {
             let Some(rect) = block.iter().map(|l| l.rect).reduce(union) else { continue };
             let text = block.iter().map(|l| l.text.trim()).collect::<Vec<_>>().join("\n");
             let lines = block.into_iter().map(|l| (l.rect, l.steps)).collect();
             list.push(Item { kind: ItemKind::Text, rect, shape: Shape::new(rect), text, lines });
         }
-        Ok(Items { list, data, steps })
+        Ok(Items { list, data, steps, rects })
     }
 
     /// A version in which some of what `items` found on the page is different. `chosen` are numbers of its operators.
@@ -227,6 +238,22 @@ impl Document {
 }
 
 impl Items {
+    /// The same operators in what is on the page after they were changed, and where they draw now.
+    pub fn follow(&self, chosen: &[usize], new: &Items) -> Option<(Vec<usize>, [f32; 4])> {
+        // Changing them neither adds nor removes any, nor does it change their order.
+        let drawing = |items: &Items| -> Vec<usize> {
+            let draws = |s: &Step| matches!(s.kind, StepKind::Show { .. } | StepKind::Picture { .. });
+            items.steps.iter().enumerate().filter(|(_, s)| draws(s)).map(|(i, _)| i).collect()
+        };
+        let (before, after) = (drawing(self), drawing(new));
+        if before.len() != after.len() {
+            return None;
+        }
+        let steps: Vec<usize> = chosen.iter().filter_map(|s| Some(after[before.binary_search(s).ok()?])).collect();
+        let rect = steps.iter().filter_map(|s| new.rects.get(s).copied()).reduce(union)?;
+        Some((steps, rect))
+    }
+
     fn rewritten(&self, chosen: &HashSet<usize>, effect: Option<Transform>) -> Option<Vec<u8>> {
         // Which part of the content becomes what.
         let mut new: BTreeMap<usize, (usize, Vec<u8>)> = BTreeMap::new();
@@ -426,6 +453,8 @@ mod tests {
                     assert!(near(new.rect, want), "{rotate} {i} {j}: {:?} {want:?}", new.rect);
                     assert_eq!(old.text, new.text);
                 }
+                let (steps, rect) = items.follow(&steps(item), &new).unwrap();
+                assert!(near(rect, new.list[i].rect) && steps == super::tests::steps(&new.list[i]));
             }
         }
     }
@@ -442,6 +471,15 @@ mod tests {
         assert!(blue(15, 85) && blue(105, 155) && !blue(225, 80));
         let gone = page.rework(0, &items, &steps(picture), &Rework::Remove).unwrap().items(0).unwrap();
         assert_eq!(gone.list.len(), items.list.len() - 1);
+    }
+
+    #[test]
+    fn raised_marks_belong_to_their_line() {
+        let char = |text: &str, x: f32, y: f32, size: f32| TextChar { text: text.into(), x, y, width: size / 2.0, height: size, turn: 0 };
+        let pieces = [char("a", 10.0, 100.0, 12.0), char("1", 16.0, 98.0, 6.0), char("b", 19.0, 100.0, 12.0), char("2", 25.5, 109.0, 5.0)];
+        let lines = lines(pieces.iter().enumerate().filter_map(|(i, c)| piece(std::slice::from_ref(c), i)).collect());
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].steps, [0, 1, 2, 3]);
     }
 
     #[test]
