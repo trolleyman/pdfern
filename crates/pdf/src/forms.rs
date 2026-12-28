@@ -30,7 +30,12 @@ pub struct FormField {
     pub text: String,
     /// What it is for, if the form says so.
     pub about: String,
+    /// 0 if the text is as large as fits.
     pub text_size: f32,
+    /// 0 for left, 0.5 for the middle, 1 for right.
+    pub align: f32,
+    /// It lies on its side.
+    pub on_side: bool,
     pub read_only: bool,
 }
 
@@ -50,6 +55,7 @@ const RADIO: i64 = 1 << 15;
 const PUSH: i64 = 1 << 16;
 const COMBO: i64 = 1 << 17;
 const EDITABLE: i64 = 1 << 18;
+const IN_UNISON: i64 = 1 << 25;
 const MULTIPLE: i64 = 1 << 21;
 const COMB: i64 = 1 << 24;
 /// How deep fields can be nested.
@@ -126,6 +132,13 @@ impl Document {
         states.flat_map(|s| s.0.into_keys().collect::<Vec<_>>()).find(|k| &**k != "Off")
     }
 
+    /// Whether there is a picture of a box in this state.
+    fn shows_state(&self, widget: &Dict, state: &str) -> bool {
+        let appearance = self.file.get(widget, "AP");
+        let normal = appearance.dict().map(|a| self.file.get(a, "N")).unwrap_or_default();
+        matches!(&normal, Object::Dict(states) if self.file.get(states, state).stream().is_some())
+    }
+
     fn is_on(&self, widget: &Dict) -> bool {
         let state = self.file.get(widget, "AS");
         let value = self.inherited(widget, "V");
@@ -162,13 +175,21 @@ impl Document {
             "Btn" if flags & PUSH == 0 => Input::Check { radio: flags & RADIO != 0, on: self.is_on(widget) },
             "Ch" => {
                 let choices = self.choices(widget);
-                let values = match &value {
+                let values: Vec<String> = match &value {
                     Object::Array(all) => all.iter().map(|v| self.form_text(&self.file.resolve(v))).collect(),
                     Object::Null => vec![],
                     _ => vec![text.clone()],
                 };
-                let is = |(stored, shown): &(Object, String), v: &String| self.form_text(stored) == *v || shown == v;
-                let chosen: Vec<usize> = values.iter().filter_map(|v| choices.iter().position(|c| is(c, v))).collect();
+                let stored: Vec<String> = choices.iter().map(|c| self.form_text(&c.0)).collect();
+                // Several options can store the same, and then only the places tell them apart.
+                let places = self.inherited(widget, "I");
+                let places: Vec<usize> =
+                    places.array().unwrap_or_default().iter().filter_map(|i| usize::try_from(self.file.resolve(i).int()?).ok()).collect();
+                let agree = places.len() == values.len()
+                    && places.iter().all(|i| stored.get(*i).is_some_and(|s| values.contains(s)))
+                    && values.iter().all(|v| places.iter().any(|i| stored[*i] == *v));
+                let find = |v: &String| stored.iter().position(|s| s == v).or_else(|| choices.iter().position(|c| c.1 == *v));
+                let chosen: Vec<usize> = if agree { places } else { values.iter().filter_map(find).collect() };
                 if !chosen.is_empty() {
                     text = chosen.iter().map(|i| choices[*i].1.as_str()).collect::<Vec<_>>().join(", ");
                 }
@@ -182,14 +203,17 @@ impl Document {
             }
             _ => return None,
         };
+        let style = self.form_style(widget);
         Some(FormField {
             id,
             rect: displayed(page, &self.file.numbers(widget.raw("Rect")))?,
             input,
             text,
             about: self.form_text(&self.inherited(widget, "TU")),
-            text_size: self.text_style(&widget_style(self, widget)).1,
-            read_only: flags & READ_ONLY != 0 || self.file.get(widget, "F").int().unwrap_or(0) & 0b100_0000 != 0,
+            text_size: style.size,
+            align: style.align,
+            on_side: (page.rotate as i64 - self.widget_turn(widget)) % 180 != 0,
+            read_only: flags & READ_ONLY != 0,
         })
     }
 
@@ -203,7 +227,14 @@ impl Document {
         }
         let own = self.file.get(&shown.dict, "Annots").array().and_then(|a| a.get(id)).cloned().ok_or_else(missing)?;
         let Object::Ref(own, _) = own else {
-            return Err(Error("the field is not an object of its own".into()));
+            // Written right in the list of the page. It becomes an object of its own first.
+            let num = shown.num.ok_or_else(|| Error("this page is not an object of its own".into()))?;
+            let mut list = self.file.get(&shown.dict, "Annots").array().unwrap_or_default().to_vec();
+            let new = self.file.fresh_number();
+            list[id] = Object::Ref(new, 0);
+            let mut page_dict = (*shown.dict).clone();
+            page_dict.0.insert("Annots".into(), Object::Array(list.into()));
+            return self.with([(new, own), (num, Object::Dict(page_dict.into()))]).fill(page, id, fill);
         };
         let widget = self.file.object(own).dict().cloned().ok_or_else(missing)?;
 
@@ -218,12 +249,30 @@ impl Document {
             top = *parent;
             above = self.file.object(top).dict().cloned().ok_or_else(missing)?;
         }
-        let kids = above.raw("Kids");
-        let kids = self.file.resolve(kids);
-        let mut widgets: Vec<u32> =
-            kids.array().unwrap_or_default().iter().filter_map(|k| if let Object::Ref(n, _) = k { Some(*n) } else { None }).collect();
+        // The places of a field, without fields below it that have a name of their own.
+        let places = |field: u32, dict: &Dict| -> Vec<u32> {
+            let kids = self.file.get(dict, "Kids");
+            let kids = kids.array().unwrap_or_default().iter().filter_map(|k| if let Object::Ref(n, _) = k { Some(*n) } else { None });
+            let all: Vec<u32> = kids.filter(|n| self.file.object(*n).dict().is_some_and(|k| !k.has("T"))).collect();
+            if all.is_empty() { vec![field] } else { all }
+        };
+        let mut widgets = places(top, &above);
         if !widgets.contains(&own) {
             widgets.push(own);
+        }
+        // Fields with the same name are the same field, even if the file has them apart.
+        let mut twins: Vec<(u32, Dict)> = vec![];
+        if !above.has("Parent") && above.has("T") {
+            let called = self.form_text(&self.file.get(&above, "T"));
+            let fields = self.form().dict().map(|f| self.file.get(f, "Fields")).unwrap_or_default();
+            for field in fields.array().unwrap_or_default() {
+                let Object::Ref(num, _) = *field else { continue };
+                let Some(twin) = self.file.object(num).dict().cloned().filter(|_| num != top) else { continue };
+                if self.form_text(&self.file.get(&twin, "T")) == called && field_type(self, &twin) == field_type(self, &widget) {
+                    widgets.extend(places(num, &twin));
+                    twins.push((num, twin));
+                }
+            }
         }
 
         let flags = self.inherited(&widget, "Ff").int().unwrap_or(0);
@@ -298,17 +347,24 @@ impl Document {
             set_value(&mut field);
             changes.insert(top, Object::Dict(field.into()));
         }
+        for (num, twin) in &twins {
+            let mut field = twin.clone();
+            set_value(&mut field);
+            changes.insert(*num, Object::Dict(field.into()));
+        }
         for num in &widgets {
             let Some(mut widget) = self.file.object(*num).dict().cloned() else { continue };
-            if *num == top || widget.has("V") {
+            if *num == top || widget.has("V") || twins.iter().any(|t| t.0 == *num) {
                 set_value(&mut widget);
             }
             if let Some(state) = &state {
                 let on = self.on_state(&widget);
-                let is_on = &**state != "Off" && on.as_deref().is_none_or(|on| on == &**state) && (on.is_some() || *num == own);
+                // Radio buttons that store the same go on one at a time, unless the form says otherwise.
+                let alone = flags & RADIO != 0 && flags & IN_UNISON == 0;
+                let is_on = &**state != "Off" && on.as_deref().is_none_or(|on| on == &**state) && (on.is_some() && !alone || *num == own);
                 widget.0.insert("AS".into(), Object::Name(if is_on { state.clone() } else { "Off".into() }));
-                if on.is_none() {
-                    self.tick_appearance(&mut widget, state, &mut changes);
+                if !self.shows_state(&widget, on.as_deref().unwrap_or("Yes")) {
+                    self.tick_appearance(&mut widget, on.as_deref().unwrap_or("Yes"), &mut changes);
                 }
             } else {
                 self.text_appearance(&mut widget, &shown_text, &picked, &mut changes);
@@ -342,14 +398,69 @@ impl Document {
         Ok(self.with(changes))
     }
 
+    fn widget_turn(&self, widget: &Dict) -> i64 {
+        let about = self.file.get(widget, "MK");
+        about.dict().and_then(|m| self.file.get(m, "R").int()).unwrap_or(0).rem_euclid(360)
+    }
+
+    /// This document with what fields say drawn on a page, if the file leaves that to the viewer.
+    pub(crate) fn completed(&self, index: usize) -> Option<Arc<Document>> {
+        if let Some(known) = self.completed.read().unwrap().get(&index) {
+            return known.clone();
+        }
+        let new = self.complete(index).map(Arc::new);
+        self.completed.write().unwrap().insert(index, new.clone());
+        new
+    }
+
+    fn complete(&self, index: usize) -> Option<Document> {
+        let page = self.file.pages.get(index)?;
+        let num = page.num?;
+        let mut list = self.file.get(&page.dict, "Annots").array()?.to_vec();
+        let mut changes = BTreeMap::new();
+        for (id, entry) in list.iter_mut().enumerate() {
+            let Some(mut widget) = self.file.resolve(entry).dict().cloned() else { continue };
+            let Some(field) = self.form_field(page, id, &widget) else { continue };
+            match &field.input {
+                Input::Check { on, .. } => {
+                    let state = self.on_state(&widget).unwrap_or_else(|| "Yes".into());
+                    if !on || self.shows_state(&widget, &state) {
+                        continue;
+                    }
+                    widget.0.insert("AS".into(), Object::Name(state.clone()));
+                    self.tick_appearance(&mut widget, &state, &mut changes);
+                }
+                input => {
+                    let appearance = self.file.get(&widget, "AP");
+                    if appearance.dict().is_some_and(|a| self.file.get(a, "N").stream().is_some()) {
+                        continue;
+                    }
+                    let picked = if let Input::Choice { chosen, .. } = input { &chosen[..] } else { &[] };
+                    self.text_appearance(&mut widget, &field.text, picked, &mut changes);
+                }
+            }
+            let new = self.file.fresh_number();
+            changes.insert(new, Object::Dict(widget.into()));
+            *entry = Object::Ref(new, 0);
+        }
+        if changes.is_empty() {
+            return None;
+        }
+        let mut dict = (*page.dict).clone();
+        dict.0.insert("Annots".into(), Object::Array(list.into()));
+        changes.insert(num, Object::Dict(dict.into()));
+        let new = self.with(changes);
+        // It is complete, so it does not look again.
+        new.completed.write().unwrap().insert(index, None);
+        Some(new)
+    }
+
     /// The size of a widget before turning, and what turns it into place.
     fn widget_box(&self, widget: &Dict) -> (f32, f32, Object) {
         let rect: Vec<f32> = self.file.numbers(widget.raw("Rect")).iter().map(|v| *v as f32).collect();
         let [a, b, c, d] = rect[..] else { return (0.0, 0.0, Object::Null) };
         let (w, h) = ((c - a).abs(), (d - b).abs());
-        let about = self.file.get(widget, "MK");
-        let turn = about.dict().and_then(|m| self.file.get(m, "R").int()).unwrap_or(0).rem_euclid(360);
-        match turn {
+        match self.widget_turn(widget) {
             90 => (h, w, numbers([0.0, 1.0, -1.0, 0.0, w, 0.0])),
             180 => (w, h, numbers([-1.0, 0.0, 0.0, -1.0, w, h])),
             270 => (h, w, numbers([0.0, -1.0, 1.0, 0.0, 0.0, h])),
@@ -436,8 +547,7 @@ impl Document {
         } else {
             format!("q {r:.3} {g:.3} {b:.3} RG {:.3} w 1 J 1 j {} m {} l {} l S Q", side * 0.12, at(0.22, 0.5), at(0.42, 0.28), at(0.78, 0.74))
         };
-        let on = if state == "Off" { "Yes" } else { state };
-        self.put_appearance(widget, Some(on), frame + &mark, Dict::default(), changes);
+        self.put_appearance(widget, Some(state), frame + &mark, Dict::default(), changes);
     }
 
     fn text_appearance(&self, widget: &mut Dict, text: &str, picked: &[usize], changes: &mut BTreeMap<u32, Object>) {
@@ -471,6 +581,8 @@ impl Document {
             } else {
                 let size = ((h - 2.0 * border) * 0.7).clamp(4.0, 144.0);
                 let used = wrap(size, f32::MAX).first().map_or(0.0, |l| long(l));
+                // Digits are a little more than half as wide as high.
+                let size = comb.map_or(size, |cells| size.min(w / cells as f32 * 1.6).max(4.0));
                 if used > room && comb.is_none() { (size * room / used).max(4.0) } else { size }
             };
         }
@@ -498,7 +610,7 @@ impl Document {
             }
         } else if list {
             let options = self.choices(widget);
-            let visible = ((h - 2.0 * border) / (size * LINE)).floor().max(1.0) as usize;
+            let visible = ((h - 2.0 * border) / (size * LINE)).floor().clamp(1.0, 1e4) as usize;
             let first = self.inherited(widget, "TI").int().unwrap_or(0).clamp(0, options.len() as i64) as usize;
             // What is chosen is in sight.
             let first = match picked.first() {
@@ -561,11 +673,15 @@ impl Document {
             Some(self.file.get(font.dict()?, "BaseFont").name()?.to_string())
         });
         let font = font.unwrap_or_else(|| key.to_string()).to_lowercase();
+        // A name like ABCDEF+Arial is of a font that was cut down.
+        let font = font.split_once('+').filter(|(tag, _)| tag.len() == 6).map_or(&*font, |(_, name)| name);
         let has = |all: &[&str]| all.iter().any(|w| font.contains(w));
-        let bold = has(&["bold", "bd", "bo"]) || matches!(&*font, "hebo" | "tibo" | "cobo");
-        let base = match (has(&["cour", "mono"]) || font.starts_with("co"), has(&["times", "tiro", "tibo", "serif", "georgia", "roman"])) {
+        let bold = has(&["bold", "black", "heavy"]) || matches!(font, "hebo" | "hebi" | "tibo" | "tibi" | "cobo" | "cobi");
+        let courier = has(&["courier", "mono", "consol"]) || matches!(font, "cour" | "coob" | "cobo" | "cobi");
+        let times = has(&["times", "georgia", "garamond"]) || matches!(font, "tiro" | "tiit" | "tibo" | "tibi");
+        let base = match (courier, times || has(&["serif"]) && !has(&["sans"])) {
             (true, _) => if bold { "Courier-Bold" } else { "Courier" },
-            (_, true) if !has(&["sans"]) => if bold { "Times-Bold" } else { "Times-Roman" },
+            (_, true) => if bold { "Times-Bold" } else { "Times-Roman" },
             _ => if bold { "Helvetica-Bold" } else { "Helvetica" },
         };
         let align = match self.inherited(widget, "Q").int() {
@@ -633,6 +749,31 @@ mod tests {
         }
         assert!(!filled.same_page(&form, 0) && !filled.same_page(&form, 1));
         assert_eq!(find(&form, 0, 30.0)[0].text, "old");
+    }
+
+    #[test]
+    fn copes_with_unusual_fields() {
+        let file = "%PDF-1.7\n1 0 obj <</Type/Catalog/Pages 2 0 R/AcroForm<</Fields[4 0 R 5 0 R 6 0 R]/DA(/Helv 12 Tf 0 g)>>>> endobj\n\
+            2 0 obj <</Type/Pages/Count 1/Kids[3 0 R]>> endobj\n\
+            3 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Annots[4 0 R 5 0 R 6 0 R 7 0 R\
+            <</Type/Annot/Subtype/Widget/FT/Tx/T(own)/Rect[10 10 110 30]>>]>> endobj\n\
+            4 0 obj <</Type/Annot/Subtype/Widget/FT/Tx/T(a)/V(There)/F 68/Rect[10 170 110 190]>> endobj\n\
+            5 0 obj <</Type/Annot/Subtype/Widget/FT/Tx/T(a)/V(There)/Rect[10 140 110 160]>> endobj\n\
+            6 0 obj <</Type/Annot/Subtype/Widget/FT/Ch/T(c)/Ff 131072/Rect[10 80 110 100]/Opt[[(1)(2)][(2)(1)][(2)(x)]]/V(2)>> endobj\n\
+            7 0 obj <</Type/Annot/Subtype/Widget/FT/Btn/T(b)/AS/Yes/Rect[10 40 30 60]/AP<</N<</Yes null/Off null>>>>>> endobj\n\
+            trailer <</Root 1 0 R/Size 8>>";
+        let form = Document::open(file.as_bytes().to_vec()).unwrap();
+        let fields = form.form_fields(0);
+        // What has no picture of its own is drawn anyway.
+        assert!(dark(&form, 0, fields[0].rect) > 30 && dark(&form, 0, fields[3].rect) > 10);
+        assert_eq!((fields[2].text.as_str(), fields[0].read_only), ("1", false));
+        let last = form.fill(0, 2, Fill::Choose(&[2])).unwrap();
+        assert_eq!(last.form_fields(0)[2].text, "x");
+        // Both with the same name change.
+        let filled = form.fill(0, 0, Fill::Text("both")).unwrap();
+        assert!(filled.form_fields(0)[..2].iter().all(|f| f.text == "both"));
+        let filled = Document::open(form.fill(0, 4, Fill::Text("direct")).unwrap().save()).unwrap();
+        assert_eq!(filled.form_fields(0)[4].text, "direct");
     }
 
     #[test]

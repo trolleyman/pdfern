@@ -206,7 +206,7 @@ impl Document {
     }
 
     fn clone_version(&self) -> Document {
-        Document { file: self.file.clone(), cache: self.cache.clone(), targets: Default::default() }
+        Document { file: self.file.clone(), cache: self.cache.clone(), targets: Default::default(), completed: Default::default() }
     }
 
     /// Which page of an older or newer version each page is.

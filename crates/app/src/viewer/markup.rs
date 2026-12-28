@@ -415,6 +415,7 @@ impl Viewer {
         self.markup.was = text.clone();
         self.markup.field.update(cx, |f, cx| {
             (f.multiline, f.masked) = (true, false);
+            (f.longest, f.tallest, f.align) = (None, None, 0.0);
             f.set_text("", cx);
             f.take_focus(window, cx);
             f.set_text(text, cx);
@@ -429,7 +430,15 @@ impl Viewer {
             pdfern_pdf::Input::Text { multiline, password, .. } => (multiline, password),
             _ => (false, false),
         };
-        self.markup.field.update(cx, |f, _| (f.multiline, f.masked) = (multiline, masked));
+        let longest = match field.input {
+            pdfern_pdf::Input::Text { max, .. } => max,
+            _ => None,
+        };
+        let align = field.align;
+        self.markup.field.update(cx, |f, _| {
+            (f.multiline, f.masked) = (multiline, masked);
+            (f.longest, f.align) = (longest, align);
+        });
     }
 
     fn edit_text(&mut self, page: usize, a: &Annotation, window: &mut Window, cx: &mut Context<Self>) {
@@ -705,7 +714,7 @@ impl Viewer {
         }
 
         let marked = self.annotations(page).iter().any(|a| a.contains((x, y)));
-        if e.click_count == 1 && !marked && self.form_down(page, (x, y), window, cx) {
+        if !marked && self.form_down(page, (x, y), e.click_count, window, cx) {
             self.markup.chosen = None;
             return true;
         }
@@ -936,7 +945,7 @@ impl Viewer {
     }
 
     /// The field for the text of a text box, where the text will be.
-    pub(super) fn draw_typing(&mut self, t: Theme) -> Option<Div> {
+    pub(super) fn draw_typing(&mut self, t: Theme, cx: &mut Context<Self>) -> Option<Div> {
         let mut form = None;
         let (page, shape, size, ink) = match self.markup.editing.clone()? {
             Editing::Form(page, id) => {
@@ -958,13 +967,18 @@ impl Viewer {
         let frame = div().absolute().inset(px(-1.0)).border_1().border_color(t.accent);
         if let Some(form) = form {
             let (left, top) = self.on_view(page, (form.rect[0], form.rect[1]));
-            let (w, h) = (form.rect[2] - form.rect[0], form.rect[3] - form.rect[1]);
+            let (mut w, mut h) = (form.rect[2] - form.rect[0], form.rect[3] - form.rect[1]);
+            if form.on_side {
+                // Upright while typing, as long as the field is.
+                (w, h) = (h, w);
+            }
             let multiline = matches!(form.input, pdfern_pdf::Input::Text { multiline: true, .. });
             let size = match form.text_size {
                 s if s > 0.0 && s < h * 1.2 => s,
                 _ if multiline => 12.0_f32.min(h * 0.7),
                 _ => (h * 0.7).clamp(4.0, 144.0),
             };
+            self.markup.field.update(cx, |f, _| f.tallest = Some(px((h * zoom).max(1.0))));
             return Some(
                 field
                     .left(px(left))

@@ -34,9 +34,10 @@ impl Viewer {
     }
 
     /// A press on a field. Whether there is one.
-    pub(super) fn form_down(&mut self, page: usize, at: Spot, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn form_down(&mut self, page: usize, at: Spot, clicks: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(field) = self.form_fields(page).iter().rev().find(|f| holds(f, at)).cloned() else { return false };
-        if field.read_only {
+        // Boxes take each click, however fast.
+        if field.read_only || clicks > 1 && !matches!(field.input, Input::Check { .. }) {
             return false;
         }
         match &field.input {
@@ -78,10 +79,14 @@ impl Viewer {
 
     /// Scrolls only if it is out of sight.
     fn show_field(&mut self, page: usize, field: &FormField) {
-        let (_, top) = self.on_view(page, (field.rect[0], field.rect[1]));
-        let (_, bottom) = self.on_view(page, (field.rect[2], field.rect[3]));
-        if top < 0.0 || bottom > self.view.1 {
-            self.scroll_by(0.0, (top + bottom) / 2.0 - self.view.1 / 2.0);
+        let (left, top) = self.on_view(page, (field.rect[0], field.rect[1]));
+        let (right, bottom) = self.on_view(page, (field.rect[2], field.rect[3]));
+        let y = if top < 0.0 || bottom > self.view.1 { (top + bottom) / 2.0 - self.view.1 / 2.0 } else { 0.0 };
+        let width = self.view.0 - SCROLLBAR;
+        // Of a long one, at least the start.
+        let x = if left < 0.0 || right > width { ((left + right) / 2.0 - width / 2.0).min(left - 16.0) } else { 0.0 };
+        if x != 0.0 || y != 0.0 {
+            self.scroll_by(x, y);
         }
     }
 
@@ -97,7 +102,7 @@ impl Viewer {
     }
 
     /// What can be chosen, below its field.
-    pub(super) fn draw_form_menu(&mut self, t: Theme, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    pub(super) fn draw_form_menu(&mut self, t: Theme, cx: &mut Context<Self>) -> Option<Div> {
         let (page, id) = self.form_menu?;
         let field = self.form_field(page, id)?;
         let Input::Choice { options, chosen, multiple, .. } = field.input else { return None };
@@ -139,13 +144,9 @@ impl Viewer {
                     cx.notify();
                 }))
         });
-        Some(
-            div()
+        let list = div()
                 .id("options")
-                .absolute()
-                .left(px(left.min(self.view.0 - width - 8.0).max(4.0)))
-                .top(px(y))
-                .w(px(width))
+                .w_full()
                 .max_h(px(TALLEST))
                 .overflow_y_scroll()
                 .p(px(5.0))
@@ -156,9 +157,18 @@ impl Viewer {
                 .border_1()
                 .border_color(t.line)
                 .shadow_lg()
+                .children(rows);
+        Some(
+            div()
+                .absolute()
+                .left(px(left.min(self.view.0 - width - 8.0).max(4.0)))
+                .top(px(y))
+                .w(px(width))
                 .occlude()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .children(rows),
+                // The page below stays where it is.
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .child(list),
         )
     }
 }

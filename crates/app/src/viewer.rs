@@ -2145,7 +2145,7 @@ impl Viewer {
         });
         // The search field is not inside the pages, whose keys would get in the way of typing.
         // The same goes for text on a page.
-        let typing = self.draw_typing(t);
+        let typing = self.draw_typing(t, cx);
         let form_menu = self.draw_form_menu(t, cx);
         let card = self.card(t, cx);
         let picker = self.color_picker(t, cx);

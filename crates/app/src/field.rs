@@ -43,6 +43,14 @@ pub struct Field {
     pub masked: bool,
     /// Wraps, grows with its text, and takes line breaks.
     pub multiline: bool,
+    /// The most characters it takes.
+    pub longest: Option<usize>,
+    /// How high it can be. More text than fits scrolls.
+    pub tallest: Option<Pixels>,
+    /// Where text on a single line goes: 0 for left, 1 for right.
+    pub align: f32,
+    /// How far it is scrolled to show the cursor.
+    scroll: Point<Pixels>,
 }
 
 /// The lines as drawn. Each starts after a line break in the text and may wrap into several rows.
@@ -68,6 +76,10 @@ impl Layout {
     /// The top of a line, from that of the field.
     fn top(&self, line: usize) -> Pixels {
         self.lines[..line].iter().map(|(_, l)| l.size(self.row).height).fold(px(0.0), |a, b| a + b)
+    }
+
+    fn width(&self) -> Pixels {
+        self.lines.iter().map(|(_, l)| l.size(self.row).width).fold(px(0.0), |a, b| a.max(b))
     }
 
     fn height(&self) -> Pixels {
@@ -135,6 +147,10 @@ impl Field {
             is_selecting: false,
             masked: false,
             multiline: false,
+            longest: None,
+            tallest: None,
+            align: 0.0,
+            scroll: Point::default(),
         }
     }
 
@@ -496,6 +512,7 @@ impl EntityInputHandler for Field {
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
 
+        let new_text = self.fitting(&range, new_text);
         self.content =
             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
                 .into();
@@ -521,6 +538,7 @@ impl EntityInputHandler for Field {
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
 
+        let new_text = self.fitting(&range, new_text);
         self.content =
             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
                 .into();
@@ -593,9 +611,19 @@ struct PrepaintState {
     layout: Option<Layout>,
     cursor: Option<PaintQuad>,
     selection: Vec<PaintQuad>,
+    /// Around all of the text, whether it shows or not.
+    bounds: Bounds<Pixels>,
 }
 
 impl Field {
+    /// As much of new text as there is room for.
+    fn fitting<'a>(&self, range: &Range<usize>, new: &'a str) -> &'a str {
+        let Some(longest) = self.longest else { return new };
+        let others = self.content[..range.start].chars().count() + self.content[range.end..].chars().count();
+        let end = new.char_indices().nth(longest.saturating_sub(others)).map_or(new.len(), |(i, _)| i);
+        &new[..end]
+    }
+
     /// The text to draw, with its colour and the marks of input methods.
     fn runs(&self, window: &Window) -> (SharedString, Vec<TextRun>) {
         let style = window.text_style();
@@ -644,7 +672,8 @@ impl Element for TextElement {
                     _ => None,
                 });
                 let (text, runs) = input.read(cx).runs(window);
-                size(width.unwrap_or_default(), Layout::new(text, &runs, width, window).height())
+                let height = Layout::new(text, &runs, width, window).height();
+                size(width.unwrap_or_default(), input.read(cx).tallest.map_or(height, |t| height.min(t)))
             };
             return (window.request_measured_layout(style, measure), ());
         }
@@ -665,24 +694,40 @@ impl Element for TextElement {
         let (text, runs) = input.runs(window);
         let layout = Layout::new(text, &runs, input.multiline.then_some(bounds.size.width), window);
         let selected = input.selected_range.clone();
+        let whole = size(if input.multiline { bounds.size.width } else { layout.width() }, layout.height());
+        let scrolled;
+        let origin = {
+            // Only as far as needed to show the cursor.
+            let at = layout.position(input.cursor_offset());
+            let most = point((whole.width + px(2.0) - bounds.size.width).max(px(0.0)), (whole.height - bounds.size.height).max(px(0.0)));
+            let mut scroll = input.scroll;
+            scroll.x = scroll.x.min(at.x).max(at.x + px(2.0) - bounds.size.width).max(px(0.0)).min(most.x);
+            scroll.y = scroll.y.min(at.y).max(at.y + layout.row - bounds.size.height).max(px(0.0)).min(most.y);
+            let spare = (bounds.size.width - whole.width - px(1.0)).max(px(0.0)) * if input.multiline { 0.0 } else { input.align };
+            scrolled = scroll;
+            bounds.origin - scroll + point(spare, px(0.0))
+        };
+        let bounds = Bounds::new(origin, size(whole.width.max(bounds.size.width), whole.height.max(bounds.size.height)));
         let cursor = selected.is_empty().then(|| {
             let at = bounds.origin + layout.position(input.cursor_offset());
             fill(Bounds::new(at, size(px(1.), layout.row)), window.text_style().color)
         });
         let selection = layout.rects(selected).into_iter().map(|r| fill(r + bounds.origin, rgba(0x2a7fff50))).collect();
-        PrepaintState { layout: Some(layout), cursor, selection }
+        self.input.update(cx, |input, _| input.scroll = scrolled);
+        PrepaintState { layout: Some(layout), cursor, selection, bounds }
     }
 
     fn paint(
         &mut self,
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&gpui::InspectorElementId>,
-        bounds: Bounds<Pixels>,
+        _: Bounds<Pixels>,
         _request_layout: &mut Self::RequestLayoutState,
         prepaint: &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
+        let bounds = prepaint.bounds;
         let focus_handle = self.input.read(cx).focus_handle.clone();
         window.handle_input(
             &focus_handle,

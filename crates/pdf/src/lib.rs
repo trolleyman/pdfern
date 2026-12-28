@@ -64,6 +64,8 @@ pub struct TextChar {
 pub struct Document {
     file: document::File,
     cache: std::sync::Arc<interpret::Cache>,
+    /// Pages whose form fields had no appearance, with one.
+    completed: std::sync::RwLock<std::collections::HashMap<usize, Option<std::sync::Arc<Document>>>>,
     targets: std::sync::OnceLock<links::Targets>,
 }
 
@@ -88,7 +90,7 @@ impl Document {
     }
 
     pub fn open_with_password(data: Vec<u8>, password: &str) -> Result<Document, Error> {
-        Ok(Document { file: document::File::open(data, password)?, cache: Default::default(), targets: Default::default() })
+        Ok(Document { file: document::File::open(data, password)?, cache: Default::default(), targets: Default::default(), completed: Default::default() })
     }
 
     /// The contents of a file with this document and its changes, locked with the same password if there was one.
@@ -112,7 +114,7 @@ impl Document {
     }
 
     fn with(&self, changes: impl IntoIterator<Item = (u32, object::Object)>) -> Document {
-        Document { file: self.file.with(changes), cache: self.cache.clone(), targets: Default::default() }
+        Document { file: self.file.with(changes), cache: self.cache.clone(), targets: Default::default(), completed: Default::default() }
     }
 
     /// Whether a page is the same in another version of this document.
@@ -161,6 +163,9 @@ impl Document {
 
     /// Renders part of a page: `area` is x, y, width and height in output pixels.
     pub fn render_area(&self, index: usize, scale: f32, area: [u32; 4]) -> Result<Rendered, Error> {
+        if let Some(complete) = self.completed(index) {
+            return complete.render_area(index, scale, area);
+        }
         let page = self.page(index)?;
         let size = (area[2], area[3]);
         let canvas = Pixmap::new(size.0, size.1).ok_or_else(|| Error("page too large".into()))?;
@@ -198,6 +203,9 @@ impl Document {
     }
 
     pub fn text(&self, index: usize) -> Result<Vec<TextChar>, Error> {
+        if let Some(complete) = self.completed(index) {
+            return complete.text(index);
+        }
         let page = self.page(index)?;
         let (w, h) = self.page_size(index);
         let size = (w.ceil() as u32, h.ceil() as u32);
