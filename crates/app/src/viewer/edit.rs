@@ -205,6 +205,8 @@ impl Viewer {
             self.fields.remove(page);
         }
         if !going_on {
+            // What was chosen may be elsewhere now, or gone.
+            self.arrange_release();
             self.arrange.forget();
         }
         if going_on {

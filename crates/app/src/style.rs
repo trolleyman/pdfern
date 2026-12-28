@@ -104,6 +104,11 @@ pub enum Look {
     Disabled,
 }
 
+/// Text to show while the mouse rests on something.
+pub fn tip(text: String) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    move |_, cx| cx.new(|_| Tip(text.clone().into())).into()
+}
+
 /// A square button with an icon, and its name in a tooltip.
 pub fn icon_button(name: &'static str, tip: &'static str, look: Look, t: Theme) -> Stateful<Div> {
     div()

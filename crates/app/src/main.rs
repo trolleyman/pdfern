@@ -96,6 +96,11 @@ fn main() {
     unsafe {
         libc::mallopt(libc::M_MMAP_THRESHOLD, 256 << 10);
     }
+    // Recognising text would take 2 GB with one thread for each of many cores, and is hardly faster. SAFETY: no other thread yet.
+    if std::env::var_os("RTEN_NUM_THREADS").is_none() {
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(1, 6));
+        unsafe { std::env::set_var("RTEN_NUM_THREADS", threads.to_string()) };
+    }
     pdfern_pdf::set_system_fonts(platform::system_font);
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let bench = args.iter().any(|a| a == "--bench");

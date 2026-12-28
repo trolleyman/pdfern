@@ -112,6 +112,7 @@ impl Viewer {
         window.prevent_default();
         // Keys are for the pages now, not for what was chosen on one.
         self.finish_markup(cx);
+        self.arrange_release();
         self.mouse = e.position;
         let picked = &mut self.picked;
         picked.active = true;
@@ -273,6 +274,7 @@ impl Viewer {
         self.focus.focus(window, cx);
         window.prevent_default();
         self.finish_markup(cx);
+        self.arrange_release();
         self.picked.active = true;
         if !self.picked.pages.contains(&page) {
             self.picked.pages = BTreeSet::from([page]);

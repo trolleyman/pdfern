@@ -14,14 +14,14 @@ pub(super) struct Progress {
 }
 
 impl Viewer {
-    pub(super) fn recognize(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn recognize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.finish_markup(cx);
         let Some(document) = self.document.clone().filter(|_| self.recognition.is_none()) else { return };
         let progress = Arc::new(Progress::default());
         self.recognition = Some(progress.clone());
         self.message = None;
         let file = self.versions.file();
-        cx.spawn({
+        cx.spawn_in(window, {
             let progress = progress.clone();
             async move |this, cx| {
                 let result = match ocr::Models::load().await {
@@ -31,14 +31,18 @@ impl Viewer {
                     }
                     None => Err("the models could not be loaded".into()),
                 };
-                let _ = this.update(cx, |this, cx| {
+                // Not in the middle of dragging something.
+                while this.read_with(cx, |this, _| this.drag.is_some()).unwrap_or(false) {
+                    cx.background_executor().timer(Duration::from_millis(100)).await;
+                }
+                let _ = this.update_in(cx, |this, window, cx| {
                     // Not if it was stopped, or another file is open.
                     if !this.recognition.as_ref().is_some_and(|p| Arc::ptr_eq(p, &progress)) || !Arc::ptr_eq(&file, &this.versions.file()) {
                         return;
                     }
                     this.recognition = None;
                     match result {
-                        Ok(found) => this.add_recognized(&document, found, cx),
+                        Ok(found) => this.add_recognized(&document, found, window, cx),
                         Err(e) => this.say(format!("Could not recognise text: {e}"), cx),
                     }
                     cx.notify();
@@ -63,11 +67,12 @@ impl Viewer {
         cx.notify();
     }
 
-    fn add_recognized(&mut self, from: &Document, found: Found, cx: &mut Context<Self>) {
+    fn add_recognized(&mut self, from: &Document, found: Found, window: &mut Window, cx: &mut Context<Self>) {
         if found.scans == 0 {
             return self.say("No scanned pages found.", cx);
         }
-        self.finish_markup(cx);
+        // Whoever is typing goes on typing.
+        let typing = self.pause_typing(cx);
         let Some(document) = self.document.clone() else { return };
         // Pages may have moved or gone since.
         let came = document.pages_from(from);
@@ -92,6 +97,7 @@ impl Viewer {
             }
             None => self.say("No text found.", cx),
         }
+        self.resume_typing(typing, window, cx);
     }
 
     pub(super) fn stop_recognition(&mut self, cx: &mut Context<Self>) {
@@ -144,8 +150,7 @@ async fn work(document: Arc<Document>, progress: Arc<Progress>, models: ocr::Mod
         if !goes_on() {
             break;
         }
-        // A stamp or page number that was added to a scan is not the text of the page.
-        if document.text(page).map_or(0, |t| t.iter().filter(|c| !c.text.trim().is_empty()).count()) < 20 {
+        if document.is_scan(page) {
             scans.push(page);
         }
         if page % 20 == 19 {
@@ -164,7 +169,13 @@ async fn work(document: Arc<Document>, progress: Arc<Progress>, models: ocr::Mod
             break;
         }
         // One bad page does not spoil the others.
-        if let Ok(words) = reader.read(&document, page) {
+        if let Ok(mut words) = reader.read(&document, page) {
+            // Stamps and page numbers that are text already do not need it twice.
+            let text = document.text(page).unwrap_or_default();
+            words.retain(|w| {
+                let (x, y) = ((w.rect[0] + w.rect[2]) / 2.0, (w.rect[1] + w.rect[3]) / 2.0);
+                !text.iter().any(|c| x >= c.x && x <= c.x + c.width && y >= c.y && y <= c.y + c.height)
+            });
             found.words.push((page, words));
         }
         progress.done.fetch_add(1, Ordering::Relaxed);

@@ -165,7 +165,7 @@ impl Viewer {
         if !self.is_arranging() {
             return false;
         }
-        let Some(chosen) = self.arrange.chosen.take() else { return true };
+        let Some(chosen) = self.arrange.chosen.take() else { return false };
         let (Some(base), Some(items)) = (self.base(), self.items(chosen.page)) else { return true };
         match base.rework(chosen.page, &items, &chosen.steps, &Rework::Remove) {
             Ok(new) => self.edit(new, cx),

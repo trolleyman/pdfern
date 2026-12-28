@@ -14,7 +14,7 @@ use crate::field::{Field, FieldEvent};
 use crate::frame;
 use crate::platform::{self, Chosen};
 use crate::settings::{Acceleration, Appearance, SIDEBAR_WIDTH, SIDEBAR_WIDTHS, Settings, Sidebar, Zoom};
-use crate::style::{Look, Theme, bind, boxed, icon_button, options, text_button};
+use crate::style::{Look, Theme, bind, boxed, icon_button, options, text_button, tip};
 use gpui::{prelude::FluentBuilder, *};
 use pdfern_pdf::{Bookmark, Document, Link, PageText, Target};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -1806,6 +1806,15 @@ impl Viewer {
             .child(div().relative().flex_1().min_h_0().child(list).child(self.draw_sidebar_scrollbar(t, cx)))
     }
 
+    /// The name of the file. Where it is and its title show when the mouse is over it.
+    fn file_name(&self) -> Stateful<Div> {
+        let path = self.path.as_ref().map(|p| std::path::absolute(p).unwrap_or(p.clone()).to_string_lossy().into_owned());
+        let title = self.document.as_ref().and_then(|d| d.title());
+        let about: Vec<String> = title.into_iter().chain(path).collect();
+        let name = div().id("file-name").pl_2().min_w_0().truncate().child(self.name.clone());
+        if about.is_empty() { name } else { name.tooltip(tip(about.join("\n"))) }
+    }
+
     fn toolbar(&mut self, window: &Window, t: Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         let open = self.document.is_some();
         let group = || div().flex().items_center().gap_1();
@@ -1845,7 +1854,7 @@ impl Viewer {
                         icon_button("save", "Save (Ctrl+S)", able(self.can_save(cx)), t)
                             .on_click(cx.listener(|this, _, window, cx| this.save(false, None, window, cx))),
                     )
-                    .child(div().pl_2().min_w_0().truncate().child(self.name.clone()))
+                    .child(self.file_name())
                     .when(self.is_modified(cx), |d| d.child(div().pl_1().flex_none().text_color(t.faint).child("Edited"))),
             )
             .child(
@@ -1893,7 +1902,7 @@ impl Viewer {
                     )
                     .child(
                         icon_button("scan", "Recognise text in scans", look(self.recognition.is_some()), t)
-                            .on_click(cx.listener(|this, _, _, cx| this.recognize(cx))),
+                            .on_click(cx.listener(|this, _, window, cx| this.recognize(window, cx))),
                     )
                     .child(
                         icon_button("search", "Find (Ctrl+F)", look(self.search.open), t)
