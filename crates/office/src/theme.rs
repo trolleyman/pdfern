@@ -12,6 +12,12 @@ pub struct Theme {
     /// For headings, and for all other text.
     pub major: String,
     pub minor: String,
+    /// The part it was read from, for the pictures in its fills.
+    pub part: String,
+    /// The fills, backgrounds and lines that shapes refer to by number, each as a small XML document around it.
+    pub fills: Vec<String>,
+    pub backgrounds: Vec<String>,
+    pub lines: Vec<String>,
 }
 
 pub fn hex(text: &str) -> Option<Rgb> {
@@ -21,7 +27,7 @@ pub fn hex(text: &str) -> Option<Rgb> {
 
 impl Theme {
     pub fn read(package: &Package, part: &str) -> Theme {
-        let mut theme = Theme::default();
+        let mut theme = Theme { part: part.to_string(), ..Theme::default() };
         let Some(text) = package.text(part) else { return theme };
         let Ok(xml) = parse(&text) else { return theme };
         let Some(elements) = xml.root_element().child("themeElements") else { return theme };
@@ -32,6 +38,16 @@ impl Theme {
         let font = |which| elements.child("fontScheme")?.child(which)?.child("latin")?.attr("typeface");
         theme.major = font("majorFont").unwrap_or_default().into();
         theme.minor = font("minorFont").unwrap_or_default().into();
+        // They are kept as text, since what their colours are depends on who refers to them.
+        let formats = |which| -> Vec<String> {
+            let Some(list) = elements.child("fmtScheme").and_then(|f| f.child(which)) else { return vec![] };
+            let names = list.namespaces().filter(|n| n.name() != Some("xml") && !n.uri().contains(['"', '<', '&']));
+            let names: String = names.map(|n| format!(" xmlns{}=\"{}\"", n.name().map(|n| format!(":{n}")).unwrap_or_default(), n.uri())).collect();
+            list.children().filter(|n| n.is_element()).map(|n| format!("<x{names}>{}</x>", &text[n.range()])).collect()
+        };
+        theme.fills = formats("fillStyleLst");
+        theme.backgrounds = formats("bgFillStyleLst");
+        theme.lines = formats("lnStyleLst");
         theme
     }
 
@@ -66,8 +82,17 @@ impl Theme {
             let mix = |to: f32| color.map(|c| (c as f32 * v + to * (1.0 - v)).round() as u8);
             match change.tag_name().name() {
                 "alpha" => alpha = v.clamp(0.0, 1.0),
+                "alphaMod" => alpha = (alpha * v).clamp(0.0, 1.0),
+                "alphaOff" => alpha = (alpha + v).clamp(0.0, 1.0),
                 "lumMod" => color = from_hsl([h, s, l * v]),
                 "lumOff" => color = from_hsl([h, s, l + v]),
+                "lum" => color = from_hsl([h, s, v]),
+                "sat" => color = from_hsl([h, v, l]),
+                "satOff" => color = from_hsl([h, s + v, l]),
+                "hueMod" => color = from_hsl([h * v, s, l]),
+                "hueOff" => color = from_hsl([h + change.num("val").unwrap_or(0.0) / 21_600_000.0, s, l]),
+                "inv" => color = color.map(|c| 255 - c),
+                "gray" => color = [(0.3 * color[0] as f32 + 0.59 * color[1] as f32 + 0.11 * color[2] as f32).round() as u8; 3],
                 "satMod" => color = from_hsl([h, s * v, l]),
                 "shade" => color = mix(0.0),
                 "tint" => color = mix(255.0),
@@ -88,6 +113,35 @@ fn preset(name: &str) -> Rgb {
         "orange" => [255, 165, 0],
         "purple" => [128, 0, 128],
         "gray" | "grey" => [128; 3],
+        "ltGray" | "lightGray" => [211; 3],
+        "dkGray" | "darkGray" => [169; 3],
+        "silver" => [192; 3],
+        "whiteSmoke" => [245; 3],
+        "cyan" | "aqua" => [0, 255, 255],
+        "magenta" | "fuchsia" => [255, 0, 255],
+        "lime" => [0, 255, 0],
+        "maroon" => [128, 0, 0],
+        "navy" => [0, 0, 128],
+        "teal" => [0, 128, 128],
+        "olive" => [128, 128, 0],
+        "dkRed" | "darkRed" => [139, 0, 0],
+        "dkGreen" | "darkGreen" => [0, 100, 0],
+        "dkBlue" | "darkBlue" => [0, 0, 139],
+        "ltBlue" | "lightBlue" => [173, 216, 230],
+        "ltGreen" | "lightGreen" => [144, 238, 144],
+        "skyBlue" => [135, 206, 235],
+        "steelBlue" => [70, 130, 180],
+        "royalBlue" => [65, 105, 225],
+        "crimson" => [220, 20, 60],
+        "tomato" => [255, 99, 71],
+        "coral" => [255, 127, 80],
+        "gold" => [255, 215, 0],
+        "pink" => [255, 192, 203],
+        "brown" => [165, 42, 42],
+        "beige" => [245, 245, 220],
+        "ivory" => [255, 255, 240],
+        "indigo" => [75, 0, 130],
+        "violet" => [238, 130, 238],
         _ => [0; 3],
     }
 }

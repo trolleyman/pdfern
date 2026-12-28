@@ -10,5 +10,6 @@ Fonts that the computer lacks are replaced by similar ones.
 | `package.rs` | The zip file, its parts, and how they refer to each other |
 | `theme.rs` | The colours and fonts of a theme, which both formats share |
 | `text.rs` | Laying out text and putting it on a page |
+| `drawing.rs` | DrawingML: shapes, fills, lines and pictures, which both formats share |
 | `docx.rs` | Word |
 | `pptx.rs` | PowerPoint |
