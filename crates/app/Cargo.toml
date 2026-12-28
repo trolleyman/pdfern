@@ -14,9 +14,15 @@ unicode-segmentation = "1"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 fontdb = "0.24"
+futures-channel = "0.3"
 memmap2 = "0.9"
 skrifa = "0.50"
 tempfile = "3"
+# Recognising text in scans. The models are downloaded when they are first needed.
+ocrs = { version = "0.14", default-features = false, features = ["onnx"] }
+rten = { version = "0.28", default-features = false, features = ["onnx_format"] }
+sha2 = "0.10"
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"

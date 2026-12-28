@@ -6,6 +6,8 @@
 mod bench;
 mod field;
 mod frame;
+#[cfg(not(target_family = "wasm"))]
+mod ocr;
 mod platform;
 mod settings;
 mod style;
