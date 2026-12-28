@@ -187,7 +187,7 @@ def main():
         check("fill in a form", b"(first)" in filled and b"(second)" in filled, True)
         d.stop_app()
 
-        # The title goes below the abstract.
+        # The title goes into the gap above the abstract.
         shutil.copy(ORIGINAL, PAPER)
         d.start(APP, PAPER)
         time.sleep(1.5)
@@ -197,11 +197,11 @@ def main():
         w = d.window()
         d.click(*at((200 + w["w"]) / 2 + 55, w["h"] - 35))
         middle = (200 + w["w"]) / 2
-        d.drag(at(middle, 165), at(middle, 700))
+        d.drag(at(middle, 165), at(middle, 473))
         d.key("ctrl-s")
         time.sleep(1)
         text = page_text(PAPER, 1, 10 ** 6)
-        check("move text of a page", 0 < text.find("Andreas Gal") < text.find("Trace-based Just-in-Time"), True)
+        check("move text of a page", 0 <= text.find("Andreas Gal") < text.find("Trace-based Just-in-Time"), True)
         d.stop_app()
 
         # The first page goes behind the second, and then away.

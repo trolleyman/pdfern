@@ -59,7 +59,7 @@ in `scripts/test-desktop.py`, the others were tried once:
 - Filling in forms: typing (Tab goes to the next field), ticking boxes, choosing from lists, and undoing that. Fields that
   belong together change together, on every page. Scripts in forms, such as sums, do not run. Poppler shows the saved forms alike.
 - Changing the pages in the sidebar: dragging them to another place, choosing several with Ctrl or Shift, and turning, deleting
-  or adding pages with the right mouse button or the button below the last page. A PDF or picture dropped on the sidebar should be
+  or adding pages with the right mouse button or the plus below the last page. A PDF or picture dropped on the sidebar should be
   added there too, but that was not tried. Pages that are deleted no longer show, but what they contained can stay in the file.
 - Moving the text and pictures that are part of a page, with the last tool for marking up: a click takes a paragraph, a double
   click a line. Pictures can also be resized and turned, and Delete removes either. Text can not be typed over yet, and what is

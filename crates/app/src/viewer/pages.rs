@@ -257,7 +257,7 @@ impl Viewer {
     /// The button below the last page.
     pub(super) fn draw_add(&self, t: Theme, cx: &mut Context<Self>) -> Div {
         div().absolute().top(px(self.thumb_top(self.sizes.len()) + 10.0)).left_0().w_full().flex().justify_center().child(
-            text_button("add-pages", "Add pages...", false, t).on_click(cx.listener(|this, _, window, cx| {
+            icon_button("plus", "Add pages", Look::Normal, t).on_click(cx.listener(|this, _, window, cx| {
                 this.add_pages(usize::MAX, window, cx);
             })),
         )
