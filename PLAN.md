@@ -2,7 +2,7 @@
 
 What is done, what comes next, and why things are the way they are. For what PDFrond is, see [README.md](README.md).
 
-**Status (28 December 2026): steps 1 to 9 are finished on Linux, and v0.1.0 is released.** Next is the list below.
+**Status (28 December 2026): steps 1 to 9 are finished on Linux, and most of them were tried on macOS.** What comes next is in the two lists below.
 
 ## Being worked on
 
@@ -40,6 +40,26 @@ In this order. Finished ones are ticked, and removed with the next release.
   takes 0.2 GB rather than 9 when its page fits the window. Not JPEGs, whose decoder can not do that.
 - [ ] Signing the installers: SignPath for Windows and an Apple developer account, both of which need the owner of the project
 - [ ] Rename the local folder to `pdfrond`
+
+## Next
+
+Asked for on 28 December 2026, not started and not in any order yet.
+
+- [ ] Opacity in the colour picker, everywhere that has it, such as for drawing
+- [ ] The text tool stays on after adding a text box
+- [ ] Text in several colours: for the selected part, or else for all of the text box
+- [ ] The highlighter where there is no text: draws freely, as wide and see-through as a highlight
+- [ ] Deleting all annotations at once (highlights, comments, text boxes, drawings and so on), from a menu
+- [ ] Choosing several things, to delete them or change their colour together
+- [ ] A tool to choose things with a rectangle, next to the one for moving. Together with that one, it also chooses what is part of the page.
+- [ ] Moving text of a page takes its highlights, underlines and strike outs along. Otherwise they would mark the wrong words. To be
+  confirmed: the other way would be to choose and move those by themselves.
+- [ ] Ctrl+A chooses all pages when one is chosen in the sidebar
+- [ ] Go > To page, as another way to the number in the toolbar
+- [ ] Keys in tooltips look like keys, rather than `(Cmd+F)` as text
+- [ ] Shapes: rectangles, also with round corners, ovals and maybe more, with a colour and width for the line and a colour for the inside
+- [ ] PowerPoint and Word files: open them as a PDF, drop them in as pages, and add them to the end of one, all as with pictures. By far
+  the largest of these, as nothing here can lay out such files yet.
 
 ### Plan: signatures
 

@@ -22,8 +22,8 @@ Fast, open source, local-first PDF editor for desktop and web.
 
 ## Installation
 
-Installers for Linux, Windows and macOS are on the [releases page](https://github.com/trolleyman/pdfrond/releases). Only Linux and
-the web version have been tested so far.
+Installers for Linux, Windows and macOS are on the [releases page](https://github.com/trolleyman/pdfrond/releases). The one
+for Windows has not been tested yet.
 
 To build from source, install [Rust](https://rustup.rs) and run:
 
