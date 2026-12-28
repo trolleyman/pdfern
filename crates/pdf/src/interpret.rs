@@ -132,11 +132,45 @@ struct State {
     mode: i64,
 }
 
+/// One operator of a page, for changing its content.
+pub struct Step {
+    /// Where it is in the content, with its operands.
+    pub start: usize,
+    pub end: usize,
+    pub kind: StepKind,
+}
+
+pub enum StepKind {
+    /// With the transform to the displayed page.
+    Save(Transform),
+    Restore,
+    /// `BT` and `ET`.
+    Begin,
+    End,
+    /// Says where text goes, and maybe how far lines are apart.
+    Place { leading: Option<f32> },
+    Show {
+        ctm: Transform,
+        tm: Transform,
+        /// What it added to the text of the page.
+        chars: std::ops::Range<usize>,
+        /// For operators that also go to the next line: the text, and the spacing they set.
+        quoted: Option<(Vec<u8>, Option<(f32, f32)>)>,
+    },
+    /// An image or a form, which fills this box.
+    Picture { ctm: Transform, bbox: [f32; 4] },
+    /// Lines, areas and shadings.
+    Paint,
+    Other,
+}
+
 pub struct Interpreter<'a> {
     file: &'a File,
     cache: &'a Cache,
     pub canvas: Option<Pixmap>,
     pub text: Option<Vec<TextChar>>,
+    /// The operators of the page itself, if they are wanted.
+    pub steps: Option<Vec<Step>>,
     pub warnings: BTreeSet<String>,
     size: (u32, u32),
     /// Page space to device space, which patterns are relative to.
@@ -269,6 +303,7 @@ impl<'a> Interpreter<'a> {
             cache,
             canvas: None,
             text: None,
+            steps: None,
             warnings: BTreeSet::new(),
             size,
             base,
@@ -286,6 +321,16 @@ impl<'a> Interpreter<'a> {
     }
 
     pub fn page(&mut self, page: &Page) {
+        self.contents(page);
+        self.annotations(page);
+    }
+
+    /// Goes through what the page itself draws, and returns the content.
+    pub fn trace(&mut self, page: &Page) -> Vec<u8> {
+        self.contents(page)
+    }
+
+    fn contents(&mut self, page: &Page) -> Vec<u8> {
         let contents = self.file.get(&page.dict, "Contents");
         let mut data = Vec::new();
         match &contents {
@@ -306,7 +351,7 @@ impl<'a> Interpreter<'a> {
         self.run(&data, resources.dict().unwrap_or(&empty));
         self.stack.clear();
         self.state = initial;
-        self.annotations(page);
+        data
     }
 
     fn annotations(&mut self, page: &Page) {
@@ -1050,7 +1095,20 @@ impl<'a> Interpreter<'a> {
             let dict = file.get(resources, kind);
             name.and_then(|n| Some(dict.dict()?.raw(n).clone())).unwrap_or_default()
         };
-        while let Some(op) = next_operator(&mut p, &mut operands) {
+        // The content of forms is not the page's own.
+        let traced = self.depth == 0 && self.steps.is_some();
+        loop {
+            let start = p.pos;
+            if traced {
+                self.end_step(start);
+            }
+            let Some(op) = next_operator(&mut p, &mut operands) else { break };
+            if traced {
+                let kind = self.step(op, &operands, tm, line, &named);
+                if let Some(steps) = &mut self.steps {
+                    steps.push(Step { start, end: start, kind });
+                }
+            }
             self.operators += 1;
             if self.operators > 50_000_000 {
                 return self.warn("page too complex");
@@ -1301,6 +1359,57 @@ impl<'a> Interpreter<'a> {
             }
         }
         self.stack.truncate(floor);
+    }
+
+    /// Now it is known how far the last operator reached.
+    fn end_step(&mut self, end: usize) {
+        let count = self.text.as_ref().map_or(0, Vec::len);
+        if let Some(step) = self.steps.as_mut().and_then(|s| s.last_mut()) {
+            step.end = end;
+            if let StepKind::Show { chars, .. } = &mut step.kind {
+                chars.end = count;
+            }
+        }
+    }
+
+    fn step(&self, op: &[u8], operands: &[Object], tm: Transform, line: Transform, named: &dyn Fn(&str, &[Object]) -> Object) -> StepKind {
+        let ctm = self.state.ctm;
+        let n = |i: usize| operands.get(i).and_then(Object::num).unwrap_or(0.0) as f32;
+        match op {
+            b"q" => StepKind::Save(ctm),
+            b"Q" => StepKind::Restore,
+            b"BT" => StepKind::Begin,
+            b"ET" => StepKind::End,
+            b"TD" => StepKind::Place { leading: Some(-n(1)) },
+            b"Td" | b"Tm" | b"T*" => StepKind::Place { leading: None },
+            b"Tj" | b"TJ" | b"'" | b"\"" => {
+                let next_line = matches!(op, b"'" | b"\"");
+                let quoted = next_line.then(|| {
+                    let text = operands.last().and_then(Object::str).unwrap_or_default().to_vec();
+                    (text, (op == b"\"").then(|| (n(0), n(1))))
+                });
+                let tm = if next_line { line.pre_translate(0.0, -self.state.leading) } else { tm };
+                let count = self.text.as_ref().map_or(0, Vec::len);
+                StepKind::Show { ctm, tm, chars: count..count, quoted }
+            }
+            b"BI" => StepKind::Picture { ctm, bbox: [0.0, 0.0, 1.0, 1.0] },
+            b"Do" => {
+                let object = self.file.resolve(&named("XObject", operands));
+                let Some(stream) = object.stream() else { return StepKind::Other };
+                if self.is_hidden(stream.dict.raw("OC")) {
+                    return StepKind::Other;
+                }
+                if self.file.get(&stream.dict, "Subtype").name() != Some("Form") {
+                    return StepKind::Picture { ctm, bbox: [0.0, 0.0, 1.0, 1.0] };
+                }
+                let area = numbers32(&self.file.numbers(stream.dict.raw("BBox")));
+                let [a, b, c, d] = area[..] else { return StepKind::Other };
+                let inner = matrix(&self.file.numbers(stream.dict.raw("Matrix")));
+                StepKind::Picture { ctm, bbox: bounds(inner, [a.min(c), b.min(d), a.max(c), b.max(d)]) }
+            }
+            b"f" | b"F" | b"f*" | b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*" | b"sh" => StepKind::Paint,
+            _ => StepKind::Other,
+        }
     }
 }
 
