@@ -2,7 +2,7 @@
 
 A fast, local replacement for Adobe Acrobat, for the desktop and the web. Written in Rust, with its own PDF library.
 
-**Status (28 December 2026): steps 1 to 3 of 9 are finished on Linux.** Steps 4 and 5 are being reviewed.
+**Status (28 December 2026): steps 1 to 5 of 9 are finished on Linux.** Step 6 is being reviewed.
 See [what has not been tried](#not-tried-or-missing).
 
 ## Running it
@@ -19,8 +19,8 @@ For the web, run `scripts/build-web-app.sh` (needs the `wasm-bindgen` command, v
 | 1 | Viewer: open, thumbnails, bookmarks, links, search, select and copy, passwords, printing, settings | Done on Linux |
 | 2 | Saving PDFs, with undo | Done on Linux |
 | 3 | Marking up: see [below](#step-3-in-parts) | Done on Linux |
-| 4 | Filling in forms (AcroForm; the older XFA format is left out) | Built, being reviewed |
-| 5 | Moving, deleting and rotating pages, appending other PDFs | Built, being reviewed |
+| 4 | Filling in forms (AcroForm; the older XFA format is left out) | Done on Linux |
+| 5 | Moving, deleting and rotating pages, appending other PDFs | Done on Linux |
 | 6 | OCR | Built, to be reviewed. Letters of English only. |
 | 7 | Moving text and images around on a page | Not started |
 | 8 | Certificate signatures | Not started; confirmed, comes after step 7 |
