@@ -19,6 +19,8 @@ pub enum Files {
     /// PDFs, and pictures to turn into one.
     Documents,
     Pictures,
+    /// With a private key, for signing.
+    Certificates,
 }
 
 /// The kinds of pictures that can be read.
@@ -83,6 +85,10 @@ mod desktop {
                     FileFilter::new("All files").glob("*"),
                 ],
                 Files::Pictures => vec![pictures("Pictures"), FileFilter::new("All files").glob("*")],
+                Files::Certificates => vec![
+                    FileFilter::new("Certificates").glob("*.[pP]12").glob("*.[pP][fF][xX]"),
+                    FileFilter::new("All files").glob("*"),
+                ],
             };
             let shown = async {
                 let request = OpenFileRequest::default()
@@ -365,7 +371,11 @@ mod web {
 
     pub fn choose(files: Files, _: &Window, cx: &App) -> Task<Result<Option<Chosen>, SharedString>> {
         let pictures = PICTURES.map(|p| format!(".{p}")).join(",");
-        let promise = choose_file(&if files == Files::Pictures { pictures } else { format!("application/pdf,.pdf,{pictures}") });
+        let promise = choose_file(&match files {
+            Files::Pictures => pictures,
+            Files::Documents => format!("application/pdf,.pdf,{pictures}"),
+            Files::Certificates => ".p12,.pfx".into(),
+        });
         cx.foreground_executor().spawn(async move {
             let Ok(value) = JsFuture::from(promise).await else { return Err("Could not read the file".into()) };
             if value.is_null() {

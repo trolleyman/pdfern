@@ -266,7 +266,7 @@ impl Viewer {
             .w(px(PAD.0 + 40.0))
             .child(Self::panel_title("Signature"))
             .child(area)
-            .child(div().text_color(t.faint).child("It is kept on this computer for the next time, until you clear it."))
+            .child(div().text_color(t.faint).child("Kept on this computer until you clear it."))
             .child(
                 div()
                     .flex()
@@ -280,7 +280,16 @@ impl Viewer {
                             .when(blank, |d| d.opacity(0.4))
                             .on_click(cx.listener(|this, _, _, cx| this.clear_signature(cx))),
                     )
-                    .child(div().flex_1())
+                    .child(
+                        text_button("signature-certificate", "Certificate...", false, t)
+                            .on_click(cx.listener(|this, _, window, cx| this.choose_certificate(window, cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
                     .child(
                         text_button("signature-cancel", "Cancel", false, t)
                             .on_click(cx.listener(|this, _, _, cx| this.close_signing(cx))),

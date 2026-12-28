@@ -35,6 +35,8 @@ pub(super) enum Tool {
     Draw,
     /// Moving what is part of the page.
     Arrange,
+    /// Dragging the place of a certificate signature.
+    Certify,
 }
 
 /// What the mouse is doing while its button is down.
@@ -127,6 +129,10 @@ impl Markup {
 
     pub(super) fn tool(&self) -> Option<Tool> {
         self.tool
+    }
+
+    pub(super) fn set_tool(&mut self, tool: Tool) {
+        self.tool = Some(tool);
     }
 
     pub(super) fn field(&self) -> &Entity<Field> {
@@ -734,6 +740,12 @@ impl Viewer {
                 self.drag = Some(Drag::Markup);
                 return true;
             }
+            Some(Tool::Certify) => {
+                if inside {
+                    self.certify_down(page, (x, y), cx);
+                }
+                return true;
+            }
             Some(Tool::Arrange) => {
                 self.markup.chosen = None;
                 self.arrange_down(page, (x, y), e.click_count, cx);
@@ -753,6 +765,9 @@ impl Viewer {
         }
 
         let marked = self.annotations(page).iter().any(|a| a.contains((x, y)));
+        if e.click_count == 1 && !marked && self.signature_down(page, (x, y), cx) {
+            return true;
+        }
         if !marked && self.form_down(page, (x, y), e.click_count, window, cx) {
             self.markup.chosen = None;
             return true;
@@ -817,6 +832,9 @@ impl Viewer {
         if self.is_arranging() {
             return self.arrange_move(cx);
         }
+        if self.is_certifying() {
+            return cx.notify();
+        }
         let (page, x, y) = self.point_on_page(self.mouse);
         match &mut self.markup.action {
             Some(Action::Draw) => {
@@ -867,6 +885,9 @@ impl Viewer {
     pub(super) fn markup_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_arranging() {
             return self.arrange_up(cx);
+        }
+        if self.is_certifying() {
+            return self.certify_up(window, cx);
         }
         match self.markup.action.take() {
             Some(Action::Mark(mark)) => {

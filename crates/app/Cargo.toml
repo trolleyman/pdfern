@@ -11,6 +11,7 @@ log = "0.4"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
 ocrs = { version = "0.14", default-features = false, features = ["onnx"] }
 pdfern-pdf = { path = "../pdf" }
+pdfern-sign = { path = "../sign" }
 rten = { version = "0.28", default-features = false, features = ["onnx_format"] }
 unicode-segmentation = "1"
 

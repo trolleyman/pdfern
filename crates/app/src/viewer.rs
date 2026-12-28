@@ -1,5 +1,6 @@
 //! The main window: page view, thumbnails, search, selection and the toolbar.
 mod arrange;
+mod certificate;
 mod color;
 mod edit;
 mod forms;
@@ -195,6 +196,7 @@ pub struct Viewer {
     password: Option<Password>,
     password_field: Entity<Field>,
     color_field: Entity<Field>,
+    certificate_field: Entity<Field>,
     /// Page sizes in points, and the top of each page without gaps.
     sizes: Vec<(f32, f32)>,
     tops: Vec<f32>,
@@ -235,6 +237,9 @@ pub struct Viewer {
     form_menu: Option<(usize, usize)>,
     picked: pages::Picked,
     arrange: arrange::Arrange,
+    certifying: Option<certificate::Certifying>,
+    /// The certificate signatures of the document.
+    signed: Vec<certificate::Signed>,
     /// Recognising text, while that goes on.
     recognition: Option<Arc<ocr::Progress>>,
     /// Page pictures that were just replaced, with the frames since and how many pictures the graphics card had refused.
@@ -286,6 +291,11 @@ impl Viewer {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let page_field = cx.new(|cx| Field::new("", cx));
         let color_field = cx.new(|cx| Field::new("", cx));
+        let certificate_field = cx.new(|cx| {
+            let mut field = Field::new("Password", cx);
+            field.masked = true;
+            field
+        });
         let zoom_field = cx.new(|cx| Field::new("Zoom in %", cx));
         let search_field = cx.new(|cx| Field::new("Find in document", cx));
         let password_field = cx.new(|cx| {
@@ -303,6 +313,7 @@ impl Viewer {
         let subscriptions = vec![
             cx.subscribe_in(markup.field(), window, Self::markup_event),
             cx.subscribe_in(&color_field, window, Self::color_event),
+            cx.subscribe_in(&certificate_field, window, Self::certificate_event),
             cx.subscribe_in(&page_field, window, Self::page_field_event),
             cx.subscribe_in(&zoom_field, window, Self::zoom_field_event),
             cx.subscribe_in(&search_field, window, Self::search_event),
@@ -320,6 +331,7 @@ impl Viewer {
             password: None,
             password_field,
             color_field,
+            certificate_field,
             sizes: vec![],
             tops: vec![],
             thumb_tops: vec![0.0],
@@ -348,6 +360,8 @@ impl Viewer {
             form_menu: None,
             picked: Default::default(),
             arrange: Default::default(),
+            certifying: None,
+            signed: vec![],
             recognition: None,
             replaced: HashMap::new(),
             clock: 0,
@@ -442,7 +456,8 @@ impl Viewer {
             };
             let opened = opened.map(|document| {
                 let bookmarks = document.bookmarks();
-                (document, bookmarks, is_picture)
+                let signed = certificate::describe(&document);
+                (document, bookmarks, is_picture, signed)
             });
             (opened, copy, password)
         });
@@ -451,14 +466,14 @@ impl Viewer {
             let _ = this.update_in(cx, |this, window, cx| match result {
                 // Another file was chosen since.
                 _ if this.opening != number => {}
-                Ok((document, bookmarks, picture)) => {
+                Ok((document, bookmarks, picture, signed)) => {
                     this.password = None;
                     this.finish_markup(cx);
                     let same = match (&this.document, &opening.instead_of) {
                         (Some(a), Some(b)) => Arc::ptr_eq(a, b),
                         (a, b) => a.is_none() && b.is_none(),
                     };
-                    let after = edit::After::Show(Box::new(edit::Opened { file: opening.file, document, bookmarks, picture }));
+                    let after = edit::After::Show(Box::new(edit::Opened { file: opening.file, document, bookmarks, picture, signed }));
                     // The changes there were at the start may go, but not any made since.
                     if same { this.go_on(after, window, cx) } else { this.unless_modified(after, window, cx) }
                 }
@@ -494,7 +509,7 @@ impl Viewer {
     }
 
     fn show(&mut self, opened: edit::Opened, window: &mut Window, cx: &mut Context<Self>) {
-        let edit::Opened { file, document, bookmarks, picture } = opened;
+        let edit::Opened { file, document, bookmarks, picture, signed } = opened;
         self.name = file.name.into();
         let folder = file.path.as_deref().and_then(platform::folder);
         if folder.is_some() && folder != Settings::of(cx).folder {
@@ -515,6 +530,11 @@ impl Viewer {
         self.form_menu = None;
         self.picked = Default::default();
         self.arrange.leave();
+        self.certifying = None;
+        if !signed.is_empty() {
+            self.message = Some(signed.iter().map(|s| s.text.as_str()).collect::<Vec<_>>().join("\n").into());
+        }
+        self.signed = signed;
         self.stop_recognition(cx);
         self.reset_markup(cx);
         let replaced = self.replaced.drain().map(|(page, (bitmap, ..))| (page, bitmap));
@@ -1594,6 +1614,7 @@ impl Viewer {
         let detail = self.details.get_mut(&page).map(bitmap);
         let mut markup = self.draw_markup(page, t);
         markup.extend(self.draw_arranging(page, t));
+        markup.extend(self.draw_certifying(page, t));
         let fields = self.draw_fields(page);
         div()
             .absolute()
@@ -2260,6 +2281,7 @@ impl Render for Viewer {
 
         let page_menu = self.draw_page_menu(t, cx);
         let recognition = self.draw_recognition(t, cx);
+        let certifying = self.certificate_panel(t, cx);
         let asking = self.versions.asking.is_some().then(|| self.save_panel(t, cx));
         if self.unsaved != self.is_modified(cx) {
             self.unsaved = !self.unsaved;
@@ -2367,6 +2389,7 @@ impl Render for Viewer {
             .children(signing)
             .children(password)
             .children(page_menu)
+            .children(certifying)
             .children(recognition)
             .children(asking)
             .when(self.drag.is_some(), |d| d.child(Self::follow_drag(cx)))

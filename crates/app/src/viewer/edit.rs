@@ -37,6 +37,7 @@ pub(super) struct Opened {
     pub(super) bookmarks: Vec<Bookmark>,
     /// Whether the file is a picture.
     pub(super) picture: bool,
+    pub(super) signed: Vec<certificate::Signed>,
 }
 
 /// A file being opened.

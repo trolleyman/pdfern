@@ -2,7 +2,7 @@
 
 A fast, local replacement for Adobe Acrobat, for the desktop and the web. Written in Rust, with its own PDF library.
 
-**Status (28 December 2026): steps 1 to 5 of 9 are finished on Linux.** Steps 6 and 7 are being reviewed.
+**Status (28 December 2026): steps 1 to 5 of 10 are finished on Linux.** Steps 6 to 8 are being reviewed.
 See [what has not been tried](#not-tried-or-missing).
 
 ## Running it
@@ -23,8 +23,9 @@ For the web, run `scripts/build-web-app.sh` (needs the `wasm-bindgen` command, v
 | 5 | Moving, deleting and rotating pages, appending other PDFs | Done on Linux |
 | 6 | OCR | Built, being reviewed. Letters of English only. |
 | 7 | Moving text and images around on a page | Built, being reviewed |
-| 8 | Certificate signatures | Not started; confirmed, comes after step 7 |
-| 9 | Installers and the web release | Not started |
+| 8 | Certificate signatures | Built, being reviewed |
+| 9 | Installers and the web release, with GitHub Actions making the releases | Not started |
+| 10 | A writeup for trolleyman.org/projects, with the web version on a sub page of that site | Not started |
 
 A phone version may come later.
 
@@ -64,6 +65,9 @@ in `scripts/test-desktop.py`, the others were tried once:
 - Moving the text and pictures that are part of a page, with the last tool for marking up: a click takes a paragraph, a double
   click a line. Pictures can also be resized and turned, and Delete removes either. Text can not be typed over yet, and what is
   inside of a form (a drawing within the page, as some programs make) only moves as a whole.
+- Signing with a certificate from a `.p12` or `.pfx` file (RSA, or P-256 and P-384), and saying about signed files who signed
+  them and whether they changed since. Poppler and OpenSSL accept the signatures. Whether a certificate can be trusted is not
+  checked, and the message says so. There are no time stamps from a server.
 - Recognising the text of scans with the button beside the search, so that it can be selected, copied and searched. The models of
   `ocrs` (12 MB) are part of the app, and on the web they are fetched from the same site when they are needed. A page takes about
   a second on the desktop. Only English letters are right; Tesseract would know more languages.
@@ -110,7 +114,8 @@ searching have been tried.
 
 - `crates/pdf`: the library. Parsing, decryption, fonts, colour, rendering, and text for selecting and searching
   (`words.rs`), links and bookmarks (`links.rs`), and saving (`save.rs`).
-- `crates/app`: the app. `viewer.rs` is the window, `viewer/edit.rs` undo and saving, `viewer/forms.rs` forms, `viewer/pages.rs` changing pages, `viewer/arrange.rs` moving what is on them, `ocr.rs` recognising text, `field.rs` the text field, `platform.rs` files and printing,
+- `crates/sign`: certificates and their signatures, apart from PDF.
+- `crates/app`: the app. `viewer.rs` is the window, `viewer/edit.rs` undo and saving, `viewer/forms.rs` forms, `viewer/pages.rs` changing pages, `viewer/arrange.rs` moving what is on them, `viewer/certificate.rs` signing, `ocr.rs` recognising text, `field.rs` the text field, `platform.rs` files and printing,
   `style.rs` colours and buttons, `frame.rs` the window's title bar and edges, `settings.rs` the settings, `bench.rs` the `--bench` option.
 - `crates/bench`: compares rendering with hayro and Poppler.
 - `crates/wasm` and `web`: the earlier plain web viewer, now replaced by `crates/app` and kept only for comparison.
