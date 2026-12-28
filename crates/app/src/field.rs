@@ -397,6 +397,17 @@ impl Field {
         cx.notify();
     }
 
+    pub fn selection(&self) -> Range<usize> {
+        self.selected_range.clone()
+    }
+
+    /// The range has to be one that `selection` gave for the same text.
+    pub fn select(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+        self.selected_range = range;
+        self.selection_reversed = false;
+        cx.notify();
+    }
+
     /// Focuses the field and selects what is in it.
     pub fn take_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_handle.focus(window, cx);

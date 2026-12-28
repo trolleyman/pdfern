@@ -26,7 +26,7 @@ actions!(
     [
         Open, Print, Find, FindNext, FindPrevious, CopyText, SelectAll, ZoomIn, ZoomOut, ActualSize, FitWidth, ToggleSidebar,
         LineUp, LineDown, ScrollLeft, ScrollRight, PageUp, PageDown, FirstPage, LastPage, Dismiss, Close, Back, ShowSettings,
-        Highlight, Underline, Markup, PastePicture, Remove, Save, SaveAs, Undo, Redo, RotateRight, RotateLeft, Confirm
+        Highlight, Underline, TextBox, Markup, PastePicture, Remove, Save, SaveAs, Undo, Redo, RotateRight, RotateLeft, Confirm
     ]
 );
 
@@ -42,7 +42,7 @@ pub fn keys(cx: &App) -> Vec<KeyBinding> {
         "secondary-s" Save, "secondary-shift-s" SaveAs, "secondary-]" RotateRight, "secondary-[" RotateLeft,
     ];
     #[cfg(not(target_family = "wasm"))]
-    keys.extend(bind![None, "secondary-q" Close, "secondary-w" Close]);
+    keys.extend(bind![None, "secondary-q" Close, "secondary-w" Close, "secondary-t" TextBox]);
     keys.extend(bind![
         Some("Pages"), "secondary-c" CopyText, "secondary-a" SelectAll, "up" LineUp, "down" LineDown,
         "left" ScrollLeft, "right" ScrollRight, "pageup" PageUp, "pagedown" PageDown, "shift-space" PageUp,
@@ -71,6 +71,14 @@ const THUMB_CACHE: usize = 48 << 20;
 const MAX_PIXELS: f32 = 12e6;
 /// Renders to run at once. On the web they run on the main thread, one between frames.
 const JOBS: usize = if cfg!(target_family = "wasm") { 1 } else { 4 };
+
+/// How many pictures the graphics card had no room for so far.
+fn refused() -> u64 {
+    #[cfg(target_os = "linux")]
+    return gpui_renderer_wgpu::missing::total();
+    #[cfg(not(target_os = "linux"))]
+    0
+}
 
 struct Bitmap {
     image: Arc<RenderImage>,
@@ -215,6 +223,9 @@ pub struct Viewer {
     pending: HashSet<Job>,
     failed: HashSet<Job>,
     retired: Vec<Arc<RenderImage>>,
+    /// Page pictures that were just replaced, with the frames since and how many pictures the graphics card had refused.
+    /// They stay below the new ones until those are sure to show.
+    replaced: HashMap<usize, (Bitmap, u8, u64)>,
     clock: u64,
     /// Changes with the document, so that late results for an old one are dropped.
     generation: u64,
@@ -319,6 +330,7 @@ impl Viewer {
             pending: HashSet::new(),
             failed: HashSet::new(),
             retired: vec![],
+            replaced: HashMap::new(),
             clock: 0,
             generation: 0,
             opening: 0,
@@ -376,10 +388,18 @@ impl Viewer {
 
     /// Opens a file dropped on the window, or adds it to the page if it is a picture.
     pub fn dropped(&mut self, file: Chosen, window: &mut Window, cx: &mut Context<Self>) {
-        match self.document.is_some().then(|| markup::read_picture(&file.data)).flatten() {
-            Some(picture) => self.place_picture(&picture, cx),
-            None => self.load(file, window, cx),
+        if self.document.is_none() {
+            return self.load(file, window, cx);
         }
+        let read = cx.background_executor().spawn(async move { (markup::read_picture(&file.data), file) });
+        cx.spawn_in(window, async move |this, cx| {
+            let (picture, file) = read.await;
+            let _ = this.update_in(cx, |this, window, cx| match picture {
+                Some(picture) if this.document.is_some() => this.place_picture(&picture, cx),
+                _ => this.load(file, window, cx),
+            });
+        })
+        .detach();
     }
 
     pub fn load(&mut self, file: Chosen, window: &mut Window, cx: &mut Context<Self>) {
@@ -414,6 +434,7 @@ impl Viewer {
                 _ if this.opening != number => {}
                 Ok((document, bookmarks, picture)) => {
                     this.password = None;
+                    this.finish_markup(cx);
                     let same = match (&this.document, &opening.instead_of) {
                         (Some(a), Some(b)) => Arc::ptr_eq(a, b),
                         (a, b) => a.is_none() && b.is_none(),
@@ -472,7 +493,8 @@ impl Viewer {
         self.versions.picture = picture.then_some(folder);
         self.edited.clear();
         self.reset_markup(cx);
-        let bitmaps = self.pages.drain().chain(self.details.drain()).chain(self.thumbs.drain());
+        let replaced = self.replaced.drain().map(|(page, (bitmap, ..))| (page, bitmap));
+        let bitmaps = self.pages.drain().chain(self.details.drain()).chain(self.thumbs.drain()).chain(replaced);
         self.retired.extend(bitmaps.map(|(_, b)| b.image));
         self.texts.clear();
         self.links.clear();
@@ -883,7 +905,10 @@ impl Viewer {
             (_, Done::Bitmap(mut bitmap)) => {
                 bitmap.used = self.clock;
                 let old = match job {
-                    Job::Page(p) => self.pages.insert(p, bitmap),
+                    Job::Page(p) => {
+                        let old = self.pages.insert(p, bitmap);
+                        old.and_then(|old| self.replaced.insert(p, (old, 0, refused()))).map(|(older, ..)| older)
+                    }
                     Job::Detail(p) => self.details.insert(p, bitmap),
                     Job::Thumb(p) => self.thumbs.insert(p, bitmap),
                     Job::Text(_) => None,
@@ -918,6 +943,16 @@ impl Viewer {
             self.texts.retain(|p, _| visible.contains(p));
             self.links.retain(|p, _| visible.contains(p));
         }
+        let refused = refused();
+        self.replaced.retain(|page, (bitmap, frames, before)| {
+            *frames = if *before == refused { *frames + 1 } else { 0 };
+            *before = refused;
+            let needed = visible.contains(page) && *frames < 3;
+            if !needed {
+                self.retired.push(bitmap.image.clone());
+            }
+            needed
+        });
         for image in self.retired.drain(..) {
             let _ = window.drop_image(image);
         }
@@ -957,12 +992,11 @@ impl Viewer {
     }
 
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.focus.focus(window, cx);
-        // Otherwise GPUI does the same again afterwards, when a field may have it.
+        // GPUI would move the focus afterwards.
         window.prevent_default();
         self.mouse = e.position;
         if self.document.is_none() {
-            return;
+            return self.focus.focus(window, cx);
         }
         let (x, y) = self.local(e.position);
         if x >= self.view.0 - SCROLLBAR
@@ -971,7 +1005,10 @@ impl Viewer {
             let grip = if (top..top + height).contains(&y) { y - top } else { height / 2.0 };
             self.drag = Some(Drag::Scrollbar(grip));
             self.drag_scrollbar(y - grip);
-        } else if !self.markup_down(e, window, cx) {
+            return;
+        }
+        self.focus.focus(window, cx);
+        if !self.markup_down(e, window, cx) {
             let follows = e.click_count == 1 && !e.modifiers.shift && self.markup.tool.is_none();
             self.pressed_link =
                 self.link_at(e.position).filter(|_| follows).map(|l| (l.clone(), e.position));
@@ -1071,9 +1108,16 @@ impl Viewer {
         #[cfg(target_family = "wasm")]
         let _ = (path, window, cx);
         #[cfg(not(target_family = "wasm"))]
-        match platform::read(&path) {
-            Ok(file) => self.dropped(file, window, cx),
-            Err(e) => self.say(e, cx),
+        {
+            let read = cx.background_executor().spawn(async move { platform::read(&path) });
+            cx.spawn_in(window, async move |this, cx| {
+                let read = read.await;
+                let _ = this.update_in(cx, |this, window, cx| match read {
+                    Ok(file) => this.dropped(file, window, cx),
+                    Err(e) => this.say(e, cx),
+                });
+            })
+            .detach();
         }
     }
 
@@ -1493,8 +1537,9 @@ impl Viewer {
             let [x, y, w, h] = b.area;
             img(b.image.clone()).absolute().left(size(x)).top(size(y)).w(size(w)).h(size(h)).object_fit(ObjectFit::Fill)
         };
-        // Until the page is drawn, its thumbnail is better than nothing.
-        let whole = self.pages.get_mut(&page).or_else(|| self.thumbs.get_mut(&page)).map(bitmap);
+        // Until the page is drawn, or if the graphics card has no room for it, its thumbnail is better than nothing.
+        let below = self.replaced.get_mut(&page).map(|r| &mut r.0).or_else(|| self.thumbs.get_mut(&page)).map(bitmap);
+        let whole = self.pages.get_mut(&page).map(bitmap);
         // One of an older version may only cover a part.
         let detail = self.details.get_mut(&page).map(bitmap);
         let markup = self.draw_markup(page, t);
@@ -1506,7 +1551,7 @@ impl Viewer {
             .h(px(h))
             .bg(white())
             .shadow_md()
-            .child(div().absolute().size_full().overflow_hidden().children(whole).children(detail).children(marks))
+            .child(div().absolute().size_full().overflow_hidden().children(below).children(whole).children(detail).children(marks))
             .children(markup)
     }
 
@@ -1719,11 +1764,11 @@ impl Viewer {
                             .on_click(cx.listener(|this, _, window, cx| this.choose(window, cx))),
                     )
                     .child(
-                        icon_button("save", "Save (Ctrl+S)", able(self.can_save()), t)
+                        icon_button("save", "Save (Ctrl+S)", able(self.can_save(cx)), t)
                             .on_click(cx.listener(|this, _, window, cx| this.save(false, None, window, cx))),
                     )
                     .child(div().pl_2().min_w_0().truncate().child(self.name.clone()))
-                    .when(self.is_modified(), |d| d.child(div().pl_1().flex_none().text_color(t.faint).child("Edited"))),
+                    .when(self.is_modified(cx), |d| d.child(div().pl_1().flex_none().text_color(t.faint).child("Edited"))),
             )
             .child(
                 group()
@@ -1898,7 +1943,13 @@ impl Viewer {
             .child(row("Zoom on opening", options(Zoom::ALL, now.zoom, t, move |v, _, cx| zoom(cx, &|s| s.zoom = v))))
             .child(row("Sidebar at start", options(Sidebar::ALL, now.sidebar, t, move |v, _, cx| sidebar(cx, &|s| s.sidebar = v))))
             .when(cfg!(target_os = "linux"), |d| {
-                let choose = move |v, _: &mut Window, cx: &mut App| acceleration(cx, &|s| s.acceleration = v);
+                let choose = move |v, _: &mut Window, cx: &mut App| {
+                    #[cfg(target_os = "linux")]
+                    if v == Acceleration::On {
+                        gpui_renderer_wgpu::try_card_again();
+                    }
+                    acceleration(cx, &|s| s.acceleration = v)
+                };
                 d.child(row("Hardware acceleration", options(Acceleration::ALL, now.acceleration, t, choose)))
             });
         Self::over_pages().id("settings").on_click(cx.listener(|this, _, window, cx| this.toggle_settings(window, cx))).child(panel)
@@ -2073,6 +2124,8 @@ impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::of(window, cx);
         self.clock += 1;
+        // Typing can end in many ways, and its field no longer shows then.
+        self.leave_field(window, cx);
         self.pixels = window.scale_factor();
         let content = frame::content(window);
         self.corner = (content.origin.x.into(), content.origin.y.into());
@@ -2139,7 +2192,7 @@ impl Render for Viewer {
         let password = self.password.as_ref().map(|p| p.wrong).map(|wrong| self.password_panel(wrong, t, cx));
 
         let asking = self.versions.asking.is_some().then(|| self.save_panel(t, cx));
-        if self.unsaved != self.is_modified() {
+        if self.unsaved != self.is_modified(cx) {
             self.unsaved = !self.unsaved;
             window.set_window_edited(self.unsaved);
             platform::set_unsaved(self.unsaved);
@@ -2164,6 +2217,7 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &Redo, _, cx| this.redo(cx)))
             .on_action(cx.listener(|this, _: &Markup, _, cx| this.toggle_markup(cx)))
             .on_action(cx.listener(|this, _: &Highlight, _, cx| this.pick(Some(markup::Tool::Mark(pdfern_pdf::Mark::Highlight)), cx)))
+            .on_action(cx.listener(|this, _: &TextBox, _, cx| this.pick(Some(markup::Tool::Text), cx)))
             .on_action(cx.listener(|this, _: &Underline, _, cx| this.pick(Some(markup::Tool::Mark(pdfern_pdf::Mark::Underline)), cx)))
             .on_action(cx.listener(|this, _: &PastePicture, _, cx| this.paste(cx)))
             .on_action(cx.listener(|this, _: &Remove, _, cx| this.remove_chosen(cx)))

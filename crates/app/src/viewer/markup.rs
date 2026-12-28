@@ -42,7 +42,7 @@ enum Action {
     /// Selecting text to mark.
     Mark(Mark),
     /// Dragging out a new text box.
-    Text(Spot),
+    Text(usize, Spot),
 }
 
 #[derive(Clone, PartialEq)]
@@ -51,6 +51,13 @@ enum Editing {
     Text(usize, usize),
     NewComment(usize, Spot),
     Comment(usize, usize),
+}
+
+/// Text that was being typed when the document was saved.
+pub(super) struct Typing {
+    editing: Editing,
+    text: String,
+    selection: std::ops::Range<usize>,
 }
 
 pub(super) struct Markup {
@@ -72,6 +79,11 @@ pub(super) struct Markup {
     strokes: Option<(usize, Vec<Vec<Spot>>, u64)>,
     field: Entity<Field>,
     editing: Option<Editing>,
+    /// The text in the field when editing started.
+    was: String,
+    /// The version that a double click with a marking tool made. A third click marks the line instead.
+    marked_word: Option<Arc<Document>>,
+    clicks: usize,
     known: HashMap<usize, Arc<Vec<Annotation>>>,
 }
 
@@ -98,6 +110,9 @@ impl Markup {
             strokes: None,
             field,
             editing: None,
+            was: String::new(),
+            marked_word: None,
+            clicks: 0,
             known: HashMap::new(),
         }
     }
@@ -145,11 +160,9 @@ pub(super) fn read_picture(data: &[u8]) -> Option<Picture> {
     let is_jpeg = reader.format() == Some(image::ImageFormat::Jpeg);
     let mut decoder = reader.into_decoder().ok()?;
     let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
-    if is_jpeg
-        && orientation == image::metadata::Orientation::NoTransforms
-        && let Some(picture) = Picture::from_jpeg(data.to_vec())
-    {
-        return Some(picture);
+    if is_jpeg && let Some(picture) = Picture::from_jpeg(data.to_vec()) {
+        // Decoding and compressing it again would make the file many times larger.
+        return Some(picture.oriented(orientation.to_exif()));
     }
     let mut picture = image::DynamicImage::from_decoder(decoder).ok()?;
     picture.apply_orientation(orientation);
@@ -167,6 +180,7 @@ impl Viewer {
             action: None,
             strokes: None,
             editing: None,
+            marked_word: None,
             picker: None,
             ..old
         };
@@ -282,6 +296,51 @@ impl Viewer {
         self.settle(cx);
     }
 
+    /// Whether something is being typed or drawn that is not in the document yet.
+    pub(super) fn has_unfinished(&self, cx: &App) -> bool {
+        self.markup.strokes.is_some()
+            || self.markup.editing.is_some() && self.markup.field.read(cx).text().trim_end() != self.markup.was.trim_end()
+    }
+
+    /// Like `complete_markup`, and returns how to go on typing afterwards.
+    pub(super) fn pause_typing(&mut self, cx: &mut Context<Self>) -> Option<Typing> {
+        let field = self.markup.field.read(cx);
+        let (text, selection) = (field.text().to_string(), field.selection());
+        let before = self.markup.editing.clone();
+        self.markup.action = None;
+        self.finish_strokes(cx);
+        let written = self.finish_editing(cx);
+        self.settle(cx);
+        // Nothing typed yet is nowhere in the document, so there it goes on as it was.
+        let editing = match before? {
+            new @ (Editing::NewText(..) | Editing::NewComment(..)) if text.trim().is_empty() => new,
+            _ => written?,
+        };
+        Some(Typing { editing, text, selection })
+    }
+
+    pub(super) fn resume_typing(&mut self, typing: Option<Typing>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Typing { editing, text, selection }) = typing else { return };
+        if let Editing::Text(page, id) | Editing::Comment(page, id) = editing {
+            let Some(a) = self.annotation((page, id)) else { return };
+            self.markup.chosen = Some((page, id));
+            if a.kind == Kind::Text { self.edit_text(page, &a, window, cx) } else { self.start_comment(page, &a, window, cx) }
+        } else {
+            self.start_editing(editing, String::new(), window, cx);
+        }
+        self.markup.field.update(cx, |f, cx| {
+            f.set_text(text, cx);
+            f.select(selection, cx);
+        });
+    }
+
+    /// Gives the focus back to the pages when nothing is being typed.
+    pub(super) fn leave_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.markup.editing.is_none() && self.markup.field.read(cx).is_focused(window) {
+            self.focus.focus(window, cx);
+        }
+    }
+
     /// The Escape key. Whether there was something to leave.
     pub(super) fn leave_markup(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let m = &mut self.markup;
@@ -309,6 +368,10 @@ impl Viewer {
     }
 
     pub(super) fn remove_chosen(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.markup.editing, Some(Editing::Text(..) | Editing::NewText(..) | Editing::NewComment(..))) {
+            // The key was meant for the text.
+            return;
+        }
         let Some((page, a)) = self.chosen().filter(|(_, a)| !a.locked) else { return };
         self.markup.editing = None;
         self.abandon(cx);
@@ -325,6 +388,7 @@ impl Viewer {
 
     fn start_editing(&mut self, editing: Editing, text: String, window: &mut Window, cx: &mut Context<Self>) {
         self.markup.editing = Some(editing);
+        self.markup.was = text.clone();
         self.markup.field.update(cx, |f, cx| {
             f.set_text("", cx);
             f.take_focus(window, cx);
@@ -343,39 +407,45 @@ impl Viewer {
         self.start_editing(Editing::Text(page, a.id), a.text.clone(), window, cx);
     }
 
-    fn finish_editing(&mut self, cx: &mut Context<Self>) {
-        let Some(editing) = self.markup.editing.take() else { return };
+    /// Returns what the text belongs to now, if it is still there.
+    fn finish_editing(&mut self, cx: &mut Context<Self>) -> Option<Editing> {
+        let editing = self.markup.editing.take()?;
         let text = self.markup.field.read(cx).text().to_string();
         let blank = text.trim().is_empty();
+        cx.notify();
         match editing {
             Editing::NewText(page, shape) if !blank => {
                 let (size, color) = (self.markup.text_size, self.markup.strong);
                 let id = self.add(page, New::Text { shape, text: &text, size, color }, cx);
                 self.markup.chosen = id.map(|id| (page, id));
+                Some(Editing::Text(page, id?))
             }
             Editing::NewComment(page, at) if !blank => {
                 let color = self.markup.light;
-                self.add(page, New::Comment { at, text: text.trim_end(), color }, cx);
+                let id = self.add(page, New::Comment { at, text: text.trim_end(), color }, cx)?;
+                Some(Editing::Comment(page, id))
             }
             Editing::Text(page, id) => {
                 self.abandon(cx);
-                let Some(old) = self.annotation((page, id)) else { return };
+                let old = self.annotation((page, id))?;
                 if blank {
                     self.markup.chosen = Some((page, id));
                     self.remove_chosen(cx);
+                    return None;
                 } else if old.text != text {
                     self.change(page, id, Change::Text(&text), cx);
                 }
+                Some(editing)
             }
             Editing::Comment(page, id) => {
                 let text = text.trim_end();
                 if self.annotation((page, id)).is_some_and(|old| old.text.trim_end() != text) {
                     self.change(page, id, Change::Text(text), cx);
                 }
+                Some(editing)
             }
-            _ => {}
+            _ => None,
         }
-        cx.notify();
     }
 
     pub(super) fn markup_event(&mut self, _: &Entity<Field>, event: &FieldEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -548,6 +618,12 @@ impl Viewer {
         match self.markup.tool {
             Some(Tool::Mark(mark)) => {
                 self.markup.chosen = None;
+                if e.click_count > 2
+                    && let Some(version) = self.markup.marked_word.take()
+                {
+                    self.retract(&version, cx);
+                }
+                self.markup.clicks = e.click_count;
                 self.markup.action = Some(Action::Mark(mark));
                 return false;
             }
@@ -561,7 +637,7 @@ impl Viewer {
             }
             Some(Tool::Text) if inside => {
                 self.markup.chosen = None;
-                self.markup.action = Some(Action::Text((x, y)));
+                self.markup.action = Some(Action::Text(page, (x, y)));
                 self.drag = Some(Drag::Markup);
                 return true;
             }
@@ -622,14 +698,19 @@ impl Viewer {
     fn start_comment(&mut self, page: usize, a: &Annotation, window: &mut Window, cx: &mut Context<Self>) {
         self.start_editing(Editing::Comment(page, a.id), a.text.clone(), window, cx);
         // Delete removes a highlight. A comment is there to be typed in.
-        if a.kind != Kind::Comment || a.locked {
+        if a.kind != Kind::Comment || a.fixed_text {
             self.focus.focus(window, cx);
         }
     }
 
+    /// Where the mouse is as seen from a page, also when it is outside of it.
+    fn mouse_on(&self, page: usize) -> Spot {
+        let ((left, top), at) = (self.place(page), self.local(self.mouse));
+        ((at.0 - left) / self.zoom, (at.1 - top) / self.zoom)
+    }
+
     pub(super) fn markup_move(&mut self, cx: &mut Context<Self>) {
         let (page, x, y) = self.point_on_page(self.mouse);
-        let p = (x, y);
         match &mut self.markup.action {
             Some(Action::Draw) => {
                 let zoom = self.zoom;
@@ -644,15 +725,12 @@ impl Viewer {
                 cx.notify();
                 return;
             }
-            Some(Action::Text(_)) | None => return cx.notify(),
+            Some(Action::Text(..)) | None => return cx.notify(),
             Some(Action::Mark(_)) => return,
             _ => {}
         }
         let Some((on, id)) = self.markup.chosen else { return };
-        // As seen from the page where it is.
-        let (left, top) = self.place(on);
-        let at = self.local(self.mouse);
-        let p = if page == on { p } else { ((at.0 - left) / self.zoom, (at.1 - top) / self.zoom) };
+        let p = self.mouse_on(on);
         let Some(base) = self.base() else { return };
         let change = match &self.markup.action {
             Some(Action::Move(from, a)) => {
@@ -683,12 +761,15 @@ impl Viewer {
     }
 
     pub(super) fn markup_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (page, x, y) = self.point_on_page(self.mouse);
         match self.markup.action.take() {
             Some(Action::Mark(mark)) => {
+                let before = self.document.clone();
                 self.mark_selection(mark, cx);
+                let new = self.document.clone().filter(|d| before.is_some_and(|b| !Arc::ptr_eq(&b, d)));
+                self.markup.marked_word = new.filter(|_| self.markup.clicks > 1);
             }
-            Some(Action::Text(from)) => {
+            Some(Action::Text(page, from)) => {
+                let (x, y) = self.mouse_on(page);
                 let (w, h) = self.sizes[page];
                 let left = from.0.min(x).max(0.0);
                 let dragged = (x - from.0).abs();
@@ -776,10 +857,11 @@ impl Viewer {
             let bubble = div().absolute().left(px(x)).top(px(y)).size(px(side)).rounded(px(side * 0.2)).bg(color(self.markup.light));
             out.push(bubble.border_1().border_color(black().opacity(0.4)).into_any_element());
         }
-        if let Some(Action::Text(from)) = &self.markup.action
-            && let (on, x, y) = self.point_on_page(self.mouse)
-            && on == page
+        if let Some(Action::Text(on, from)) = &self.markup.action
+            && *on == page
         {
+            let ((x, y), (w, h)) = (self.mouse_on(page), self.sizes[page]);
+            let (x, y) = (x.clamp(0.0, w), y.clamp(0.0, h));
             let (a, b) = (((from.0.min(x)) * zoom, from.1.min(y) * zoom), (from.0.max(x) * zoom, from.1.max(y) * zoom));
             out.push(lines(move |at| vec![vec![at(a), at((b.0, a.1)), at(b), at((a.0, b.1)), at(a)]], 1.0, t.accent));
         }
@@ -955,7 +1037,7 @@ impl Viewer {
             .child(tool("strike", "Strike out text", Tool::Mark(Mark::StrikeOut), cx))
             .child(line())
             .child(tool("comment", "Add a comment", Tool::Comment, cx))
-            .child(tool("text", "Add a text box (Ctrl+T)", Tool::Text, cx))
+            .child(tool("text", if cfg!(target_family = "wasm") { "Add a text box" } else { "Add a text box (Ctrl+T)" }, Tool::Text, cx))
             .child(tool("pen", "Draw", Tool::Draw, cx))
             .child(
                 icon_button("picture", "Add a picture (paste one with Ctrl+V)", Look::Normal, t)
@@ -1028,6 +1110,8 @@ impl Viewer {
                     })))
                 })
         });
+        let fixed = a.as_ref().filter(|a| a.fixed_text).map(|a| a.text.clone());
+        let is_fixed = fixed.is_some();
         let author = a.as_ref().map(|a| a.author.clone()).filter(|a| !a.is_empty());
         let card = div()
             .absolute()
@@ -1061,13 +1145,12 @@ impl Viewer {
                         .px_2()
                         .py_1()
                         .rounded(px(5.0))
-                        .bg(t.field)
                         .border_1()
                         .border_color(t.line)
-                        .cursor(CursorStyle::IBeam)
-                        .child(self.markup.field.clone())
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            if !this.markup.field.read(cx).is_focused(window) {
+                        .when(!is_fixed, |d| d.bg(t.field).cursor(CursorStyle::IBeam).child(self.markup.field.clone()))
+                        .children(fixed)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if !is_fixed && !this.markup.field.read(cx).is_focused(window) {
                                 this.markup.field.focus_handle(cx).focus(window, cx);
                             }
                         })),
@@ -1116,10 +1199,14 @@ fn resize(shape: &Shape, (sx, sy): Spot, to: Spot, keep_ratio: bool, least: f32)
     let fixed = (-sx * w / 2.0, -sy * h / 2.0);
     let mut new = (if sx == 0.0 { w } else { (p.0 - fixed.0) * sx }, if sy == 0.0 { h } else { (p.1 - fixed.1) * sy });
     if keep_ratio {
-        let scale = (new.0 / w).max(new.1 / h).max(least / w.min(h));
+        // How far along the line from the fixed corner. The longer side has a least size.
+        let line = (sx * w, sy * h);
+        let along = (p.0 - fixed.0) * line.0 + (p.1 - fixed.1) * line.1;
+        let scale = (along / (line.0 * line.0 + line.1 * line.1)).max((least / w.max(h)).min(1.0));
         new = (w * scale, h * scale);
+    } else {
+        new = (new.0.max(least), new.1.max(least));
     }
-    new = (new.0.max(least), new.1.max(least));
     let center = shape.to_page((fixed.0 + sx * new.0 / 2.0, fixed.1 + sy * new.1 / 2.0));
     Shape { center, size: new, ..*shape }
 }
@@ -1160,7 +1247,13 @@ mod tests {
         assert!(close(new.size, (150.0, 75.0)), "{:?}", new.size);
         // Not inside out.
         let new = resize(&shape, (1.0, 1.0), (0.0, 0.0), true, 5.0);
-        assert!(close(new.size, (10.0, 5.0)), "{:?}", new.size);
+        assert!(close(new.size, (5.0, 2.5)), "{:?}", new.size);
+        // Thin things do not jump.
+        let shape = Shape::new([0.0, 0.0, 200.0, 2.0]);
+        let new = resize(&shape, (1.0, 1.0), (200.0, 6.0), true, 8.0);
+        assert!((new.size.0 - 200.0).abs() < 1.0, "{:?}", new.size);
+        let new = resize(&shape, (1.0, 1.0), (100.0, 1.0), true, 8.0);
+        assert!(close(new.size, (100.0, 1.0)), "{:?}", new.size);
     }
 
     #[test]
