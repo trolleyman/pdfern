@@ -393,7 +393,7 @@ impl Viewer {
             // The key was meant for the text.
             return;
         }
-        if self.markup.chosen.is_none() && self.picked.active {
+        if self.markup.chosen.is_none() && self.has_picked() {
             return self.delete_picked(cx);
         }
         let Some((page, a)) = self.chosen().filter(|(_, a)| !a.locked) else { return };

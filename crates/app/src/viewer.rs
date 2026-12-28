@@ -759,6 +759,7 @@ impl Viewer {
 
     fn remember_place(&mut self) {
         let page = self.page_at(self.scroll.1);
+        self.picked.active = false;
         self.history.push((page, (self.scroll.1 - self.top(page)) / self.zoom));
         if self.history.len() > 100 {
             self.history.remove(0);
@@ -1606,6 +1607,7 @@ impl Viewer {
         let height = self.thumb_top(self.sizes.len());
         let picked = self.picked.pages.clone();
         let several = picked.len() > 1;
+        let active = self.has_picked();
         let extra = [Some(self.draw_add(t, cx)), self.draw_gap(t)];
         let row = |page: usize| {
             let scale = self.thumb_scale(page) / self.pixels;
@@ -1627,7 +1629,7 @@ impl Viewer {
                 .items_center()
                 .on_mouse_down(MouseButton::Left, cx.listener(move |this, e, window, cx| this.thumb_down(page, e, window, cx)))
                 .on_mouse_down(MouseButton::Right, cx.listener(move |this, e, window, cx| this.open_page_menu(page, e, window, cx)))
-                .when(several && picked.contains(&page), |d| {
+                .when((several || active) && picked.contains(&page), |d| {
                     d.child(div().absolute().inset_0().mx(px(8.0)).mt(px(4.0)).rounded(px(6.0)).bg(t.pressed))
                 })
                 .child(
@@ -2178,6 +2180,10 @@ impl Render for Viewer {
         self.clock += 1;
         // Typing can end in many ways, and its field no longer shows then.
         self.leave_field(window, cx);
+        // A file that was dragged out of the window says no more.
+        if !cx.has_active_drag() && !matches!(self.drag, Some(Drag::Pages(..))) {
+            self.picked.gap = None;
+        }
         self.pixels = window.scale_factor();
         let content = frame::content(window);
         self.corner = (content.origin.x.into(), content.origin.y.into());
@@ -2362,6 +2368,7 @@ impl Render for Viewer {
 
 impl Viewer {
     fn nudge(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
+        self.picked.active = false;
         self.scroll_by(x, y);
         cx.notify();
     }

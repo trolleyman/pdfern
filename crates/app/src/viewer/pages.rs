@@ -72,6 +72,18 @@ impl Viewer {
         }
     }
 
+    /// Whether the Delete key is meant for the chosen pages, which the sidebar then shows.
+    pub(super) fn has_picked(&self) -> bool {
+        self.picked.active && self.sidebar && !self.show_bookmarks && !self.picked.pages.is_empty()
+    }
+
+    /// Chooses pages that came back, or lets go of all.
+    pub(super) fn pick_returned(&mut self, pages: BTreeSet<usize>) {
+        self.picked.anchor = pages.first().copied().unwrap_or(0);
+        self.picked.active = self.picked.active && !pages.is_empty();
+        self.picked.pages = pages;
+    }
+
     pub(super) fn delete_picked(&mut self, cx: &mut Context<Self>) {
         self.finish_markup(cx);
         let pages = self.picked_pages();
@@ -88,15 +100,8 @@ impl Viewer {
         self.finish_markup(cx);
         let pages = self.picked_pages();
         let Some(document) = self.document.clone() else { return };
-        let mut new: Option<Document> = None;
-        for page in pages {
-            match new.as_ref().unwrap_or(&document).rotate_page(page, turns) {
-                Ok(turned) => new = Some(turned),
-                Err(e) => return self.say(format!("Could not rotate the page: {}", e.0), cx),
-            }
-        }
-        if let Some(new) = new {
-            self.edit(new, cx);
+        if !pages.is_empty() {
+            self.change_pages(document.rotate_pages(&pages, turns), cx);
         }
     }
 
@@ -105,9 +110,12 @@ impl Viewer {
     pub(super) fn thumb_down(&mut self, page: usize, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
         window.prevent_default();
+        // Keys are for the pages now, not for what was chosen on one.
+        self.finish_markup(cx);
         self.mouse = e.position;
         let picked = &mut self.picked;
         picked.active = true;
+        picked.gap = None;
         if e.modifiers.secondary(cx) {
             if !picked.pages.remove(&page) {
                 picked.pages.insert(page);
@@ -214,6 +222,8 @@ impl Viewer {
             (file.name, opened)
         });
         let shown = self.versions.file();
+        // Pages can move while the file is read.
+        let from = self.document.clone();
         cx.spawn(async move |this, cx| {
             let (name, opened) = opened.await;
             let _ = this.update(cx, |this, cx| {
@@ -229,7 +239,9 @@ impl Viewer {
                 };
                 this.finish_markup(cx);
                 let Some(document) = this.document.clone() else { return };
-                let at = at.min(document.page_count());
+                let came = from.map(|from| document.pages_from(&from)).unwrap_or_default();
+                let place = |was: usize| came.iter().position(|c| *c == Some(was));
+                let at = place(at).or_else(|| Some(place(at.checked_sub(1)?)? + 1)).unwrap_or(at).min(document.page_count());
                 if this.change_pages(document.insert_pages(&other, at), cx) {
                     this.picked.pages = (at..at + other.page_count()).collect();
                     this.picked.anchor = at;
@@ -260,6 +272,7 @@ impl Viewer {
     pub(super) fn open_page_menu(&mut self, page: usize, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
         window.prevent_default();
+        self.finish_markup(cx);
         self.picked.active = true;
         if !self.picked.pages.contains(&page) {
             self.picked.pages = BTreeSet::from([page]);

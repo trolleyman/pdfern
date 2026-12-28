@@ -155,6 +155,8 @@ impl Viewer {
     /// Shows an older or newer version, and what is different in it.
     fn go_to_version(&mut self, new: Arc<Document>, cx: &mut Context<Self>) -> Option<Arc<Document>> {
         let old = self.show_version(new.clone(), false, cx)?;
+        let came = new.pages_from(&old);
+        self.pick_returned((0..came.len()).filter(|p| came[*p].is_none()).collect());
         let mut changed = changed_pages(&new, &old).into_iter();
         let seen = self.visible();
         if let Some(first) = changed.next()
@@ -240,7 +242,8 @@ impl Viewer {
         let page = page.min(self.sizes.len() - 1);
         self.scroll_to(self.scroll.0, self.top(page) + above.min(self.sizes[page].1) * self.zoom);
 
-        if self.search.running.is_some() {
+        // Finding text in many pages takes too long to wait for.
+        if self.search.running.is_some() || self.search.open && changed.len() > 20 {
             self.start_search(cx);
         } else if self.search.open {
             let query = self.search_field.read(cx).text().to_string();
