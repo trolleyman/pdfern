@@ -16,6 +16,8 @@ pub(super) struct Picker {
     strength: f32,
     light: f32,
     held: Option<Part>,
+    /// The colour when the mouse button went down.
+    before: Rgb,
     square: Rc<Cell<Point<Pixels>>>,
     strip: Rc<Cell<Point<Pixels>>>,
 }
@@ -73,7 +75,7 @@ impl Viewer {
         {
             let (hue, strength, light) = from_rgb(now);
             self.markup.picker =
-                Some(Picker { chosen, hue, strength, light, held: None, square: Default::default(), strip: Default::default() });
+                Some(Picker { chosen, hue, strength, light, held: None, before: now, square: Default::default(), strip: Default::default() });
             self.color_field.update(cx, |f, cx| f.set_text(number(now), cx));
         }
         cx.notify();
@@ -129,10 +131,18 @@ impl Viewer {
     pub(super) fn close_picker(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(picker) = self.markup.picker.take() else { return false };
         if picker.held.is_some() {
-            self.abandon(cx);
+            if self.is_changing() {
+                self.abandon(cx);
+            } else {
+                self.use_color(picker.chosen, picker.before, cx);
+            }
         }
         cx.notify();
         true
+    }
+
+    pub(super) fn is_dragging_color(&self) -> bool {
+        self.markup.picker.as_ref().is_some_and(|p| p.held.is_some())
     }
 
     pub(super) fn is_picking(&self, chosen: bool) -> bool {
@@ -153,6 +163,7 @@ impl Viewer {
                 .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, _, cx| {
                     if let Some(picker) = &mut this.markup.picker {
                         picker.held = Some(part);
+                        picker.before = to_rgb(picker.hue, picker.strength, picker.light);
                     }
                     this.pick_at(e.position, cx);
                 }))

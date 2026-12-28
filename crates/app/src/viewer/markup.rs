@@ -218,7 +218,7 @@ impl Markup {
             field
         });
         Markup {
-            open: false,
+            open: Settings::of(cx).tools == crate::settings::Tools::Shown,
             tool: None,
             light: LIGHT[2],
             strong: STRONG[1],
@@ -406,6 +406,11 @@ impl Viewer {
                 self.finish_markup(cx);
                 self.markup.tool = None;
             }
+            // The same the next time.
+            let tools = if self.markup.open { crate::settings::Tools::Shown } else { crate::settings::Tools::Hidden };
+            if let Err(e) = Settings::change(cx, |s| s.tools = tools) {
+                self.say(e, cx);
+            }
             cx.notify();
         }
     }
@@ -497,6 +502,12 @@ impl Viewer {
         let (before, draft) = (self.markup.editing.clone(), self.markup.draft.clone());
         self.markup.action = None;
         self.finish_strokes(cx);
+        if text.trim().is_empty() && draft.as_ref().is_some_and(|d| d.old.is_some()) {
+            // Cleared to type something else. Until then the old text stays in the document.
+            self.markup.stop_typing();
+            self.settle(cx);
+            return Some(Typing { editing: before?, text, selection, draft });
+        }
         let written = self.finish_editing(cx);
         self.settle(cx);
         // Nothing typed yet is nowhere in the document, so there it goes on as it was.
@@ -623,6 +634,8 @@ impl Viewer {
         self.abandon(cx);
         self.markup.chosen = None;
         self.markup.cropping = false;
+        // Its page does not have it any more.
+        self.drop_float();
         let Some(document) = &self.document else { return };
         match document.remove_annotation(page, a.id) {
             Ok(new) => self.edit(new, cx),

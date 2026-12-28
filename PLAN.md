@@ -21,16 +21,20 @@ In this order. Finished ones are ticked, and removed with the next release.
 - [x] The logo at the top left, which opens About. A cog for the settings.
 - [x] Icons in the menu of a page
 - [x] Text recognition out of the toolbar, and greyed out when no page is a scan
-- [ ] A review of all of this, then v0.1.1
-- [ ] Plan, to be agreed before building: the signature box, with several signatures, and apart from signing with a certificate
-- [ ] Plan, to be agreed before building: dragging several pages, which go into the stack with a number at the mouse and are hidden until dropped
+- [x] The title after the name of the file, and a click on it to change it. The tools are always there; F6 hides them.
+- [x] A review of all of this
+- [ ] Dragging several pages, as [planned](#plan-dragging-several-pages)
+- [ ] The signature box, as [planned](#plan-signatures)
+- [ ] Smooth scrolling with a mouse wheel, on by default on Linux, with a setting to switch it off
+- [ ] v0.1.1 with everything above
 - [ ] Text boxes: other fonts, bold and italic, also for only the selected part
+- [ ] Huge images: read them a strip at a time and shrink them on the way, so that only what is shown is in memory (`issue19517`)
 - [ ] Signing the installers: SignPath for Windows and an Apple developer account, both of which need the owner of the project
 - [ ] Rename the local folder to `pdfrond`
 
 ### Plan: signatures
 
-Not agreed yet.
+Agreed on 28 December 2026.
 
 - The box starts with the saved signatures as cards, and a card for a new one. A click on one puts it on the page.
 - A new one is drawn or taken from a picture, as two tabs. It is saved with the others, and each can be removed.
@@ -39,7 +43,7 @@ Not agreed yet.
 
 ### Plan: dragging several pages
 
-Not agreed yet. Now the chosen pages stay in the list, only paler, and the line for the new place can be between them.
+Agreed on 28 December 2026. Until now, the chosen pages stay in the list, only paler, and the line for the new place can be between them.
 
 - When the dragging starts, the chosen pages slide to the mouse and leave the list, which closes up
 - At the mouse there is a stack of up to three of them, with their number

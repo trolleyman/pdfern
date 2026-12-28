@@ -97,13 +97,13 @@ def main():
         time.sleep(1)
 
         before = place()
-        bar = at(before[2] // 4, TOOLBAR)
+        bar = at(500, TOOLBAR)
         d.drag(bar, (bar[0] + 30, bar[1] + 25))
         check("the title bar moves the window", place(), lambda p: p[0] > before[0] and p[1] > before[1])
-        d.click(*at(before[2] // 4, TOOLBAR), 2)
+        d.click(*at(500, TOOLBAR), 2)
         time.sleep(0.6)
         check("a double click maximises", d.window()["max"], bool)
-        d.click(*at(before[2] // 4, TOOLBAR), 2)
+        d.click(*at(500, TOOLBAR), 2)
         time.sleep(0.6)
         check("another restores", d.window()["max"], lambda m: not m)
 
@@ -142,7 +142,6 @@ def main():
         time.sleep(1)
         select(1, a, b)
         d.key("ctrl-h")
-        d.key("f6")
         w = d.window()
         # The bar with the tools is in the middle of the space beside the sidebar.
         d.click(*at((200 + w["w"]) / 2 - 32, w["h"] - 35))
@@ -209,6 +208,27 @@ def main():
         check("undo a text box in one step", "turned" in page_text(PAPER, 1, 10 ** 6), False)
         d.stop_app()
 
+        # Cleared to type something else, with saving in between.
+        shutil.copy(ORIGINAL, PAPER)
+        d.start(APP, PAPER)
+        time.sleep(1.5)
+        d.move(*at(600, 500))
+        time.sleep(1)
+        d.key("ctrl-t")
+        d.click(*at(700, 450))
+        d.type("before")
+        d.key("escape")
+        d.click(*at(720, 452))
+        d.key("ctrl-a")
+        d.key("backspace")
+        d.key("ctrl-s")
+        time.sleep(1)
+        d.type("after")
+        d.key("ctrl-s")
+        time.sleep(1)
+        check("saving does not end typing", "after" in page_text(PAPER, 1, 10 ** 6), True)
+        d.stop_app()
+
         # Alt, down to Tools, and its first entry: highlight.
         shutil.copy(ORIGINAL, PAPER)
         d.start(APP, PAPER)
@@ -229,7 +249,6 @@ def main():
         time.sleep(1.5)
         d.move(*at(600, 500))
         time.sleep(1)
-        d.key("f6")
         w = d.window()
         d.click(*at((200 + w["w"]) / 2 + 139, w["h"] - 35))
         middle = (200 + w["w"]) / 2

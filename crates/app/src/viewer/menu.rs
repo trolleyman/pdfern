@@ -63,7 +63,7 @@ fn menus() -> Menus {
         e("width", "Fit width", Document, FitWidth),
         None,
         e("sidebar", "Sidebar", Document, ToggleSidebar),
-        e("markup", "Tools for marking up", Document, Markup),
+        e("markup", "Tools at the bottom", Document, Markup),
     ];
     let go = vec![
         e("up", "First page", Document, FirstPage),

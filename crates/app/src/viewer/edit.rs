@@ -84,6 +84,7 @@ impl Viewer {
 
     /// Starts over with a document that was just opened.
     pub(super) fn reset_versions(&mut self, stamp: Option<platform::Stamp>) {
+        self.scans = None;
         self.versions = Versions { saved: self.document.clone(), stamp, ..Default::default() };
     }
 
@@ -211,6 +212,12 @@ impl Viewer {
             page = stays.unwrap_or(0);
         }
 
+        if changed.iter().any(|p| {
+            let turned = came[*p].is_none_or(|was| new.page_size(*p) != old.page_size(was) || new.page_turn(*p) != old.page_turn(was));
+            turned && self.floats_on(*p)
+        }) {
+            self.drop_float();
+        }
         self.failed.clear();
         self.edits += 1;
         for page in &changed {
@@ -231,6 +238,10 @@ impl Viewer {
             return Some(old);
         }
 
+        self.scans = None;
+        if self.about == Some(about::About::Document) {
+            self.count_scans(cx);
+        }
         // Results of work on the old version no longer count.
         self.generation += 1;
         self.pending.clear();

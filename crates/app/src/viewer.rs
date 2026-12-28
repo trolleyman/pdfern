@@ -212,6 +212,8 @@ pub struct Viewer {
     color_field: Entity<Field>,
     certificate_field: Entity<Field>,
     title_field: Entity<Field>,
+    /// Whether the title is being changed.
+    titling: bool,
     about: Option<about::About>,
     /// How many pages of a version of the document are scans.
     scans: Option<(Arc<Document>, usize)>,
@@ -318,7 +320,7 @@ impl Viewer {
         let page_field = cx.new(|cx| Field::new("", cx));
         let color_field = cx.new(|cx| Field::new("", cx));
         let size_field = cx.new(|cx| Field::new("Size", cx));
-        let title_field = cx.new(|cx| Field::new("No title", cx));
+        let title_field = cx.new(|cx| Field::new("Title", cx));
         let certificate_field = cx.new(|cx| {
             let mut field = Field::new("Password", cx);
             field.masked = true;
@@ -365,6 +367,7 @@ impl Viewer {
             float: None,
             certificate_field,
             title_field,
+            titling: false,
             about: None,
             scans: None,
             licence_scroll: UniformListScrollHandle::new(),
@@ -1867,10 +1870,32 @@ impl Viewer {
     /// The name of the file. Where it is and its title show when the mouse is over it.
     fn file_name(&self) -> Stateful<Div> {
         let path = self.path.as_ref().map(|p| std::path::absolute(p).unwrap_or(p.clone()).to_string_lossy().into_owned());
-        let title = self.document.as_ref().and_then(|d| d.title());
-        let about: Vec<String> = title.into_iter().chain(path).collect();
         let name = div().id("file-name").pl_2().min_w_0().truncate().child(self.name.clone());
-        if about.is_empty() { name } else { name.tooltip(tip(about.join("\n"))) }
+        if let Some(path) = path { name.tooltip(tip(path)) } else { name }
+    }
+
+    /// The title after the name of the file. A click makes it a field.
+    fn document_title(&self, t: Theme, cx: &mut Context<Self>) -> Option<Div> {
+        let title = self.document.as_ref()?.title().filter(|t| !t.trim().is_empty());
+        let row = div().flex().items_center().min_w_0().child(div().px_1().text_color(t.faint).child("\u{b7}"));
+        if self.titling {
+            let field = div().w(px(200.0)).min_w(px(60.0)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+            return Some(row.child(field.child(boxed(&self.title_field, t))));
+        }
+        let shown = div()
+            .id("title")
+            .px_1()
+            .min_w_0()
+            .truncate()
+            .rounded(px(4.0))
+            .hover(|s| s.bg(t.hover))
+            .when(title.is_none(), |d| d.text_color(t.faint))
+            .child(title.unwrap_or("Untitled".into()))
+            .tooltip(tip("Change the title".into()))
+            // The toolbar can also be the title bar, which moves the window.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, window, cx| this.edit_title(window, cx)));
+        Some(row.child(shown))
     }
 
     fn toolbar(&mut self, window: &Window, t: Theme, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1941,6 +1966,7 @@ impl Viewer {
                         })),
                     )
                     .child(self.file_name())
+                    .children(self.document_title(t, cx))
                     .when(self.is_modified(cx), |d| d.child(div().pl_1().flex_none().text_color(t.faint).child("Edited"))),
             )
             .child(
@@ -1979,10 +2005,6 @@ impl Viewer {
                             .on_click(cx.listener(|this, _, _, cx| this.redo(cx))),
                     )
                     .child(between())
-                    .child(
-                        icon_button("markup", "Mark up (F6)", look(self.markup.open), t)
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_markup(cx))),
-                    )
                     .child(
                         icon_button("rotate", "Rotate this page (Ctrl+])", look(false), t)
                             .on_click(cx.listener(|this, _, _, cx| this.rotate(1, cx))),
@@ -2306,6 +2328,7 @@ impl Render for Viewer {
         self.clock += 1;
         // Typing can end in many ways, and its field no longer shows then.
         self.leave_field(window, cx);
+        self.leave_title(window, cx);
         // The key is not kept longer than it is needed.
         if matches!(self.certifying, Some(certificate::Certifying::Placing { .. })) && !self.is_certifying() {
             self.certifying = None;
@@ -2332,7 +2355,7 @@ impl Render for Viewer {
             self.scroll_by(0.0, 0.0);
         }
         self.autoscroll(window);
-        self.update_float();
+        self.update_float(window);
         self.request(cx);
         self.evict(window);
         Bench::tick(self, window, cx);
@@ -2446,7 +2469,11 @@ impl Render for Viewer {
                 this.zoom_to(FULL, this.view.1 / 2.0);
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &Back, _, cx| this.back(cx)))
+            .on_action(cx.listener(|this, _: &Back, _, cx| {
+                // Letting go of Alt is not for the menus.
+                this.alt_since = None;
+                this.back(cx)
+            }))
             .on_action(cx.listener(|this, _: &FitWidth, _, cx| this.fit(cx)))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(cx.listener(|this, _: &LineUp, _, cx| this.nudge(0.0, -60.0, cx)))

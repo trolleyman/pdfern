@@ -32,7 +32,7 @@ impl Viewer {
                     None => Err("the models could not be loaded".into()),
                 };
                 // Not in the middle of dragging something.
-                while this.read_with(cx, |this, _| this.drag.is_some()).unwrap_or(false) {
+                while this.read_with(cx, |this, _| this.drag.is_some() || this.is_dragging_color()).unwrap_or(false) {
                     cx.background_executor().timer(Duration::from_millis(100)).await;
                 }
                 let _ = this.update_in(cx, |this, window, cx| {

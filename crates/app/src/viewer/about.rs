@@ -69,6 +69,15 @@ impl Viewer {
         if what == Some(About::Document) {
             self.finish_markup(cx);
             self.count_scans(cx);
+        }
+        cx.notify();
+    }
+
+    /// Makes the title in the toolbar a field to type in.
+    pub(super) fn edit_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.document.is_some() {
+            self.finish_markup(cx);
+            self.titling = true;
             let title = self.document.as_ref().and_then(|d| d.title()).unwrap_or_default();
             self.title_field.update(cx, |f, cx| {
                 f.set_text(title, cx);
@@ -81,8 +90,23 @@ impl Viewer {
     pub(super) fn title_event(&mut self, _: &Entity<Field>, event: &FieldEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             FieldEvent::Enter { .. } => self.change_title(window, cx),
-            FieldEvent::Escape => self.show_about(None, window, cx),
+            FieldEvent::Escape => {
+                self.titling = false;
+                self.focus.focus(window, cx);
+                cx.notify();
+            }
             _ => {}
+        }
+    }
+
+    /// A press elsewhere is as good as Enter.
+    pub(super) fn leave_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.titling && !self.title_field.read(cx).is_focused(window) {
+            let focus = window.focused(cx);
+            self.change_title(window, cx);
+            if let Some(focus) = focus {
+                focus.focus(window, cx);
+            }
         }
     }
 
@@ -94,7 +118,9 @@ impl Viewer {
                 Err(e) => self.say(format!("Could not change the title: {}", e.0), cx),
             }
         }
-        self.show_about(None, window, cx);
+        self.titling = false;
+        self.focus.focus(window, cx);
+        cx.notify();
     }
 
     /// Rows of the list: a heading and PDFrond, then another heading and everything else.
@@ -156,6 +182,7 @@ impl Viewer {
         let label = |name: &'static str| div().w(px(56.0)).flex_none().text_color(t.faint).child(name);
         let path = self.path.as_ref().map(|p| std::path::absolute(p).unwrap_or(p.clone()));
         let folder = path.as_ref().and_then(|p| p.parent()).map(|p| SharedString::from(p.to_string_lossy().into_owned()));
+        let title = Some(self.document.as_ref().and_then(|d| d.title()).map_or("None".into(), SharedString::from));
         let pages = SharedString::from(self.sizes.len().to_string());
         let scans = self.scan_count();
         let scanned = SharedString::from(match scans {
@@ -164,7 +191,7 @@ impl Viewer {
             Some(1) => "1 page".into(),
             Some(n) => format!("{n} pages"),
         });
-        let facts = [("File", Some(self.name.clone())), ("Folder", folder), ("Pages", Some(pages)), ("Scans", Some(scanned))];
+        let facts = [("File", Some(self.name.clone())), ("Title", title), ("Folder", folder), ("Pages", Some(pages)), ("Scans", Some(scanned))];
         let facts = div().flex().flex_col().gap_1().children(
             facts.into_iter().filter_map(|(name, v)| Some(div().flex().gap_3().child(label(name)).child(div().flex_1().min_w_0().child(v?)))),
         );
@@ -208,7 +235,6 @@ impl Viewer {
             About::Document => Self::panel(t)
                 .child(Self::panel_title("Document"))
                 .child(facts)
-                .child(div().flex().items_center().gap_3().child(label("Title")).child(div().flex_1().child(boxed(&self.title_field, t))))
                 .child(
                     div()
                         .flex()
@@ -220,8 +246,7 @@ impl Viewer {
                             })))
                         })
                         .child(div().flex_1())
-                        .child(close("title-cancel", "Cancel", false, None))
-                        .child(text_button("title-change", "Save title", true, t).on_click(cx.listener(|this, _, window, cx| this.change_title(window, cx)))),
+                        .child(close("document-close", "Close", true, None))
                 ),
         };
         Some(Self::over_pages().id("about").child(panel))

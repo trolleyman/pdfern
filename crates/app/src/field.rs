@@ -87,6 +87,15 @@ impl Placed {
         places.iter().min_by(|a, b| f32::from(a.1 - at.x).abs().total_cmp(&f32::from(b.1 - at.x).abs())).map_or(0, |p| p.0)
     }
 
+    /// The first or last place on the row of a character.
+    fn edge(&self, index: usize, end: bool) -> usize {
+        let row = self.find(index).0;
+        let Some(places) = self.rows.get(row) else { return 0 };
+        let goes_on = self.rows.get(row + 1).and_then(|r| r.first()).map(|p| p.0) == places.last().map(|p| p.0);
+        let last = places.len().saturating_sub(if goes_on && places.len() > 1 { 2 } else { 1 });
+        places.get(if end { last } else { 0 }).map_or(0, |p| p.0)
+    }
+
     fn rects(&self, range: Range<usize>) -> Vec<Bounds<Pixels>> {
         let mut out = vec![];
         for (i, places) in self.rows.iter().enumerate() {
@@ -399,6 +408,9 @@ impl Field {
 
     /// The row the cursor is in, from edge to edge.
     fn row_edge(&self, end: bool) -> usize {
+        if let Some(guide) = &self.guide {
+            return guide.edge(self.cursor_offset(), end).min(self.content.len());
+        }
         let all = if end { self.content.len() } else { 0 };
         let Some(layout) = self.last_layout.as_ref().filter(|_| self.multiline) else { return all };
         let y = layout.position(self.cursor_offset()).y + layout.row / 2.0;
@@ -890,6 +902,9 @@ impl Render for Field {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
+            // From the menus.
+            .on_action(cx.listener(|this, _: &crate::viewer::CopyText, window, cx| this.copy(&Copy, window, cx)))
+            .on_action(cx.listener(|this, _: &crate::viewer::SelectAll, window, cx| this.select_all(&SelectAll, window, cx)))
             .when(self.guide.is_none(), |d| {
                 d.cursor(CursorStyle::IBeam)
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
@@ -935,6 +950,10 @@ mod tests {
         assert_eq!(guide.index(point(px(12.0), px(-5.0))), 1);
         assert_eq!(guide.index(point(px(4.0), px(99.0))), 6);
         assert_eq!(guide.rects(1..4).len(), 2);
+        assert_eq!([guide.edge(1, false), guide.edge(1, true), guide.edge(4, false), guide.edge(4, true)], [0, 2, 3, 5]);
+        // From right to left.
+        let back = Placed { rows: vec![row(&[(0, 20.0), (2, 10.0), (4, 0.0)])], row: px(12.0) };
+        assert_eq!([back.edge(2, false), back.edge(2, true)], [0, 4]);
         assert_eq!(Placed { rows: vec![], row: px(12.0) }.index(point(px(4.0), px(4.0))), 0);
     }
 }

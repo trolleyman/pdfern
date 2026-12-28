@@ -6,6 +6,9 @@ use pdfrond_pdf::{Annotation, Kind, Show};
 /// Something larger, in pixels, takes too long to draw for each movement of the mouse.
 const LARGEST: f32 = 6.0e6;
 
+/// How long the zoom has to stay the same before a picture is drawn again.
+const SETTLE: std::time::Duration = std::time::Duration::from_millis(150);
+
 pub(super) struct Float {
     page: usize,
     /// Which one the page leaves out. A text box that is still being typed is on no page yet.
@@ -17,6 +20,10 @@ pub(super) struct Float {
     scale: f32,
     /// How far it was moved since it was drawn, in points.
     by: markup::Spot,
+    /// How much larger it is than when it was drawn.
+    grown: (f32, f32),
+    /// Another scale to draw it at, and since when that is wanted.
+    wanted: Option<(f32, Instant)>,
     /// Whether an edge of the page cuts it off.
     cut: bool,
     shown: Annotation,
@@ -28,13 +35,26 @@ impl Float {
         let image = self.image.clone()?;
         let size = |v: u32| if self.scale == zoom * pixels { px(v as f32 / pixels) } else { px(v as f32 / self.scale * zoom) };
         let [x, y, w, h] = self.area;
-        let (left, top) = (size(x) + px(self.by.0 * zoom), size(y) + px(self.by.1 * zoom));
-        Some(img(image).absolute().left(left).top(top).w(size(w)).h(size(h)).object_fit(ObjectFit::Fill))
+        // Growing starts from the top left of what it covers.
+        let place = |v: u32, from: f32, by: f32, grown: f32| {
+            let from = px(from * zoom);
+            from + (size(v) - from) * grown + px(by * zoom)
+        };
+        let left = place(x, self.shown.rect[0], self.by.0, self.grown.0);
+        let top = place(y, self.shown.rect[1], self.by.1, self.grown.1);
+        let (w, h) = (size(w) * self.grown.0, size(h) * self.grown.1);
+        Some(img(image).absolute().left(left).top(top).w(w).h(h).object_fit(ObjectFit::Fill))
     }
 
     pub(super) fn into_image(self) -> Option<Arc<RenderImage>> {
         self.image
     }
+}
+
+/// Whether a picture differs only in place and size. Large photos take too long to draw at each size on the way.
+fn only_grew(a: &Annotation, b: &Annotation) -> bool {
+    let near = |a: f32, b: f32| (a - b).abs() < 0.02;
+    (a.kind, b.kind) == (Kind::Picture, Kind::Picture) && a.shape.crop == b.shape.crop && near(a.shape.angle, b.shape.angle)
 }
 
 /// Whether two states of something differ in nothing but their place.
@@ -78,7 +98,7 @@ impl Viewer {
     }
 
     /// Follows what is chosen. Called before each frame.
-    pub(super) fn update_float(&mut self) {
+    pub(super) fn update_float(&mut self, window: &mut Window) {
         let scale = self.zoom * self.pixels;
         let wanted = self.to_float().filter(|(page, _, a, _)| {
             let [w, h] = [a.rect[2] - a.rect[0], a.rect[3] - a.rect[1]].map(|v| v * scale);
@@ -90,14 +110,35 @@ impl Viewer {
         let Some((page, id, now, version)) = wanted else { return };
         let begins = self.float.is_none();
         if let Some(float) = &mut self.float
+            && float.scale != scale
+            && now.kind == Kind::Picture
+            && Arc::ptr_eq(&float.version, &version)
+        {
+            // Not at each step of zooming.
+            let since = float.wanted.filter(|w| w.0 == scale).map_or_else(Instant::now, |w| w.1);
+            if since.elapsed() < SETTLE {
+                float.wanted = Some((scale, since));
+                window.request_animation_frame();
+                return;
+            }
+        }
+        if let Some(float) = &mut self.float
             && float.scale == scale
         {
             let still = !self.markup.is_dragging();
-            if Arc::ptr_eq(&float.version, &version) && (still && float.by == (0.0, 0.0) || !still) {
+            if Arc::ptr_eq(&float.version, &version) && (!still || float.by == (0.0, 0.0) && float.grown == (1.0, 1.0)) {
                 return;
             }
             if !still && !float.cut && looks_same(&float.shown, &now) {
                 float.by = (now.rect[0] - float.shown.rect[0], now.rect[1] - float.shown.rect[1]);
+                float.version = version;
+                return;
+            }
+            if !still && only_grew(&float.shown, &now) {
+                let was = float.shown.rect;
+                let grown = |a: usize| (now.rect[a + 2] - now.rect[a]) / (was[a + 2] - was[a]).max(0.01);
+                float.grown = (grown(0), grown(1));
+                float.by = (now.rect[0] - was[0], now.rect[1] - was[1]);
                 float.version = version;
                 return;
             }
@@ -113,7 +154,7 @@ impl Viewer {
             Some(Arc::new(RenderImage::new([image::Frame::new(image::RgbaImage::from_raw(r.width, r.height, r.rgba)?)])))
         };
         let image = draw();
-        let new = Float { page, id, image, area, scale, by: (0.0, 0.0), cut, shown: now, version };
+        let new = Float { page, id, image, area, scale, by: (0.0, 0.0), grown: (1.0, 1.0), wanted: None, cut, shown: now, version };
         let old = self.float.replace(new);
         self.retired.extend(old.and_then(Float::into_image));
         if begins && id.is_some() {
