@@ -255,7 +255,7 @@ impl Viewer {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{calendar, written_date};
 
     #[test]
     fn dates_are_right() {

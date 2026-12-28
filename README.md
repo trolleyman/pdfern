@@ -24,8 +24,8 @@ For the web, run `scripts/build-web-app.sh` (needs the `wasm-bindgen` command, v
 | 6 | OCR | Built, being reviewed. Letters of English only. |
 | 7 | Moving text and images around on a page | Built, being reviewed |
 | 8 | Certificate signatures | Built, being reviewed |
-| 9 | Installers and the web release, with GitHub Actions making the releases | Not started |
-| 10 | A writeup for trolleyman.org/projects, with the web version on a sub page of that site | Not started |
+| 9 | Installers and the web release, with GitHub Actions making the releases, and screenshots here | Not started |
+| 10 | A writeup for trolleyman.org/projects, with the features and screenshots, and the web version on a sub page of that site | Not started |
 
 A phone version may come later.
 
