@@ -16,8 +16,8 @@ What is done, what comes next, and why things are the way they are. For what PDF
 | 6 | OCR | Done on Linux and the web, for English |
 | 7 | Moving text and images around on a page | Done on Linux |
 | 8 | Certificate signatures | Done on Linux |
-| 9 | Installers and the web release, with GitHub Actions making the releases, and screenshots in the README | In progress |
-| 10 | A writeup for trolleyman.org/projects, with the features and screenshots, and the web version on a sub page of that site | Not started |
+| 9 | Installers and the web release, with GitHub Actions making the releases, and screenshots in the README | Installers build for Linux, Windows and macOS. Not released yet. |
+| 10 | A writeup for trolleyman.org/projects, with the features and screenshots, and the web version on a sub page of that site | Written, not published |
 
 A phone version may come later.
 
@@ -51,7 +51,7 @@ in `scripts/test-desktop.py`, the others were tried once:
   A picture that is opened by itself is saved as a PDF. Poppler draws a cropped and turned picture in the same way.
 - Filling in forms: typing (Tab goes to the next field), ticking boxes, choosing from lists, and undoing that. Fields that
   belong together change together, on every page. Scripts in forms, such as sums, do not run. Poppler shows the saved forms alike.
-- Changing the pages in the sidebar: dragging them to another place, choosing several with Ctrl or Shift, and turning, deleting
+- Changing the pages in the sidebar: dragging them to another place, where the others make room, choosing several with Ctrl or Shift, and turning, deleting
   or adding pages with the right mouse button or the plus below the last page. A PDF or picture dropped on the sidebar should be
   added there too, but that was not tried. Pages that are deleted no longer show, but what they contained can stay in the file.
 - Moving the text and pictures that are part of a page, with the last tool for marking up: a click takes a paragraph, a double
@@ -77,7 +77,7 @@ searching have been tried.
 
 ### Not tried or missing
 
-- KDE. macOS and Windows have not been built at all, and printing only shows a message there.
+- KDE, macOS and Windows. The installers for the last two build, but nobody has started them, and printing only shows a message there.
 - In the browser: the print dialog (headless Chrome crashes when it prints any PDF), saving, and the warning about unsaved changes.
 - East Asian text without its own font uses the system's fonts, which the web build can not do.
 - On the web, text boxes and forms only show the letters of Western European languages, as browsers do not share their fonts.
@@ -113,6 +113,11 @@ searching have been tried.
 - `crates/bench`: compares rendering with hayro and Poppler.
 - `crates/wasm` and `web`: the earlier plain web viewer, now replaced by `crates/app` and kept only for comparison.
 - `scripts/fetch-corpus.sh`: downloads the test PDFs, which are not in git.
+
+## Releasing
+
+Push a tag like `v0.1.0`. GitHub Actions then makes the installers and a draft release, and puts the web version on GitHub Pages,
+which trolleyman.org shows at `/pdfern/`. The draft has to be published by hand.
 
 ## Testing
 
