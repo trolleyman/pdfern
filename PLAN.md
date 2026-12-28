@@ -38,6 +38,8 @@ In this order. Finished ones are ticked, and removed with the next release.
 - [x] The sidebar glides to the page in view. The title is edited in place. No page number or zoom without a document.
 - [x] Huge images: read a strip at a time and shrunk on the way, so that hardly more than what is shown is in memory. `issue19517`
   takes 0.2 GB rather than 9 when its page fits the window. Not JPEGs, whose decoder can not do that.
+- [x] Alt+Left also goes back after Home, End, a page number and a click on a thumbnail, not only after links and bookmarks. Alt+Right
+  goes forward again. Buttons for both, which a setting hides.
 - [ ] Signing the installers: SignPath for Windows and an Apple developer account, both of which need the owner of the project
 - [ ] Rename the local folder to `pdfrond`
 
@@ -56,8 +58,6 @@ Asked for on 28 December 2026, not started and not in any order yet.
   confirmed: the other way would be to choose and move those by themselves.
 - [ ] Ctrl+A chooses all pages when one is chosen in the sidebar
 - [ ] A setting so that Home and End do not go to the start and end of the document
-- [ ] Maybe: Ctrl+U takes back movements in the document, as Ctrl+Z does changes, such as after Home, End or a jump to a page. Alt+Left already
-  goes back after links and bookmarks, and could learn the rest. Ctrl+U is for underlining now, which would need another key.
 - [ ] Go > To page, as another way to the number in the toolbar
 - [ ] Keys in tooltips look like keys, rather than `(Cmd+F)` as text
 - [ ] Shapes: rectangles, also with round corners, ovals and maybe more, with a colour and width for the line and a colour for the inside

@@ -92,7 +92,9 @@ impl Viewer {
         self.stale_texts = self.texts.keys().copied().collect();
         self.search.hits = std::mem::take(&mut self.search.hits).into_iter().filter_map(|(p, h)| Some((*to.get(&p)?, h))).collect();
         self.search.current = self.search.current.and_then(|(p, i)| Some((*to.get(&p)?, i)));
-        self.history = self.history.iter().filter_map(|(p, y)| Some((*to.get(p)?, *y))).collect();
+        for places in [&mut self.history, &mut self.future] {
+            *places = places.iter().filter_map(|(p, y)| Some((*to.get(p)?, *y))).collect();
+        }
         self.picked.pages = self.picked.pages.iter().filter_map(|p| to.get(p).copied()).collect();
     }
 
@@ -445,7 +447,7 @@ impl Viewer {
             // It was only a click.
             self.picked.pages = BTreeSet::from([page]);
             self.done_with_sidebar();
-            return self.go_to(page, cx);
+            return self.jump(|this| this.go_to(page, cx));
         };
         if !self.over_thumbs() {
             self.put_pages_back(cx);

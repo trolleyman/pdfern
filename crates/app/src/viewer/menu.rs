@@ -15,6 +15,7 @@ enum Needs {
     Redo,
     Changes,
     Place,
+    Return,
     Scans,
 }
 
@@ -74,6 +75,7 @@ fn menus() -> Menus {
         e("down", "Last page", Document, LastPage),
         None,
         e("left", "Back", Place, Back),
+        e("right", "Forward", Return, Forward),
     ];
     let tools = vec![
         e("highlight", "Highlight", Document, Highlight),
@@ -189,6 +191,7 @@ impl Viewer {
             // Until they are counted, there may be some.
             Needs::Scans => open && self.recognition.is_none() && self.scan_count() != Some(0),
             Needs::Place => open && !self.history.is_empty(),
+            Needs::Return => open && !self.future.is_empty(),
         }
     }
 

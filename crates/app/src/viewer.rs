@@ -17,7 +17,7 @@ use crate::field::{Field, FieldEvent, Placed};
 use crate::frame;
 use crate::touch::{self, Hold};
 use crate::platform::{self, Chosen};
-use crate::settings::{Acceleration, Appearance, SIDEBAR_WIDTH, SIDEBAR_WIDTHS, Settings, Sidebar, Smooth, Zoom};
+use crate::settings::{Acceleration, Appearance, History, SIDEBAR_WIDTH, SIDEBAR_WIDTHS, Settings, Sidebar, Smooth, Zoom};
 use crate::style::{Look, Theme, bind, boxed, icon_button, options, text_button, tip};
 use gpui::{prelude::FluentBuilder, *};
 use pdfrond_pdf::{Bookmark, Document, Link, PageText, Target};
@@ -34,7 +34,7 @@ actions!(
     pdfrond,
     [
         Open, Print, Find, FindNext, FindPrevious, CopyText, SelectAll, ZoomIn, ZoomOut, ActualSize, FitWidth, ToggleSidebar,
-        LineUp, LineDown, ScrollLeft, ScrollRight, PageUp, PageDown, FirstPage, LastPage, Dismiss, Close, Back, ShowSettings,
+        LineUp, LineDown, ScrollLeft, ScrollRight, PageUp, PageDown, FirstPage, LastPage, Dismiss, Close, Back, Forward, ShowSettings,
         Highlight, Underline, TextBox, Markup, PastePicture, Remove, Save, SaveAs, Undo, Redo, RotateRight, RotateLeft, Confirm,
         ShowAbout, ShowLicences, ShowSource, ShowDocument, Recognize, AddSignature, SignWithCertificate,
         Bold, Italic, Hide, HideOthers, ShowAll, Minimize, ZoomWindow, FullScreen
@@ -59,7 +59,7 @@ pub fn keys(cx: &App) -> Vec<KeyBinding> {
         Some("Pages"), "secondary-c" CopyText, "secondary-a" SelectAll, "up" LineUp, "down" LineDown,
         "left" ScrollLeft, "right" ScrollRight, "pageup" PageUp, "pagedown" PageDown, "shift-space" PageUp,
         "space" PageDown, "home" FirstPage, "end" LastPage, "secondary-home" FirstPage, "secondary-end" LastPage,
-        "escape" Dismiss, "alt-left" Back, "secondary-z" Undo, "secondary-shift-z" Redo, "secondary-y" Redo, "enter" Confirm,
+        "escape" Dismiss, "alt-left" Back, "alt-right" Forward, "secondary-z" Undo, "secondary-shift-z" Redo, "secondary-y" Redo, "enter" Confirm,
         "secondary-u" Underline, "secondary-v" PastePicture, "delete" Remove, "backspace" Remove,
     ]);
     // On a Mac, Cmd+H hides the app, or the browser.
@@ -335,6 +335,8 @@ pub struct Viewer {
     pressed_link: Option<(Link, Point<Pixels>)>,
     /// Where the view was before each jump, as a page and the points above the view on it.
     history: Vec<(usize, f32)>,
+    /// And where it was before going back.
+    future: Vec<(usize, f32)>,
     /// A file being dragged over the window.
     dropping: Option<PathBuf>,
     /// When the view last scrolled because of a selection past its edge.
@@ -467,6 +469,7 @@ impl Viewer {
             over_link: None,
             pressed_link: None,
             history: vec![],
+            future: vec![],
             dropping: None,
             autoscrolled: None,
             bench: None,
@@ -622,6 +625,7 @@ impl Viewer {
         self.over_link = None;
         self.pressed_link = None;
         self.history.clear();
+        self.future.clear();
         self.unfolded = (0..bookmarks.len()).filter(|i| bookmarks[*i].open).collect();
         self.show_bookmarks &= !bookmarks.is_empty();
         self.bookmarks = bookmarks;
@@ -889,17 +893,38 @@ impl Viewer {
         }
     }
 
-    fn remember_place(&mut self) {
+    /// The page at the top of the view, and the points above the view on it.
+    fn place_now(&self) -> (usize, f32) {
         let page = self.page_at(self.scroll.1);
-        self.picked.active = false;
-        self.history.push((page, (self.scroll.1 - self.top(page)) / self.zoom));
+        (page, (self.scroll.1 - self.top(page)) / self.zoom)
+    }
+
+    /// Goes somewhere else, and remembers from where, if it was not there already.
+    fn jump(&mut self, go: impl FnOnce(&mut Self)) {
+        if self.sizes.is_empty() {
+            return;
+        }
+        let (place, before) = (self.place_now(), self.scroll.1);
+        go(self);
+        if (self.scroll.1 - before).abs() < 1.0 {
+            return;
+        }
+        self.future.clear();
+        self.history.push(place);
         if self.history.len() > 100 {
             self.history.remove(0);
         }
     }
 
-    fn back(&mut self, cx: &mut Context<Self>) {
-        if let Some((page, above)) = self.history.pop() {
+    /// Goes to where the view was before the last jump, or else forward again.
+    fn back(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if self.sizes.is_empty() {
+            return;
+        }
+        let now = self.place_now();
+        let (from, to) = if forward { (&mut self.future, &mut self.history) } else { (&mut self.history, &mut self.future) };
+        if let Some((page, above)) = from.pop() {
+            to.push(now);
             self.scroll_to(self.scroll.0, self.top(page) + above * self.zoom);
             cx.notify();
         }
@@ -909,12 +934,12 @@ impl Viewer {
         match target {
             Target::Address(address) => cx.open_url(address),
             Target::Page(page, height) if *page < self.sizes.len() => {
-                self.remember_place();
-                match height {
+                self.picked.active = false;
+                self.jump(|this| match height {
                     // A little space above, so that the heading does not touch the toolbar.
-                    Some(y) if *y > 0.0 => self.scroll_to(self.scroll.0, self.top(*page) + y * self.zoom - GAP),
-                    _ => self.go_to(*page, cx),
-                }
+                    Some(y) if *y > 0.0 => this.scroll_to(this.scroll.0, this.top(*page) + y * this.zoom - GAP),
+                    _ => this.go_to(*page, cx),
+                });
                 cx.notify();
             }
             Target::Page(..) => {}
@@ -1659,7 +1684,7 @@ impl Viewer {
             FieldEvent::Tab { .. } => {}
             FieldEvent::Enter { .. } => {
                 if let Ok(page) = self.page_field.read(cx).text().trim().parse::<usize>() {
-                    self.go_to(page.clamp(1, self.sizes.len().max(1)) - 1, cx);
+                    self.jump(|this| this.go_to(page.clamp(1, this.sizes.len().max(1)) - 1, cx));
                 }
                 self.focus.focus(window, cx);
             }
@@ -2102,6 +2127,15 @@ impl Viewer {
                     .children(frame::buttons(true, window, t, cx, close.clone()))
                     // macOS has them in its menu bar.
                     .when(!cfg!(target_os = "macos"), |d| d.child(self.menu_button(t, cx)))
+                    .when(wide && Settings::of(cx).history == History::Shown, |d| d
+                        .child(
+                            icon_button("left", "Back (Alt+Left)", able(!self.history.is_empty()), t)
+                                .on_click(cx.listener(|this, _, _, cx| this.back(false, cx))),
+                        )
+                        .child(
+                            icon_button("right", "Forward (Alt+Right)", able(!self.future.is_empty()), t)
+                                .on_click(cx.listener(|this, _, _, cx| this.back(true, cx))),
+                        ))
                     .child(
                         icon_button("sidebar", "Sidebar (F4)", look(self.shows_sidebar()), t)
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
@@ -2267,10 +2301,12 @@ impl Viewer {
         };
         let small = self.is_small();
         let row = |name: &'static str, options: Div| {
-            div().flex().items_center().child(div().w(px(if small { 112.0 } else { 150.0 })).flex_none().child(name)).child(options.flex_1())
+            // With an id, as several rows have options of the same name.
+            div().id(name).flex().items_center().child(div().w(px(if small { 112.0 } else { 150.0 })).flex_none().child(name)).child(options.flex_1())
         };
         let now = Settings::of(cx).clone();
-        let (appearance, zoom, sidebar, smooth, acceleration) = (change.clone(), change.clone(), change.clone(), change.clone(), change);
+        let (appearance, zoom, sidebar, history, smooth, acceleration) =
+            (change.clone(), change.clone(), change.clone(), change.clone(), change.clone(), change);
         let panel = div()
             .id("settings-panel")
             .w(px(440.0))
@@ -2299,6 +2335,7 @@ impl Viewer {
             .child(row("Appearance", options(Appearance::ALL, now.appearance, t, move |v, _, cx| appearance(cx, &|s| s.appearance = v))))
             .child(row("Zoom on opening", options(Zoom::ALL, now.zoom, t, move |v, _, cx| zoom(cx, &|s| s.zoom = v))))
             .child(row("Sidebar at start", options(Sidebar::ALL, now.sidebar, t, move |v, _, cx| sidebar(cx, &|s| s.sidebar = v))))
+            .child(row("Back and forward", options(History::ALL, now.history, t, move |v, _, cx| history(cx, &|s| s.history = v))))
             // macOS smooths by itself.
             .when(!cfg!(target_os = "macos"), |d| {
                 d.child(row("Smooth scrolling", options(Smooth::ALL, now.smooth, t, move |v, _, cx| smooth(cx, &|s| s.smooth = v))))
@@ -2684,7 +2721,11 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &Back, _, cx| {
                 // Letting go of Alt is not for the menus.
                 this.alt_since = None;
-                this.back(cx)
+                this.back(false, cx)
+            }))
+            .on_action(cx.listener(|this, _: &Forward, _, cx| {
+                this.alt_since = None;
+                this.back(true, cx)
             }))
             .on_action(cx.listener(|this, _: &FitWidth, _, cx| this.fit(cx)))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
@@ -2694,8 +2735,8 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &ScrollRight, _, cx| this.nudge(60.0, 0.0, cx)))
             .on_action(cx.listener(|this, _: &PageUp, _, cx| this.nudge(0.0, -(this.view.1 - 40.0), cx)))
             .on_action(cx.listener(|this, _: &PageDown, _, cx| this.nudge(0.0, this.view.1 - 40.0, cx)))
-            .on_action(cx.listener(|this, _: &FirstPage, _, cx| this.nudge(0.0, f32::MIN, cx)))
-            .on_action(cx.listener(|this, _: &LastPage, _, cx| this.nudge(0.0, f32::MAX, cx)))
+            .on_action(cx.listener(|this, _: &FirstPage, _, cx| this.jump(|this| this.nudge(0.0, f32::MIN, cx))))
+            .on_action(cx.listener(|this, _: &LastPage, _, cx| this.jump(|this| this.nudge(0.0, f32::MAX, cx))))
             .on_action(cx.listener(|this, _: &ShowSettings, window, cx| this.toggle_settings(window, cx)))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
                 if this.versions.asking.is_some() {
