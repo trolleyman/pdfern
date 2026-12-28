@@ -29,7 +29,7 @@ To build from source, install [Rust](https://rustup.rs) and run:
 
     cargo run --release -p pdfrond-app -- file.pdf
 
-Debian and Ubuntu also need `libfontconfig-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev`.
+Debian and Ubuntu also need `libfontconfig-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev`. macOS needs Xcode.
 
 For the web version, run `scripts/build-web-app.sh` and serve `dist/web`.
 

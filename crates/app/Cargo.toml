@@ -10,10 +10,6 @@ description = "Fast, open source, local-first PDF editor for desktop and web"
 name = "pdfrond"
 path = "src/main.rs"
 
-[features]
-# On macOS, compiles the shaders when the app starts, so that building does not need Xcode's Metal toolchain.
-runtime-shaders = ["gpui_platform/runtime_shaders"]
-
 [dependencies]
 gpui = { version = "0.3", default-features = false, features = ["font-kit", "wayland", "x11"] }
 # Without `multithreaded` the web build works on stable Rust, but renders on the main thread.
@@ -41,6 +37,8 @@ url = "2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
+# Compiles the shaders when the app starts, so that building does not need Xcode's Metal toolchain, a large download.
+gpui_platform = { version = "0.3", default-features = false, features = ["runtime_shaders"] }
 dispatch2 = "0.3"
 futures-channel = "0.3"
 futures-util = { version = "0.3", default-features = false }
