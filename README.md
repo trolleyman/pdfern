@@ -19,11 +19,11 @@ For the web, run `scripts/build-web-app.sh` (needs the `wasm-bindgen` command, v
 | 1 | Viewer: open, thumbnails, bookmarks, links, search, select and copy, passwords, printing, settings | Done on Linux |
 | 2 | Saving PDFs, with undo | Done on Linux |
 | 3 | Marking up: see [below](#step-3-in-parts) | Done on Linux |
-| 4 | Filling in forms (AcroForm; the older XFA format is left out) | In progress |
+| 4 | Filling in forms (AcroForm; the older XFA format is left out) | Built, being reviewed |
 | 5 | Moving, deleting and rotating pages, appending other PDFs | Not started |
 | 6 | OCR, as an optional download | Not started |
 | 7 | Moving text and images around on a page | Not started |
-| 8 | Certificate signatures | Not started; not yet confirmed that this is wanted |
+| 8 | Certificate signatures | Not started; confirmed, comes after step 7 |
 | 9 | Installers and the web release | Not started |
 
 A phone version may come later.
@@ -56,6 +56,8 @@ in `scripts/test-desktop.py`, the others were tried once:
 - Marking up (F6): highlights, comments, text boxes, drawings and pictures, changing and removing them, and undoing that.
   Any colour can be chosen. A signature is kept on the computer, in a file that only its user can read.
   A picture that is opened by itself is saved as a PDF. Poppler draws a cropped and turned picture in the same way.
+- Filling in forms: typing (Tab goes to the next field), ticking boxes, choosing from lists, and undoing that. Fields that
+  belong together change together, on every page. Scripts in forms, such as sums, do not run. Poppler shows the saved forms alike.
 - Settings (Ctrl+,): light, dark or system appearance, the zoom on opening, whether the sidebar shows at the start,
   and whether the graphics card is used (Linux)
 - High density screens
@@ -99,7 +101,7 @@ searching have been tried.
 
 - `crates/pdf`: the library. Parsing, decryption, fonts, colour, rendering, and text for selecting and searching
   (`words.rs`), links and bookmarks (`links.rs`), and saving (`save.rs`).
-- `crates/app`: the app. `viewer.rs` is the window, `viewer/edit.rs` undo and saving, `field.rs` the text field, `platform.rs` files and printing,
+- `crates/app`: the app. `viewer.rs` is the window, `viewer/edit.rs` undo and saving, `viewer/forms.rs` forms, `field.rs` the text field, `platform.rs` files and printing,
   `style.rs` colours and buttons, `frame.rs` the window's title bar and edges, `settings.rs` the settings, `bench.rs` the `--bench` option.
 - `crates/bench`: compares rendering with hayro and Poppler.
 - `crates/wasm` and `web`: the earlier plain web viewer, now replaced by `crates/app` and kept only for comparison.
