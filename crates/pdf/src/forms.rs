@@ -652,7 +652,7 @@ impl Document {
                         let hex: String = bytes.iter().map(|b| format!("{b:02X}")).collect();
                         let _ = writeln!(out, "BT /F {size:.3} Tf {x:.3} {base:.3} Td <{hex}> Tj ET");
                     }
-                    Run::Outline(path, _) => draw_outline(&mut out, path, size / 1000.0, x, base),
+                    Run::Outline(path, _, _) => draw_outline(&mut out, path, size / 1000.0, x, base),
                 }
                 x += run.width();
             }

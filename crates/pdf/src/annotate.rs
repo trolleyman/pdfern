@@ -106,6 +106,8 @@ pub struct Annotation {
     pub faces: Vec<(usize, Face)>,
     /// Of the lines of a drawing.
     pub width: f32,
+    /// From 0 for invisible to 1.
+    pub opacity: f32,
     /// The file asks not to change it.
     pub locked: bool,
     /// The file asks not to change what it says.
@@ -137,10 +139,24 @@ pub struct Face {
     pub family: Family,
     pub bold: bool,
     pub italic: bool,
+    /// Instead of the colour of the text box.
+    pub color: Option<Rgb>,
 }
 
 impl Face {
+    /// How many fonts there are.
     const COUNT: usize = 12;
+
+    /// The font and the colour as one number, for the file.
+    fn code(self) -> i64 {
+        let color = self.color.map_or(0, |[r, g, b]| 1 << 24 | (r as i64) << 16 | (g as i64) << 8 | b as i64);
+        color << 4 | self.number() as i64
+    }
+
+    fn from_code(n: i64) -> Face {
+        let color = (n >> 4 & 1 << 24 != 0).then(|| [n >> 20, n >> 12, n >> 4].map(|v| v as u8));
+        Face { color, ..Face::from_number((n & 15) as usize) }
+    }
 
     fn number(self) -> usize {
         self.family as usize * 4 + self.bold as usize * 2 + self.italic as usize
@@ -148,7 +164,7 @@ impl Face {
 
     fn from_number(n: usize) -> Face {
         let family = [Family::Sans, Family::Serif, Family::Mono][(n / 4).min(2)];
-        Face { family, bold: n & 2 != 0, italic: n & 1 != 0 }
+        Face { family, bold: n & 2 != 0, italic: n & 1 != 0, color: None }
     }
 
     /// The name of the standard font.
@@ -199,6 +215,8 @@ pub enum New<'a> {
     /// The height is what the text needs, whatever the shape says.
     Text { shape: Shape, text: &'a str, faces: &'a [(usize, Face)], size: f32, color: Rgb },
     Drawing { strokes: &'a [Vec<(f32, f32)>], width: f32, color: Rgb },
+    /// The same, but what is below shows through as with a highlight.
+    Marker { strokes: &'a [Vec<(f32, f32)>], width: f32, color: Rgb },
     Picture { shape: Shape, picture: &'a Picture },
 }
 
@@ -211,6 +229,8 @@ pub enum Change<'a> {
     /// Of the lines of a drawing.
     Width(f32),
     Color(Rgb),
+    /// From 0 for invisible to 1.
+    Opacity(f32),
     /// Moves anything.
     Move(f32, f32),
     /// Moves, turns, resizes and crops text boxes, pictures and drawings, as far as each can.
@@ -472,7 +492,27 @@ impl<'a> Edit<'a> {
     }
 
     /// An appearance drawn right on the page.
+    /// Makes what is drawn as see-through as the annotation is, and blends it as that says.
+    fn with_state(&self, annotation: &Dict, content: &str, mut resources: Dict) -> (String, Dict) {
+        let file = &self.document.file;
+        let opacity = file.get(annotation, "CA").num().filter(|v| (0.0..1.0).contains(v));
+        let multiply = file.get(annotation, "BM").name() == Some("Multiply");
+        if resources.has("ExtGState") || opacity.is_none() && !multiply {
+            return (content.into(), resources);
+        }
+        let mut state = Dict::default();
+        if let Some(v) = opacity {
+            state.0.extend([("CA".into(), Object::Real(v)), ("ca".into(), Object::Real(v))]);
+        }
+        if multiply {
+            state.0.insert("BM".into(), name("Multiply"));
+        }
+        resources.0.insert("ExtGState".into(), Object::Dict(Arc::new(dict([("G", Object::Dict(state.into()))]))));
+        (format!("/G gs {content}"), resources)
+    }
+
     fn draw_flat(&mut self, annotation: &mut Dict, content: &str, resources: Dict, rect: [f32; 4]) {
+        let (content, resources) = self.with_state(annotation, content, resources);
         let form = dict([
             ("Type", name("XObject")),
             ("Subtype", name("Form")),
@@ -484,6 +524,7 @@ impl<'a> Edit<'a> {
 
     /// An appearance in a box that can be turned. In it, the origin is the bottom left before cropping, and `full` its size.
     fn draw_box(&mut self, annotation: &mut Dict, content: &str, resources: Dict, shape: &Shape, extra: Vec<(&str, Object)>) {
+        let (content, resources) = self.with_state(annotation, content, resources);
         let [l, t, r, b] = shape.crop;
         let full = (shape.size.0 / (r - l), shape.size.1 / (b - t));
         let bbox = [l * full.0, (1.0 - b) * full.1, r * full.0, (1.0 - t) * full.1];
@@ -575,7 +616,13 @@ impl<'a> Edit<'a> {
              4 6 l 2.6 6 1.5 7.1 1.5 8.5 c 1.5 16 l 1.5 17.4 2.6 18.5 4 18.5 c b
              5.5 15 m 14.5 15 l 5.5 12.2 m 14.5 12.2 l 5.5 9.4 m 11 9.4 l S"
         );
-        let form = dict([("Type", name("XObject")), ("Subtype", name("Form")), ("BBox", numbers([0.0, 0.0, ICON, ICON]))]);
+        let (content, resources) = self.with_state(annotation, &content, Dict::default());
+        let form = dict([
+            ("Type", name("XObject")),
+            ("Subtype", name("Form")),
+            ("BBox", numbers([0.0, 0.0, ICON, ICON])),
+            ("Resources", Object::Dict(resources.into())),
+        ]);
         // Viewers hang it from its top left corner, upright however the page is turned.
         let (x, y) = self.to_page(at);
         self.set_appearance(annotation, compressed(form, content.as_bytes()), [x, y - ICON, x + ICON, y]);
@@ -584,10 +631,7 @@ impl<'a> Edit<'a> {
     fn drawing(&mut self, annotation: &mut Dict, strokes: &[Vec<(f32, f32)>], width: f32, color: Rgb) {
         let strokes: Vec<Vec<(f32, f32)>> = strokes.iter().map(|s| s.iter().map(|p| self.to_page(*p)).collect()).collect();
         let [r, g, b] = fraction(color);
-        // Pens of other programs can be see-through.
-        let opacity = self.document.file.get(annotation, "CA").num().filter(|v| (0.0..1.0).contains(v));
-        let start = if opacity.is_some() { "/G gs " } else { "" };
-        let mut content = format!("{start}{r:.3} {g:.3} {b:.3} RG {width:.3} w 1 J 1 j\n");
+        let mut content = format!("{r:.3} {g:.3} {b:.3} RG {width:.3} w 1 J 1 j\n");
         let mut style = self.document.file.get(annotation, "BS").dict().cloned().unwrap_or_default();
         if self.document.file.get(&style, "S").name() == Some("D") {
             let dashes = self.document.file.numbers(style.raw("D"));
@@ -634,15 +678,12 @@ impl<'a> Edit<'a> {
         annotation.0.insert("InkList".into(), Object::Array(list.into()));
         style.0.insert("W".into(), Object::Real(width as f64));
         annotation.0.insert("BS".into(), Object::Dict(style.into()));
-        let resources = opacity.map(|v| {
-            let state = dict([("CA", Object::Real(v)), ("ca", Object::Real(v))]);
-            dict([("ExtGState", Object::Dict(Arc::new(dict([("G", Object::Dict(state.into()))]))))])
-        });
-        self.draw_flat(annotation, &content, resources.unwrap_or_default(), [a - width, b - width, c + width, d + width]);
+        self.draw_flat(annotation, &content, Dict::default(), [a - width, b - width, c + width, d + width]);
     }
 
     fn text(&mut self, annotation: &mut Dict, shape: Shape, text: &str, faces: &[(usize, Face)], size: f32, color: Rgb) {
         let faces = Face::tidy(faces, text.len());
+        let looks = looks(&faces);
         let lines = lay_out_faces(self.document, &faces, text, size, shape.size.0 - 2.0 * PADDING);
         // One with a background does not shrink around the text.
         let high = 2.0 * PADDING + lines.len() as f32 * size * LINE;
@@ -675,6 +716,15 @@ impl<'a> Edit<'a> {
         let _ = writeln!(content, "{r:.3} {g:.3} {b:.3} rg");
         let align = self.document.text_align(annotation, text);
         // The plain one also goes into the appearance string.
+        let mut painted = color;
+        let mut paint = |content: &mut String, face: Face| {
+            let wanted = face.color.unwrap_or(color);
+            if wanted != painted {
+                let [r, g, b] = fraction(wanted);
+                let _ = writeln!(content, "{r:.3} {g:.3} {b:.3} rg");
+                painted = wanted;
+            }
+        };
         let mut used = [false; Face::COUNT];
         used[0] = true;
         for (i, line) in lines.iter().enumerate() {
@@ -683,16 +733,19 @@ impl<'a> Edit<'a> {
             let mut x = PADDING + (shape.size.0 - 2.0 * PADDING - long).max(0.0) * align;
             for run in line {
                 match run {
-                    Run::Text(bytes, width, face) => {
-                        used[*face] = true;
-                        let _ = write!(content, "BT /{} {size:.3} Tf {x:.3} {base:.3} Td <", resource(*face));
+                    Run::Text(bytes, width, look) => {
+                        let face = looks[*look].number();
+                        used[face] = true;
+                        paint(&mut content, looks[*look]);
+                        let _ = write!(content, "BT /{} {size:.3} Tf {x:.3} {base:.3} Td <", resource(face));
                         bytes.iter().for_each(|b| {
                             let _ = write!(content, "{b:02X}");
                         });
                         content.push_str("> Tj ET\n");
                         x += width;
                     }
-                    Run::Outline(path, width) => {
+                    Run::Outline(path, width, look) => {
+                        paint(&mut content, looks[*look]);
                         draw_outline(&mut content, path, size / 1000.0, x, base);
                         x += width;
                     }
@@ -708,8 +761,8 @@ impl<'a> Edit<'a> {
         // Where each begins and which it is, after the length of the text that this is for.
         annotation.0.remove("PdfrondFaces");
         if !faces.is_empty() {
-            let numbers = faces.iter().flat_map(|(at, face)| [*at, face.number()]);
-            let numbers = std::iter::once(text.len()).chain(numbers).map(|n| Object::Int(n as i64)).collect();
+            let numbers = faces.iter().flat_map(|(at, face)| [*at as i64, face.code()]);
+            let numbers = std::iter::once(text.len() as i64).chain(numbers).map(Object::Int).collect();
             annotation.0.insert("PdfrondFaces".into(), Object::Array(Arc::new(numbers)));
         }
         annotation.0.insert("Contents".into(), string(text));
@@ -755,16 +808,16 @@ fn standard_font(face: Face) -> Dict {
 
 /// Part of a line of a text box, and its width.
 pub(crate) enum Run {
-    /// With the number of the face, for text boxes.
+    /// Last, which of the looks it has, for text boxes.
     Text(Vec<u8>, f32, usize),
     /// A character that the standard font lacks, drawn as a shape.
-    Outline(Option<Arc<tiny_skia::Path>>, f32),
+    Outline(Option<Arc<tiny_skia::Path>>, f32, usize),
 }
 
 impl Run {
     pub(crate) fn width(&self) -> f32 {
         match self {
-            Run::Text(_, w, _) | Run::Outline(_, w) => *w,
+            Run::Text(_, w, _) | Run::Outline(_, w, _) => *w,
         }
     }
 }
@@ -783,7 +836,7 @@ fn measured(font: &Font, c: char, size: f32) -> (Run, f32) {
         Some(b) => (Run::Text(vec![b], 0.0, 0), width(&[b])),
         // How letters join only shows once it is known which are on a line.
         None => match text_width(c) {
-            Some(advance) => (Run::Outline(None, 0.0), advance * size / 1000.0),
+            Some(advance) => (Run::Outline(None, 0.0, 0), advance * size / 1000.0),
             None => (Run::Text(vec![b'?'], 0.0, 0), width(b"?")),
         },
     }
@@ -817,7 +870,21 @@ pub(crate) fn lay_out(document: &Document, font: &Dict, text: &str, size: f32, w
 
 /// The same with the faces of a text box.
 fn lay_out_faces(document: &Document, faces: &[(usize, Face)], text: &str, size: f32, width: f32) -> Vec<Vec<Run>> {
-    break_lines(&face_fonts(document), &|at| Face::at(faces, at).number(), text, size, width)
+    let looks = looks(faces);
+    let fonts: Vec<Font> = looks.iter().map(|l| Font::new(&document.file, &standard_font(*l))).collect();
+    let look = |at| looks.iter().position(|l| *l == Face::at(faces, at)).unwrap_or(0);
+    break_lines(&fonts, &look, text, size, width)
+}
+
+/// All the faces there are, each once. The first is the plain one.
+fn looks(faces: &[(usize, Face)]) -> Vec<Face> {
+    let mut looks = vec![Face::default()];
+    for (_, face) in faces {
+        if !looks.contains(face) {
+            looks.push(*face);
+        }
+    }
+    looks
 }
 
 /// The fonts of all faces, by their number.
@@ -825,7 +892,7 @@ fn face_fonts(document: &Document) -> Vec<Font> {
     (0..Face::COUNT).map(|n| Font::new(&document.file, &standard_font(Face::from_number(n)))).collect()
 }
 
-/// `face` tells which of the fonts is for the character at a byte of the text.
+/// `face` tells which look the character at a byte of the text has. There is a font for each.
 fn break_lines(fonts: &[Font], face: &dyn Fn(usize) -> usize, text: &str, size: f32, width: f32) -> Vec<Vec<Run>> {
     let mut lines = vec![];
     let mut from = 0;
@@ -871,7 +938,7 @@ fn break_lines(fonts: &[Font], face: &dyn Fn(usize) -> usize, text: &str, size: 
                         *width += w;
                     }
                     (_, Run::Text(bytes, ..)) => line.push(Run::Text(bytes, w, face)),
-                    (_, Run::Outline(path, _)) => line.push(Run::Outline(path, w)),
+                    (_, Run::Outline(path, ..)) => line.push(Run::Outline(path, w, face)),
                 }
             }
             lines.push(line);
@@ -918,8 +985,8 @@ fn visual_line(line: &[(char, usize)], base: unicode_bidi::Level, size: f32, byt
         for (_, c, face) in places.iter().filter(|p| run.contains(&p.0)) {
             let standard = win_ansi_byte(*c).is_some();
             match parts.last_mut() {
-                // Others look the same with every face, and have to stay together to join.
-                Some((kind, now, part)) if *kind == standard && (!standard || now == face) => part.push(*c),
+                // Letters of others only join within a part, so one in several colours looks a little different.
+                Some((kind, now, part)) if *kind == standard && now == face => part.push(*c),
                 _ => parts.push((standard, *face, (*c).into())),
             }
         }
@@ -930,7 +997,7 @@ fn visual_line(line: &[(char, usize)], base: unicode_bidi::Level, size: f32, byt
             if !standard {
                 for glyph in shaped(&part, backwards) {
                     match glyph {
-                        Some((path, width)) => out.push(Run::Outline(path, width * size / 1000.0)),
+                        Some((path, width)) => out.push(Run::Outline(path, width * size / 1000.0, face)),
                         None => byte(b'?', face, &mut out),
                     }
                 }
@@ -1101,10 +1168,10 @@ impl Document {
 
     /// The faces of a text box. None if another program changed what it says since.
     fn faces(&self, annotation: &Dict, text: &str) -> Vec<(usize, Face)> {
-        let numbers: Vec<usize> = self.file.numbers(annotation.raw("PdfrondFaces")).iter().map(|n| *n as usize).collect();
+        let numbers: Vec<i64> = self.file.numbers(annotation.raw("PdfrondFaces")).iter().map(|n| *n as i64).collect();
         match numbers.split_first() {
-            Some((length, faces)) if *length == text.len() => {
-                let faces: Vec<_> = faces.chunks_exact(2).map(|f| (f[0], Face::from_number(f[1]))).collect();
+            Some((length, faces)) if *length == text.len() as i64 => {
+                let faces: Vec<_> = faces.chunks_exact(2).map(|f| (f[0] as usize, Face::from_code(f[1]))).collect();
                 if faces.is_sorted_by_key(|f| f.0) { Face::tidy(&faces, text.len()) } else { vec![] }
             }
             _ => vec![],
@@ -1172,6 +1239,7 @@ impl Document {
             color,
             text_size,
             width: if kind == Kind::Drawing { self.strokes(page, a).1 } else { 0.0 },
+            opacity: self.file.get(a, "CA").num().map_or(1.0, |v| v.clamp(0.0, 1.0)) as f32,
             locked: flags & 0b1100_0000 != 0,
             fixed_text: flags & 0b10_0100_0000 != 0,
         })
@@ -1259,11 +1327,14 @@ impl Document {
                 edit.text(&mut a, shape, text, faces, size, color);
                 a
             }
-            New::Drawing { strokes, width, color } => {
+            New::Drawing { strokes, width, color } | New::Marker { strokes, width, color } => {
                 if !can_draw(strokes, width) {
                     return Err(invalid());
                 }
                 let mut a = edit.base("Ink", color);
+                if matches!(new, New::Marker { .. }) {
+                    a.0.insert("BM".into(), name("Multiply"));
+                }
                 edit.drawing(&mut a, strokes, width, color);
                 a
             }
@@ -1327,8 +1398,15 @@ impl Document {
                 }
                 edit.drawing(&mut a, &strokes, width, now.color);
             }
-            Change::Color(color) => {
-                if now.kind != Kind::Text {
+            Change::Color(_) | Change::Opacity(_) => {
+                let color = if let Change::Color(color) = change { color } else { now.color };
+                if let Change::Opacity(v) = change {
+                    if v < 1.0 {
+                        a.0.insert("CA".into(), numbers([v.max(0.0)]).array().map_or(Object::Null, |v| v[0].clone()));
+                    } else {
+                        a.0.remove("CA");
+                    }
+                } else if now.kind != Kind::Text {
                     a.0.insert("C".into(), numbers(fraction(color)));
                 }
                 match now.kind {
@@ -1354,6 +1432,13 @@ impl Document {
                         }
                     }
                     Kind::Comment => edit.comment_icon(&mut a, (now.rect[0], now.rect[1]), color),
+                    Kind::Picture if matches!(change, Change::Opacity(_)) => {
+                        let (mut inner, unit) = self.inner(edit.page, &a, now.rect).ok_or_else(missing)?;
+                        if !matches!(inner, Object::Ref(..)) {
+                            inner = edit.add(inner);
+                        }
+                        edit.boxed(&mut a, inner, unit, &now.shape);
+                    }
                     Kind::Drawing => {
                         let (strokes, width) = self.strokes(edit.page, &a);
                         if !can_draw(&strokes, width) {
@@ -1675,13 +1760,14 @@ mod tests {
     #[test]
     fn faces_stay_with_their_text() {
         let bold = Face { bold: true, ..Face::default() };
-        let mono = Face { family: Family::Mono, bold: false, italic: true };
+        let mono = Face { family: Family::Mono, italic: true, color: Some([1, 0, 254]), ..Face::default() };
         assert_eq!(Face::tidy(&[(0, Face::default()), (3, bold), (3, mono), (5, mono), (9, bold)], 9), [(3, mono)]);
         let faces = Face::set(&[], 2..5, 9, |f| Face { bold: true, ..f });
         assert_eq!(faces, [(2, bold), (5, Face::default())]);
         assert_eq!(Face::set(&faces, 0..9, 9, |f| Face { bold: false, ..f }), []);
         for n in 0..Face::COUNT {
-            assert_eq!(Face::from_number(n).number(), n);
+            let face = Face { color: (n % 2 == 0).then_some([n as u8, 255, 0]), ..Face::from_number(n) };
+            assert_eq!((Face::from_number(n).number(), Face::from_code(face.code())), (n, face));
         }
 
         let shape = Shape { center: (100.0, 50.0), size: (160.0, 10.0), ..Shape::new([0.0; 4]) };
@@ -1699,6 +1785,27 @@ mod tests {
         let page = page.change_annotation(0, id, Change::TextSize(12.0)).unwrap();
         let page = Document::open(page.save()).unwrap();
         assert_eq!(page.annotations(0)[id].faces, faces);
+    }
+
+    #[test]
+    fn opacity_and_markers() {
+        let strokes = [vec![(20.0, 50.0), (100.0, 50.0)]];
+        let yellow = [255, 255, 0];
+        let (page, id) = blank(0).annotate(0, New::Drawing { strokes: &strokes, width: 10.0, color: RED }).unwrap();
+        assert_eq!((page.annotations(0)[id].opacity, pixel(&page, 60.0, 50.0)), (1.0, RED));
+        let half = page.change_annotation(0, id, Change::Opacity(0.5)).unwrap();
+        let [r, g, _] = pixel(&half, 60.0, 50.0);
+        assert!(half.annotations(0)[id].opacity == 0.5 && r > 230 && (135..150).contains(&g), "{r} {g}");
+        // It stays with other changes, and can go again.
+        let blue = half.change_annotation(0, id, Change::Color([0, 0, 255])).unwrap();
+        assert!((120..136).contains(&pixel(&blue, 60.0, 50.0)[0]));
+        let whole = blue.change_annotation(0, id, Change::Opacity(1.0)).unwrap();
+        assert_eq!(pixel(&whole, 60.0, 50.0), [0, 0, 255]);
+        // What is below a marker shows through.
+        let (page, id) = whole.annotate(0, New::Marker { strokes: &strokes, width: 10.0, color: yellow }).unwrap();
+        assert_eq!(pixel(&page, 60.0, 50.0), [0, 0, 0]);
+        let page = page.change_annotation(0, id, Change::Width(20.0)).unwrap();
+        assert_eq!((pixel(&page, 60.0, 50.0), pixel(&page, 60.0, 58.0)), ([0, 0, 0], yellow));
     }
 
     #[test]

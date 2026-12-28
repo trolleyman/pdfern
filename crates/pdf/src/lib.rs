@@ -79,6 +79,8 @@ pub enum Show {
     Without(usize),
     /// Nothing else, not even paper.
     Only(usize),
+    /// Only what lies above this one, and no paper either.
+    Above(usize),
 }
 
 /// One version of a document. Changing it makes a new version, which shares most of its memory with this one.
@@ -263,7 +265,7 @@ impl Document {
         run.page(page);
         let warnings = run.warnings.into_iter().collect();
         let mut rgba = run.canvas.map(Pixmap::take).unwrap_or_default();
-        if let Show::Only(_) = show {
+        if let Show::Only(_) | Show::Above(_) = show {
             for p in rgba.chunks_exact_mut(4).filter(|p| !matches!(p[3], 0 | 255)) {
                 let alpha = p[3] as u32;
                 p[..3].iter_mut().for_each(|v| *v = (*v as u32 * 255 / alpha).min(255) as u8);

@@ -1849,6 +1849,7 @@ impl Viewer {
         // One of an older version may only cover a part.
         let detail = self.details.get_mut(&page).map(bitmap);
         let float = self.float.as_ref().filter(|_| self.floats_on(page)).and_then(|f| f.draw(zoom, pixels));
+        let above = self.float.as_ref().filter(|_| self.floats_on(page)).and_then(|f| f.draw_above(zoom, pixels));
         let mut markup = self.draw_markup(page, t);
         markup.extend(self.draw_arranging(page, t));
         markup.extend(self.draw_certifying(page, t));
@@ -1861,7 +1862,8 @@ impl Viewer {
             .h(px(h))
             .bg(white())
             .shadow_md()
-            .child(div().absolute().size_full().overflow_hidden().children(below).children(whole).children(detail).children(float).children(fields).children(marks))
+            .child(div().absolute().size_full().overflow_hidden().children(below).children(whole).children(detail).children(float)
+            .children(above).children(fields).children(marks))
             .children(markup)
     }
 

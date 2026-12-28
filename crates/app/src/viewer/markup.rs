@@ -4,13 +4,13 @@ use std::time::Duration;
 use pdfrond_pdf::{Annotation, Change, Face, Family, Kind, LINE, Mark, New, PADDING, Picture, Rgb, Shape, TextRow};
 
 /// Colours to choose from, in the order of the rainbow. As many of each kind, so that the bar keeps its width.
-type Palette = [Rgb; 7];
-/// For highlights and comments, over text: pink, orange, yellow, green, turquoise, blue and purple.
+type Palette = [Rgb; 8];
+/// For highlights and comments, over text: red, pink, orange, yellow, green, turquoise, blue and purple.
 const LIGHT: Palette =
-    [[255, 176, 200], [255, 192, 120], [255, 214, 10], [155, 226, 138], [140, 226, 216], [156, 208, 255], [208, 184, 255]];
-/// For text and lines: black, red, orange, yellow, green, blue and purple.
+    [[255, 150, 140], [255, 176, 200], [255, 192, 120], [255, 214, 10], [155, 226, 138], [140, 226, 216], [156, 208, 255], [208, 184, 255]];
+/// For text and lines: black, white, red, orange, yellow, green, blue and purple.
 const STRONG: Palette =
-    [[26, 26, 26], [211, 48, 47], [232, 116, 20], [240, 190, 0], [46, 125, 79], [31, 95, 191], [122, 63, 160]];
+    [[26, 26, 26], [255, 255, 255], [211, 48, 47], [232, 116, 20], [240, 190, 0], [46, 125, 79], [31, 95, 191], [122, 63, 160]];
 /// Looks like the Helvetica that text boxes are saved with, and has the same widths.
 const TEXT_FONT: &str = if cfg!(target_os = "macos") {
     "Helvetica"
@@ -80,11 +80,14 @@ struct Draft {
     place: Option<Shape>,
     size: f32,
     color: Rgb,
+    opacity: f32,
     /// What it said when `faces` last fitted it.
     text: String,
     faces: Vec<(usize, Face)>,
     /// For what is typed next, if that was chosen with nothing selected.
     next_face: Option<Face>,
+    /// The part of the text that is selected, as of the last frame.
+    selected: std::ops::Range<usize>,
     /// Whether it says nothing. Then a letter stands in for the text, to know how high it is.
     blank: bool,
     now: Annotation,
@@ -98,7 +101,9 @@ impl Draft {
     fn put(&self, document: &Document, text: &str) -> Result<(Document, usize), pdfrond_pdf::Error> {
         let (page, size, color) = (self.page, self.size, self.color);
         let Some(old) = &self.old else {
-            return document.annotate(page, New::Text { shape: self.place.unwrap_or(self.now.shape), text, faces: &self.faces, size, color });
+            let shape = self.place.unwrap_or(self.now.shape);
+            let new = document.annotate(page, New::Text { shape, text, faces: &self.faces, size, color })?;
+            return see_through(new, page, self.opacity);
         };
         let mut new = document.change_annotation(page, old.id, Change::Styled(text, &self.faces))?;
         if size != old.text_size {
@@ -106,6 +111,9 @@ impl Draft {
         }
         if color != old.color {
             new = new.change_annotation(page, old.id, Change::Color(color))?;
+        }
+        if self.opacity != old.opacity {
+            new = new.change_annotation(page, old.id, Change::Opacity(self.opacity))?;
         }
         if let Some(shape) = self.place {
             new = new.change_annotation(page, old.id, Change::Shape(shape))?;
@@ -116,7 +124,7 @@ impl Draft {
     fn differs(&self, text: &str) -> bool {
         match &self.old {
             None => !text.trim().is_empty(),
-            Some(old) => old.text != text || self.place.is_some_and(|p| p != old.shape) || (self.size, self.color) != (old.text_size, old.color) || self.faces != old.faces,
+            Some(old) => old.text != text || self.place.is_some_and(|p| p != old.shape) || (self.size, self.color, self.opacity) != (old.text_size, old.color, old.opacity) || self.faces != old.faces,
         }
     }
 
@@ -146,17 +154,50 @@ impl Draft {
     }
 }
 
+/// Makes something that was just added see-through.
+fn see_through((document, id): (Document, usize), page: usize, opacity: f32) -> Result<(Document, usize), pdfrond_pdf::Error> {
+    if opacity >= 1.0 { Ok((document, id)) } else { Ok((document.change_annotation(page, id, Change::Opacity(opacity))?, id)) }
+}
+
+/// A drawing that is not on its page yet.
+struct Strokes {
+    page: usize,
+    lines: Vec<Vec<Spot>>,
+    /// How many times it changed.
+    changes: u64,
+    look: Ink,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Ink {
+    width: f32,
+    color: Rgb,
+    opacity: f32,
+    /// What is below shows through.
+    marker: bool,
+}
+
+impl Ink {
+    /// How the app itself draws it. It can not blend like a marker, so for that moment it only lets some through.
+    fn shown(self) -> Hsla {
+        color(self.color).opacity(self.opacity * if self.marker { 0.7 } else { 1.0 })
+    }
+}
+
 /// What a number in one of the bars is for.
 #[derive(Clone, Copy, PartialEq)]
 enum Measure {
     Text,
     Pen,
+    /// The highlighter where there is no text.
+    Marker,
 }
 
 impl Measure {
     fn choices(self) -> &'static [f32] {
         match self {
             Measure::Text => &[8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 24.0, 32.0, 48.0, 72.0, 96.0],
+            Measure::Marker => &[6.0, 8.0, 10.0, 12.0, 14.0, 18.0, 24.0, 32.0, 48.0],
             Measure::Pen => &[0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 24.0],
         }
     }
@@ -164,7 +205,7 @@ impl Measure {
     fn limits(self) -> (f32, f32) {
         match self {
             Measure::Text => (1.0, 400.0),
-            Measure::Pen => (0.25, 100.0),
+            Measure::Pen | Measure::Marker => (0.25, 100.0),
         }
     }
 }
@@ -194,7 +235,9 @@ pub(super) struct TextLook {
 
 /// What was just added to a page, which does not show it yet.
 pub(super) enum Kept {
-    Strokes(Vec<Vec<Spot>>, f32, Rgb),
+    Strokes(Vec<Vec<Spot>>, Ink),
+    /// Lines of text that were marked, and which way they run.
+    Marks(Mark, Vec<[f32; 4]>, u8, Ink),
     Text(TextLook, String),
     Float(float::Float),
 }
@@ -213,16 +256,19 @@ pub(super) struct Markup {
     pub(super) tool: Option<Tool>,
     light: Rgb,
     strong: Rgb,
+    /// How opaque each of them is.
+    light_opacity: f32,
+    strong_opacity: f32,
     pub(super) picker: Option<super::color::Picker>,
     text_size: f32,
     face: Face,
     pen: f32,
+    marker: f32,
     /// Page and id.
     chosen: Option<(usize, usize)>,
     cropping: bool,
     action: Option<Action>,
-    /// A drawing not yet added to its page, and how many times it changed.
-    strokes: Option<(usize, Vec<Vec<Spot>>, u64)>,
+    strokes: Option<Strokes>,
     field: Entity<Field>,
     /// With the page, the number of the edit, and the frames since the page shows it.
     kept: Vec<(usize, u64, u8, Kept)>,
@@ -255,12 +301,15 @@ impl Markup {
         Markup {
             open: Settings::of(cx).tools == crate::settings::Tools::Shown,
             tool: None,
-            light: LIGHT[2],
-            strong: STRONG[1],
+            light: LIGHT[3],
+            strong: STRONG[2],
+            light_opacity: 1.0,
+            strong_opacity: 1.0,
             picker: None,
             text_size: 12.0,
             face: Face::default(),
             pen: 2.0,
+            marker: 14.0,
             chosen: None,
             cropping: false,
             action: None,
@@ -321,6 +370,10 @@ impl Markup {
 
     fn color(&self, tool: Tool) -> Rgb {
         if Self::is_light(tool) { self.light } else { self.strong }
+    }
+
+    fn opacity(&self, tool: Tool) -> f32 {
+        if Self::is_light(tool) { self.light_opacity } else { self.strong_opacity }
     }
 
     fn is_light(tool: Tool) -> bool {
@@ -420,8 +473,8 @@ impl Viewer {
         }
     }
 
-    fn add(&mut self, page: usize, new: New, cx: &mut Context<Self>) -> Option<usize> {
-        match self.document.as_ref()?.annotate(page, new) {
+    fn add(&mut self, page: usize, new: New, opacity: f32, cx: &mut Context<Self>) -> Option<usize> {
+        match self.document.as_ref()?.annotate(page, new).and_then(|new| see_through(new, page, opacity)) {
             Ok((document, id)) => {
                 self.edit(document, cx);
                 Some(id)
@@ -477,6 +530,8 @@ impl Viewer {
         let color = self.markup.color(Tool::Mark(mark));
         let mut new: Option<Document> = None;
         let mut last_one = None;
+        let mut shown = vec![];
+        let look = Ink { width: 0.0, color, opacity: self.markup.opacity(Tool::Mark(mark)), marker: mark == Mark::Highlight };
         // One for each page, but a single step to undo.
         for page in from.0..=to.0 {
             let text = self.texts.get(&page).cloned().unwrap_or_else(|| document.page_text(page).into());
@@ -485,16 +540,19 @@ impl Viewer {
                 continue;
             }
             let last = new.as_ref().unwrap_or(&document);
-            match last.annotate(page, New::Mark { mark, parts: &parts, turn: text.turn(), color }) {
+            let opacity = self.markup.opacity(Tool::Mark(mark));
+            match last.annotate(page, New::Mark { mark, parts: &parts, turn: text.turn(), color }).and_then(|new| see_through(new, page, opacity)) {
                 Ok((marked, id)) => {
                     new = Some(marked);
                     last_one = Some((page, id));
+                    shown.push((page, Kept::Marks(mark, parts, text.turn(), look)));
                 }
                 Err(e) => return self.say(failed(e), cx),
             }
         }
         if let Some(new) = new {
             self.edit(new, cx);
+            shown.into_iter().for_each(|(page, marks)| self.keep_until_drawn(page, marks));
             if self.markup.tool.is_none() {
                 // Its bar has the colours.
                 self.markup.chosen = last_one;
@@ -749,9 +807,9 @@ impl Viewer {
 
     fn start_draft(&mut self, page: usize, old: Option<Annotation>, now: Annotation, window: &mut Window, cx: &mut Context<Self>) {
         let editing = old.as_ref().map_or(Editing::NewText(page), |a| Editing::Text(page, a.id));
-        let (size, color, text, faces) = (now.text_size, now.color, now.text.clone(), now.faces.clone());
+        let (size, color, opacity, text, faces) = (now.text_size, now.color, now.opacity, now.text.clone(), now.faces.clone());
         let next_face = old.is_none().then_some(self.markup.face);
-        self.markup.draft = Some(Draft { page, old, place: None, size, color, text: text.clone(), faces, next_face, blank: false, now, version: None, rows: vec![] });
+        self.markup.draft = Some(Draft { page, old, place: None, size, color, opacity, text: text.clone(), faces, next_face, selected: 0..0, blank: false, now, version: None, rows: vec![] });
         self.start_editing(editing, text, window, cx);
         self.redraft(cx);
         if self.markup.draft.as_ref().is_some_and(|d| d.version.is_none()) {
@@ -774,7 +832,7 @@ impl Viewer {
         });
         match made {
             Ok((rows, Some(now), new)) => {
-                draft.now = Annotation { text_size: draft.size, color: draft.color, ..now };
+                draft.now = Annotation { text_size: draft.size, color: draft.color, opacity: draft.opacity, ..now };
                 draft.rows = rows;
                 draft.version = Some(new.into());
                 self.guide_typing(cx);
@@ -876,7 +934,7 @@ impl Viewer {
             }
             Editing::NewComment(page, at) if !blank => {
                 let color = self.markup.light;
-                let id = self.add(page, New::Comment { at, text: text.trim_end(), color }, cx)?;
+                let id = self.add(page, New::Comment { at, text: text.trim_end(), color }, self.markup.light_opacity, cx)?;
                 Some(Editing::Comment(page, id))
             }
             Editing::Comment(page, id) => {
@@ -922,10 +980,12 @@ impl Viewer {
     // Drawing
 
     fn finish_strokes(&mut self, cx: &mut Context<Self>) {
-        if let Some((page, strokes, _)) = self.markup.strokes.take() {
-            let (width, color) = (self.markup.pen, self.markup.strong);
-            if self.add(page, New::Drawing { strokes: &strokes, width, color }, cx).is_some() {
-                self.keep_until_drawn(page, Kept::Strokes(strokes, width, color));
+        if let Some(Strokes { page, lines, look, .. }) = self.markup.strokes.take() {
+            let Ink { width, color, opacity, marker } = look;
+            let strokes = &lines;
+            let new = if marker { New::Marker { strokes, width, color } } else { New::Drawing { strokes, width, color } };
+            if self.add(page, new, opacity, cx).is_some() {
+                self.keep_until_drawn(page, Kept::Strokes(lines, look));
             }
         }
     }
@@ -952,7 +1012,7 @@ impl Viewer {
     pub(super) fn add_chosen(&mut self, page: usize, new: New, cx: &mut Context<Self>) {
         self.finish_markup(cx);
         self.markup.tool = None;
-        self.markup.chosen = self.add(page, new, cx).map(|id| (page, id));
+        self.markup.chosen = self.add(page, new, 1.0, cx).map(|id| (page, id));
     }
 
     /// Where something of this size goes: the page, the middle of what is visible, and how much smaller it has to be.
@@ -1067,11 +1127,11 @@ impl Viewer {
     pub(super) fn drop_drag(&mut self, cx: &mut Context<Self>) {
         let was = self.drag.take();
         if let Some(Action::Draw) = self.markup.action.take()
-            && let Some((_, strokes, changed)) = &mut self.markup.strokes
+            && let Some(strokes) = &mut self.markup.strokes
         {
-            strokes.pop();
-            *changed += 1;
-            if strokes.is_empty() {
+            strokes.lines.pop();
+            strokes.changes += 1;
+            if strokes.lines.is_empty() {
                 self.markup.strokes = None;
             }
         }
@@ -1124,7 +1184,7 @@ impl Viewer {
         }
         self.form_menu = None;
         let was_editing = self.markup.editing.is_some();
-        if self.markup.tool != Some(Tool::Draw) || self.markup.strokes.as_ref().is_some_and(|(on, ..)| *on != page) {
+        if self.markup.tool != Some(Tool::Draw) || self.markup.strokes.as_ref().is_some_and(|s| s.page != page) {
             let (tool, cropping, chosen) = (self.markup.tool, self.markup.cropping, self.markup.chosen);
             self.finish_markup(cx);
             self.markup.tool = tool;
@@ -1135,6 +1195,15 @@ impl Viewer {
         let inside = (0.0..=w).contains(&x) && (0.0..=h).contains(&y);
         let on_comment = self.annotations(page).iter().any(|a| a.kind == Kind::Comment && a.contains((x, y)));
         match self.markup.tool {
+            Some(Tool::Mark(Mark::Highlight)) if inside && e.click_count == 1 && !self.is_over_text(page, (x, y)) => {
+                self.markup.chosen = None;
+                let look = Ink { width: self.markup.marker, color: self.markup.light, opacity: self.markup.light_opacity, marker: true };
+                self.markup.strokes = Some(Strokes { page, lines: vec![vec![(x, y)]], changes: 0, look });
+                self.markup.action = Some(Action::Draw);
+                self.drag = Some(Drag::Markup);
+                cx.notify();
+                return true;
+            }
             Some(Tool::Mark(mark)) => {
                 self.markup.chosen = None;
                 if e.click_count > 2
@@ -1186,9 +1255,10 @@ impl Viewer {
                 return true;
             }
             Some(Tool::Draw) if inside => {
-                let strokes = self.markup.strokes.get_or_insert_with(|| (page, vec![], 0));
-                strokes.1.push(vec![(x, y)]);
-                strokes.2 += 1;
+                let look = Ink { width: self.markup.pen, color: self.markup.strong, opacity: self.markup.strong_opacity, marker: false };
+                let strokes = self.markup.strokes.get_or_insert_with(|| Strokes { page, lines: vec![], changes: 0, look });
+                strokes.lines.push(vec![(x, y)]);
+                strokes.changes += 1;
                 self.markup.action = Some(Action::Draw);
                 self.drag = Some(Drag::Markup);
                 cx.notify();
@@ -1278,8 +1348,8 @@ impl Viewer {
         match &mut self.markup.action {
             Some(Action::Draw) => {
                 let zoom = self.zoom;
-                let Some((on, strokes, _)) = &mut self.markup.strokes else { return };
-                let Some(stroke) = strokes.last_mut().filter(|_| *on == page) else { return };
+                let Some(Strokes { page: on, lines, .. }) = &mut self.markup.strokes else { return };
+                let Some(stroke) = lines.last_mut().filter(|_| *on == page) else { return };
                 let (w, h) = self.sizes[page];
                 let p = (x.clamp(0.0, w), y.clamp(0.0, h));
                 // Points closer than this only add noise.
@@ -1382,6 +1452,7 @@ impl Viewer {
                     text_size: self.markup.text_size,
                     faces: vec![],
                     width: 0.0,
+                    opacity: self.markup.strong_opacity,
                     locked: false,
                     fixed_text: false,
                 };
@@ -1400,12 +1471,21 @@ impl Viewer {
             Some(_) if self.markup.draft.is_some() => {}
             Some(Action::Draw) => {
                 // Added once there is a pause, so that a word or signature is one drawing.
-                let Some((_, _, changed)) = self.markup.strokes else { return };
+                let Some(strokes) = &self.markup.strokes else { return };
+                if strokes.look.marker {
+                    // Each is one of its own, and a click without moving makes none.
+                    if strokes.lines.iter().all(|l| l.len() < 2) {
+                        self.markup.strokes = None;
+                        return cx.notify();
+                    }
+                    return self.finish_strokes(cx);
+                }
+                let changed = strokes.changes;
                 let pause = cx.background_executor().timer(PAUSE);
                 cx.spawn(async move |this, cx| {
                     pause.await;
                     let _ = this.update(cx, |this, cx| {
-                        if this.markup.action.is_none() && this.markup.strokes.as_ref().is_some_and(|s| s.2 == changed) {
+                        if this.markup.action.is_none() && this.markup.strokes.as_ref().is_some_and(|s| s.changes == changed) {
                             this.finish_strokes(cx);
                         }
                     });
@@ -1419,12 +1499,20 @@ impl Viewer {
     }
 
     /// The shape of the mouse over a place, if it is for marking up.
+    fn is_over_text(&self, page: usize, (x, y): Spot) -> bool {
+        self.texts.get(&page).is_some_and(|t| t.is_over(x, y))
+    }
+
     pub(super) fn markup_cursor(&mut self) -> Option<CursorStyle> {
         if self.document.is_none() {
             return None;
         }
         match self.markup.tool {
-            Some(Tool::Mark(_)) => return Some(CursorStyle::IBeam),
+            Some(Tool::Mark(mark)) => {
+                let (page, x, y) = self.point_on_page(self.mouse);
+                let draws = mark == Mark::Highlight && !self.is_over_text(page, (x, y));
+                return Some(if draws { CursorStyle::Crosshair } else { CursorStyle::IBeam });
+            }
             Some(Tool::Arrange) => return Some(self.arrange_cursor()),
             Some(_) => return Some(CursorStyle::Crosshair),
             None => {}
@@ -1470,10 +1558,10 @@ impl Viewer {
     pub(super) fn draw_markup(&mut self, page: usize, t: Theme) -> Vec<AnyElement> {
         let zoom = self.zoom;
         let mut out: Vec<AnyElement> = vec![];
-        if let Some((on, strokes, _)) = &self.markup.strokes
-            && *on == page
+        if let Some(strokes) = &self.markup.strokes
+            && strokes.page == page
         {
-            out.push(draw_strokes(strokes.clone(), self.markup.pen, self.markup.strong, zoom));
+            out.push(draw_strokes(strokes.lines.clone(), strokes.look, zoom));
         }
         out.extend(self.draw_kept(page));
         if let Some(Editing::NewComment(on, at)) = &self.markup.editing
@@ -1513,7 +1601,11 @@ impl Viewer {
                 (x * zoom, y * zoom)
             };
             let corners = |b: &Bounds<Pixels>| [b.origin, b.top_right(), b.bottom_right(), b.bottom_left()].map(at);
-            let (cursor, selected) = self.markup.field.read(cx).marks();
+            let field = self.markup.field.read(cx);
+            let (cursor, selected) = field.marks();
+            if let Some(draft) = &mut self.markup.draft {
+                draft.selected = field.selection();
+            }
             let selected: Vec<_> = selected.iter().map(corners).collect();
             let cursor = cursor.map(|c| lines(move |to| vec![vec![to(at(c.origin)), to(at(c.bottom_left()))]], 1.5, color(a.color)));
             let origin = (shape.center.0 - shape.size.0 / 2.0 + PADDING, shape.center.1 - shape.size.1 / 2.0 + PADDING);
@@ -1599,7 +1691,7 @@ impl Viewer {
     }
 
     fn retire_kept(&mut self, gone: Vec<(usize, u64, u8, Kept)>) {
-        self.retired.extend(gone.into_iter().filter_map(|k| if let Kept::Float(f) = k.3 { f.into_image() } else { None }));
+        self.retired.extend(gone.into_iter().flat_map(|k| if let Kept::Float(f) = k.3 { f.into_images().collect() } else { vec![] }));
     }
 
     pub(super) fn is_keeping(&self) -> bool {
@@ -1614,8 +1706,16 @@ impl Viewer {
     fn draw_kept(&self, page: usize) -> Vec<AnyElement> {
         let zoom = self.zoom;
         let draw = |what: &Kept| match what {
-            Kept::Strokes(strokes, width, ink) => draw_strokes(strokes.clone(), *width, *ink, zoom),
-            Kept::Float(float) => div().absolute().size_full().overflow_hidden().children(float.draw(zoom, self.pixels)).into_any_element(),
+            Kept::Strokes(strokes, look) => draw_strokes(strokes.clone(), *look, zoom),
+            Kept::Marks(mark, parts, turn, look) => {
+                let ink = look.shown();
+                let bars = parts.iter().map(|part| {
+                    let [l, top, r, b] = if *mark == Mark::Highlight { *part } else { line_across(*part, *turn, if *mark == Mark::Underline { 0.93 } else { 0.56 }) };
+                    div().absolute().left(px(l * zoom)).top(px(top * zoom)).w(px((r - l) * zoom)).h(px((b - top) * zoom)).bg(ink)
+                });
+                div().absolute().size_full().children(bars).into_any_element()
+            }
+            Kept::Float(float) => div().absolute().size_full().overflow_hidden().children(float.draw(zoom, self.pixels)).children(float.draw_above(zoom, self.pixels)).into_any_element(),
             Kept::Text(look, text) => {
                 let line = div().w_full().map(|d| match look.align {
                     a if a > 0.9 => d.text_right(),
@@ -1693,7 +1793,15 @@ impl Viewer {
             return;
         }
         if let Some(draft) = &mut self.markup.draft {
-            draft.color = c;
+            let selection = self.markup.field.read(cx).selection();
+            let part = if selection.is_empty() { 0..draft.text.len() } else { selection.clone() };
+            // All of the text has the colour of the box, and a part of it one of its own.
+            let own = (!selection.is_empty()).then_some(c);
+            draft.faces = Face::set(&draft.faces, part, draft.text.len(), |f| Face { color: own, ..f });
+            if own.is_none() {
+                draft.color = c;
+                draft.next_face = draft.next_face.map(|f| Face { color: None, ..f });
+            }
             return self.redraft(cx);
         }
         let Some((page, a)) = self.chosen() else { return };
@@ -1701,21 +1809,61 @@ impl Viewer {
             // The next one gets it too.
             *(if mark == Mark::Highlight { &mut self.markup.light } else { &mut self.markup.strong }) = c;
         }
-        if !trying {
-            if a.color != c {
-                self.change(page, a.id, Change::Color(c), cx);
-            }
-        } else if let Some(base) = self.base() {
-            match base.change_annotation(page, a.id, Change::Color(c)) {
-                Ok(new) => self.preview(new, cx),
-                Err(e) => self.say(failed(e), cx),
-            }
+        if a.faces.iter().any(|f| f.1.color.is_some())
+            && let Some(base) = self.base()
+        {
+            let faces = Face::set(&a.faces, 0..a.text.len(), a.text.len(), |f| Face { color: None, ..f });
+            let plain = base.change_annotation(page, a.id, Change::Styled(&a.text, &faces));
+            return self.show_change(plain.and_then(|p| p.change_annotation(page, a.id, Change::Color(c))), trying, cx);
         }
+        if trying || a.color != c {
+            let changed = self.base().map(|b| b.change_annotation(page, a.id, Change::Color(c)));
+            changed.into_iter().for_each(|new| self.show_change(new, trying, cx));
+        }
+    }
+
+    /// Shows a change, which goes on if it is still being tried out.
+    fn show_change(&mut self, new: Result<Document, pdfrond_pdf::Error>, trying: bool, cx: &mut Context<Self>) {
+        match new {
+            Ok(new) if trying => self.preview(new, cx),
+            Ok(new) => self.edit(new, cx),
+            Err(e) => self.say(failed(e), cx),
+        }
+    }
+
+    /// Makes what is chosen see-through, or what is made from now on.
+    pub(super) fn set_opacity(&mut self, chosen: bool, v: f32, trying: bool, cx: &mut Context<Self>) {
+        cx.notify();
+        if !chosen {
+            self.finish_strokes(cx);
+            let light = self.markup.shows_light();
+            *(if light { &mut self.markup.light_opacity } else { &mut self.markup.strong_opacity }) = v;
+            return;
+        }
+        if let Some(draft) = &mut self.markup.draft {
+            draft.opacity = v;
+            return self.redraft(cx);
+        }
+        let Some((page, a)) = self.chosen() else { return };
+        let changed = self.base().map(|b| b.change_annotation(page, a.id, Change::Opacity(v)));
+        changed.into_iter().for_each(|new| self.show_change(new, trying, cx));
+    }
+
+    pub(super) fn opacity_now(&mut self, chosen: bool) -> f32 {
+        if chosen {
+            return self.chosen().map_or(1.0, |(_, a)| a.opacity);
+        }
+        if self.markup.shows_light() { self.markup.light_opacity } else { self.markup.strong_opacity }
     }
 
     /// The colour that a bar shows.
     pub(super) fn color_now(&mut self, chosen: bool) -> Option<Rgb> {
         if chosen {
+            if let Some(draft) = &self.markup.draft
+                && !draft.selected.is_empty()
+            {
+                return Some(Face::at(&draft.faces, draft.selected.start).color.unwrap_or(draft.color));
+            }
             return self.chosen().map(|(_, a)| a.color);
         }
         Some(if self.markup.shows_light() { self.markup.light } else { self.markup.strong })
@@ -1815,7 +1963,8 @@ impl Viewer {
         let chosen = if chosen { self.chosen() } else { None };
         match (what, chosen) {
             (Measure::Text, Some((_, a))) => a.text_size,
-            (Measure::Pen, Some((_, a))) => a.width,
+            (Measure::Pen | Measure::Marker, Some((_, a))) => a.width,
+            (Measure::Marker, None) => self.markup.marker,
             (Measure::Text, None) => self.markup.text_size,
             (Measure::Pen, None) => self.markup.pen,
         }
@@ -1831,7 +1980,8 @@ impl Viewer {
         match what {
             Measure::Text => self.markup.text_size = size,
             Measure::Pen if !chosen => self.markup.pen = size,
-            Measure::Pen => {}
+            Measure::Marker if !chosen => self.markup.marker = size,
+            Measure::Pen | Measure::Marker => {}
         }
         if !chosen {
             return;
@@ -1883,7 +2033,7 @@ impl Viewer {
         };
         let (smaller, larger) = match what {
             Measure::Text => ("Smaller text", "Larger text"),
-            Measure::Pen => ("Thinner line", "Thicker line"),
+            Measure::Pen | Measure::Marker => ("Thinner line", "Thicker line"),
         };
         let button = div()
             .id("size")
@@ -1949,10 +2099,10 @@ impl Viewer {
             place.child(deferred(panel))
         });
         // How thick the line is on the page, as it is shown now.
-        let dot = (what == Measure::Pen).then(|| {
+        let dot = (what != Measure::Text).then(|| {
             let wide = px((now * self.zoom).clamp(1.0, DOT));
-            let ink = self.color_now(chosen).unwrap_or(self.markup.strong);
-            div().size(px(DOT)).mx(px(2.0)).flex_none().flex().items_center().justify_center().child(div().size(wide).rounded_full().bg(color(ink)))
+            let ink = color(self.color_now(chosen).unwrap_or(self.markup.strong)).opacity(self.opacity_now(chosen));
+            div().size(px(DOT)).mx(px(2.0)).flex_none().flex().items_center().justify_center().child(div().size(wide).rounded_full().bg(ink))
         });
         div()
             .flex()
@@ -1992,7 +2142,8 @@ impl Viewer {
                 .border_2()
                 .border_color(if c == now { t.accent } else { gpui::transparent_black() })
                 .p(px(2.0))
-                .child(div().size_full().rounded_full().bg(color(c)))
+                // White would not show on a light bar.
+                .child(div().size_full().rounded_full().bg(color(c)).when(c == [255; 3], |d| d.border_1().border_color(t.line)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.markup.picker = None;
                     this.use_color(chosen, c, cx);
@@ -2010,6 +2161,7 @@ impl Viewer {
                 let size = match tool {
                     Tool::Text => Some(Measure::Text),
                     Tool::Draw => Some(Measure::Pen),
+                    Tool::Mark(Mark::Highlight) => Some(Measure::Marker),
                     _ => None,
                 };
                 let size = size.map(|what| self.size_control(what, false, (true, room), t, cx));
@@ -2087,7 +2239,7 @@ impl Viewer {
             (left, if below { to.1 + 8.0 } else { from.1 }.clamp(8.0, (self.view.1 - 190.0).max(8.0)))
         } else {
             let wide = 42.0
-                + if palette.is_some() { 205.0 } else { 0.0 }
+                + if palette.is_some() { 230.0 } else { 0.0 }
                 + if measure.is_some() { 110.0 } else { 0.0 }
                 + if measure == Some(Measure::Pen) { DOT + 6.0 } else { 0.0 }
                 + if is_cropped { 32.0 } else { 0.0 };
@@ -2187,6 +2339,18 @@ impl Viewer {
     }
 }
 
+/// A line through a line of text, this far from its top to its bottom, as the PDF library draws it. `turn` is which way the text runs.
+fn line_across([l, t, r, b]: [f32; 4], turn: u8, at: f32) -> [f32; 4] {
+    let high = if turn % 2 == 0 { b - t } else { r - l };
+    let half = (high / 14.0).max(0.5) / 2.0;
+    match turn % 4 {
+        0 => [l, t + high * at - half, r, t + high * at + half],
+        1 => [r - high * at - half, t, r - high * at + half, b],
+        2 => [l, b - high * at - half, r, b - high * at + half],
+        _ => [l + high * at - half, t, l + high * at + half, b],
+    }
+}
+
 /// What tools and their options are on.
 fn bar(t: Theme) -> Div {
     let bar = div().p(px(5.0)).flex().items_center().gap(px(2.0)).rounded(px(10.0));
@@ -2200,11 +2364,11 @@ pub(super) fn turned_to(shape: &Shape, p: Spot) -> f32 {
     if (angle - straight).abs() < 4.0 { straight } else { angle }.rem_euclid(360.0)
 }
 
-fn draw_strokes(strokes: Vec<Vec<Spot>>, width: f32, ink: Rgb, zoom: f32) -> AnyElement {
+fn draw_strokes(strokes: Vec<Vec<Spot>>, look: Ink, zoom: f32) -> AnyElement {
     let points = move |at: &dyn Fn(Spot) -> Point<Pixels>| {
         strokes.iter().map(|s| s.iter().map(|p| at((p.0 * zoom, p.1 * zoom))).collect()).collect()
     };
-    lines(points, width * zoom, color(ink))
+    lines(points, look.width * zoom, look.shown())
 }
 
 fn bounds(points: [Spot; 4]) -> [f32; 4] {

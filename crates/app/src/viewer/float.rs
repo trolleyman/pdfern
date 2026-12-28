@@ -28,6 +28,8 @@ pub(super) struct Float {
     cut: bool,
     shown: Annotation,
     version: Arc<Document>,
+    /// What lies above it on the page, and the part that this covers. Otherwise it would hide that while it floats.
+    above: Option<(Arc<RenderImage>, [u32; 4])>,
 }
 
 impl Float {
@@ -46,8 +48,15 @@ impl Float {
         Some(img(image).absolute().left(left).top(top).w(w).h(h).object_fit(ObjectFit::Fill))
     }
 
-    pub(super) fn into_image(self) -> Option<Arc<RenderImage>> {
-        self.image
+    /// What lies above it, which stays where it is.
+    pub(super) fn draw_above(&self, zoom: f32, pixels: f32) -> Option<impl IntoElement + use<>> {
+        let (image, area) = self.above.clone()?;
+        let [x, y, w, h] = area.map(|v| if self.scale == zoom * pixels { px(v as f32 / pixels) } else { px(v as f32 / self.scale * zoom) });
+        Some(img(image).absolute().left(x).top(y).w(w).h(h).object_fit(ObjectFit::Fill))
+    }
+
+    pub(super) fn into_images(self) -> impl Iterator<Item = Arc<RenderImage>> {
+        self.image.into_iter().chain(self.above.map(|a| a.0))
     }
 }
 
@@ -63,11 +72,11 @@ fn looks_same(a: &Annotation, b: &Annotation) -> bool {
     let size = |r: [f32; 4]| (r[2] - r[0], r[3] - r[1]);
     let (p, q) = (size(a.rect), size(b.rect));
     a.kind == b.kind
-        && (a.color, a.text_size, a.width, a.shape.crop) == (b.color, b.text_size, b.width, b.shape.crop)
+        && (a.color, a.opacity, a.text_size, a.width, a.shape.crop) == (b.color, b.opacity, b.text_size, b.width, b.shape.crop)
         && near(a.shape.angle, b.shape.angle)
         && near(p.0, q.0)
         && near(p.1, q.1)
-        && (a.kind != Kind::Text || a.text == b.text)
+        && (a.kind != Kind::Text || a.text == b.text && a.faces == b.faces)
 }
 
 /// The part of a page that something covers, in pixels, and whether an edge of the page cuts it off.
@@ -144,19 +153,30 @@ impl Viewer {
             }
         }
         let (area, cut) = area_of(now.rect, version.page_size(page), scale);
-        let draw = || {
-            if area[2] == 0 || area[3] == 0 || self.markup.is_blank() {
+        let draw = |area: [u32; 4], show: Show| {
+            if area[2] == 0 || area[3] == 0 {
                 return None;
             }
-            let mut r = version.render_some(page, scale, area, Show::Only(now.id)).ok()?;
+            let mut r = version.render_some(page, scale, area, show).ok()?;
             // GPUI wants BGRA.
             r.rgba.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
             Some(Arc::new(RenderImage::new([image::Frame::new(image::RgbaImage::from_raw(r.width, r.height, r.rgba)?)])))
         };
-        let image = draw();
-        let new = Float { page, id, image, area, scale, by: (0.0, 0.0), grown: (1.0, 1.0), wanted: None, cut, shown: now, version };
+        let image = if self.markup.is_blank() { None } else { draw(area, Show::Only(now.id)) };
+        // The same as before, unless it is for something else or for another zoom.
+        let above = match self.float.as_mut().filter(|f| (f.page, f.id, f.scale) == (page, id, scale)) {
+            Some(old) => old.above.take(),
+            None => {
+                let rects = version.annotations(page).into_iter().filter(|a| a.id > now.id).map(|a| a.rect);
+                let all = rects.reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]);
+                let area = all.map(|r| area_of(r, version.page_size(page), scale).0);
+                let area = area.filter(|a| (a[2] as f32 * a[3] as f32) < LARGEST);
+                area.and_then(|area| Some((draw(area, Show::Above(now.id))?, area)))
+            }
+        };
+        let new = Float { page, id, image, area, scale, by: (0.0, 0.0), grown: (1.0, 1.0), wanted: None, cut, shown: now, version, above };
         let old = self.float.replace(new);
-        self.retired.extend(old.and_then(Float::into_image));
+        self.retired.extend(old.into_iter().flat_map(Float::into_images));
         if begins && id.is_some() {
             self.redraw_page(page);
         }
@@ -172,7 +192,7 @@ impl Viewer {
         if there && float.image.is_some() {
             self.keep_until_drawn(float.page, markup::Kept::Float(float));
         } else {
-            self.retired.extend(float.into_image());
+            self.retired.extend(float.into_images());
         }
     }
 
@@ -180,7 +200,7 @@ impl Viewer {
     pub(super) fn drop_float(&mut self) {
         if let Some(float) = self.float.take() {
             self.redraw_page(float.page);
-            self.retired.extend(float.into_image());
+            self.retired.extend(float.into_images());
         }
     }
 

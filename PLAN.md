@@ -47,10 +47,10 @@ In this order. Finished ones are ticked, and removed with the next release.
 
 Asked for on 28 December 2026. Finished ones are ticked.
 
-- [ ] Opacity in the colour picker, everywhere that has it, such as for drawing
+- [x] Opacity in the colour picker, everywhere that has it, such as for drawing
 - [x] The text tool stays on after adding a text box
-- [ ] Text in several colours: for the selected part, or else for all of the text box
-- [ ] The highlighter where there is no text: draws freely, as wide and see-through as a highlight
+- [x] Text in several colours: for the selected part, or else for all of the text box
+- [x] The highlighter where there is no text: draws freely, as wide and see-through as a highlight
 - [x] Deleting all annotations at once (highlights, comments, text boxes, drawings and so on), from a menu
 - [ ] Choosing several things, to delete them or change their colour together
 - [ ] A tool to choose things with a rectangle, next to the one for moving. Together with that one, it also chooses what is part of the page.
@@ -61,6 +61,9 @@ Asked for on 28 December 2026. Finished ones are ticked.
 - [x] Go > To page, as another way to the number in the toolbar
 - [x] Keys in tooltips look like keys, rather than `(Cmd+F)` as text
 - [x] Deleting all pages before or after one, from its menu in the sidebar
+- [x] White as one of the colours for text and lines
+- [x] What lies above a picture stays there while the picture is held, rather than vanishing until the page is drawn again
+- [ ] Moving things from one page to another
 - [ ] Shapes: rectangles, also with round corners, ovals and maybe more, with a colour and width for the line and a colour for the inside
 - [ ] PowerPoint and Word files: open them as a PDF, drop them in as pages, and add them to the end of one, all as with pictures. By far
   the largest of these, as nothing here can lay out such files yet.

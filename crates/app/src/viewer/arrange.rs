@@ -66,6 +66,7 @@ fn as_annotation(c: &Chosen, shape: Shape) -> Annotation {
         text_size: 0.0,
         faces: vec![],
         width: 0.0,
+        opacity: 1.0,
         locked: c.kind == ItemKind::Text,
         fixed_text: true,
     }

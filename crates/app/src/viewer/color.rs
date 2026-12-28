@@ -15,17 +15,21 @@ pub(super) struct Picker {
     hue: f32,
     strength: f32,
     light: f32,
+    opacity: f32,
     held: Option<Part>,
     /// The colour when the mouse button went down.
     before: Rgb,
+    opacity_before: f32,
     square: Rc<Cell<Point<Pixels>>>,
     strip: Rc<Cell<Point<Pixels>>>,
+    opacity_strip: Rc<Cell<Point<Pixels>>>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Part {
     Square,
     Strip,
+    Opacity,
 }
 
 fn to_rgb(hue: f32, strength: f32, light: f32) -> Rgb {
@@ -74,8 +78,10 @@ impl Viewer {
             && let Some(now) = self.color_now(chosen)
         {
             let (hue, strength, light) = from_rgb(now);
+            let opacity = self.opacity_now(chosen);
+            let (square, strip, opacity_strip) = Default::default();
             self.markup.picker =
-                Some(Picker { chosen, hue, strength, light, held: None, before: now, square: Default::default(), strip: Default::default() });
+                Some(Picker { chosen, hue, strength, light, opacity, held: None, before: now, opacity_before: opacity, square, strip, opacity_strip });
             self.color_field.update(cx, |f, cx| f.set_text(number(now), cx));
         }
         cx.notify();
@@ -113,6 +119,12 @@ impl Viewer {
                 (picker.strength, picker.light) = (x, 1.0 - y);
             }
             Some(Part::Strip) => picker.hue = share(&picker.strip).0,
+            Some(Part::Opacity) => {
+                // In steps of a hundredth, and never quite invisible.
+                picker.opacity = (share(&picker.opacity_strip).0 * 100.0).round().max(5.0) / 100.0;
+                let (chosen, opacity) = (picker.chosen, picker.opacity);
+                return self.set_opacity(chosen, opacity, true, cx);
+            }
             None => return,
         }
         let (chosen, now) = (picker.chosen, to_rgb(picker.hue, picker.strength, picker.light));
@@ -135,6 +147,7 @@ impl Viewer {
                 self.abandon(cx);
             } else {
                 self.use_color(picker.chosen, picker.before, cx);
+                self.set_opacity(picker.chosen, picker.opacity_before, false, cx);
             }
         }
         cx.notify();
@@ -165,6 +178,7 @@ impl Viewer {
                     if let Some(picker) = &mut this.markup.picker {
                         picker.held = Some(part);
                         picker.before = to_rgb(picker.hue, picker.strength, picker.light);
+                        picker.opacity_before = picker.opacity;
                     }
                     this.pick_at(e.position, cx);
                 }))
@@ -186,6 +200,12 @@ impl Viewer {
         let strip = area(Part::Strip, STRIP, picker.strip.clone(), cx)
             .child(rainbow)
             .child(knob(hue * SQUARE.0, STRIP / 2.0, to_rgb(hue, 1.0, 1.0)));
+        let now = color(to_rgb(hue, strength, light));
+        let clear = area(Part::Opacity, STRIP, picker.opacity_strip.clone(), cx)
+            .child(div().absolute().size_full().bg(white()))
+            .child(div().absolute().size_full().bg(linear_gradient(90.0, stop(now.opacity(0.0), 0.0), stop(now, 1.0))))
+            .child(knob(picker.opacity * SQUARE.0, STRIP / 2.0, to_rgb(hue, strength, light)));
+        let share = div().w(px(38.0)).flex_none().text_right().text_color(t.faint).child(format!("{:.0}%", picker.opacity * 100.0));
         let swatch = div().size(px(28.0)).flex_none().rounded(px(5.0)).border_1().border_color(t.line).bg(color(to_rgb(hue, strength, light)));
         let panel = div()
             .p(px(12.0))
@@ -201,7 +221,8 @@ impl Viewer {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(square)
             .child(strip)
-            .child(div().flex().items_center().gap_2().child(swatch).child(div().flex_1().child(boxed(&self.color_field, t))));
+            .child(clear)
+            .child(div().flex().items_center().gap_2().child(swatch).child(div().flex_1().child(boxed(&self.color_field, t))).child(share));
         let panel = panel.when(held.is_some(), |d| d.child(follow(cx, |this, e, cx| this.pick_at(e.position, cx), Self::picked)));
         let corner = if up { Anchor::BottomLeft } else { Anchor::TopLeft };
         let place = div().absolute().left(px(-100.0)).map(|d| if up { d.bottom(px(30.0)) } else { d.top(px(30.0)) });
