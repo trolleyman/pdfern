@@ -14,7 +14,36 @@ pub(super) struct Picked {
     menu: Option<Point<Pixels>>,
     /// The last press was in the sidebar, so the Delete key is meant for pages.
     pub(super) active: bool,
+    hold: Option<Hold>,
+    flight: Option<Flight>,
 }
+
+/// Pages that are being dragged. They are out of the list, which closes up and makes room where they would go.
+struct Hold {
+    /// How high the held pages before each page are together. One more than there are pages.
+    before: Vec<f32>,
+    room: f32,
+    /// Keeps the list from moving away under the mouse at the start.
+    lift: f32,
+    /// The place where the dragging started.
+    start: usize,
+    /// How far the list was scrolled then.
+    scroll: Pixels,
+}
+
+/// Pages on their way from the list to the stack at the mouse, or out of it.
+struct Flight {
+    pages: Vec<usize>,
+    since: Instant,
+    /// Where the stack was let go, in the window. Before that it follows the mouse.
+    from: Option<Point<Pixels>>,
+}
+
+/// How long pages fly, in seconds.
+const FLIGHT: f32 = 0.18;
+/// How large pages are in the stack, and how far apart.
+const STACK: f32 = 0.55;
+const STEP: f32 = 5.0;
 
 /// How far thumbnails still are from their places, so that they glide there.
 #[derive(Default)]
@@ -72,7 +101,9 @@ impl Viewer {
         // From further away than this, they would only flash by.
         let most = self.content.1.max(1.0);
         let old = std::mem::take(&mut self.glide.away);
-        for (page, was) in came.iter().enumerate() {
+        // The last one is what comes below the pages.
+        let last = [Some(tops.len() - 1)];
+        for (page, was) in came.iter().chain(&last).enumerate() {
             let Some(was) = was else { continue };
             let away = tops[*was] - self.thumb_top(page) + old.get(was).copied().unwrap_or(0.0);
             if away.abs() > 0.5 {
@@ -81,17 +112,55 @@ impl Viewer {
         }
     }
 
+    /// How far from its usual place a page belongs while something is dragged.
+    fn place_of(&self, page: usize) -> f32 {
+        let Some(gap) = self.picked.gap else { return 0.0 };
+        match &self.picked.hold {
+            Some(hold) => {
+                let before = hold.before.get(page).or(hold.before.last()).copied().unwrap_or(0.0);
+                hold.lift - before + if page >= gap { hold.room } else { 0.0 }
+            }
+            // A file from elsewhere.
+            None if page >= gap => PART / 2.0,
+            None => -PART / 2.0,
+        }
+    }
+
+    /// The pages that show in the list.
+    pub(super) fn thumbs_in_view(&self) -> Range<usize> {
+        let above = -f32::from(self.thumb_scroll.offset().y);
+        let count = self.sizes.len();
+        if self.picked.hold.is_none() {
+            return self.thumb_at(above)..(self.thumb_at(above + self.content.1) + 1).min(count);
+        }
+        let shown = |page: usize| self.thumb_top(page) + self.place_of(page);
+        let mut start = self.thumb_at(above);
+        while start > 0 && shown(start) > above {
+            start -= 1;
+        }
+        let mut end = start;
+        while end < count && shown(end) <= above + self.content.1 {
+            end += 1;
+        }
+        start..end
+    }
+
     /// Moves thumbnails a little closer to their places. Whether there is still some way to go.
     pub(super) fn glide(&mut self) -> bool {
         let now = Instant::now();
         let seconds = self.glide.last.replace(now).map_or(1.0 / 60.0, |last| (now - last).as_secs_f32().min(0.05));
         let keep = (-SPEED * seconds).exp();
-        let gap = self.picked.gap;
+        if !matches!(self.drag, Some(Drag::Pages(..))) {
+            self.picked.hold = None;
+        }
         let mut moving = false;
-        let pages: BTreeSet<usize> = self.glide.away.keys().copied().chain(self.thumb_range.clone()).collect();
+        let holding = self.picked.hold.is_some();
+        let pages: BTreeSet<usize> =
+            self.glide.away.keys().copied().chain(self.thumb_range.clone()).chain([self.sizes.len()]).collect();
         for page in pages {
-            let place = gap.map_or(0.0, |gap| if page >= gap { PART / 2.0 } else { -PART / 2.0 });
-            let away = self.glide.away.entry(page).or_insert(0.0);
+            let place = self.place_of(page);
+            // What comes into view while dragging is where it belongs already.
+            let away = self.glide.away.entry(page).or_insert(if holding { place } else { 0.0 });
             *away = place + (*away - place) * keep;
             if (*away - place).abs() < 0.3 {
                 *away = place;
@@ -99,7 +168,13 @@ impl Viewer {
                 moving = true;
             }
         }
-        self.glide.away.retain(|_, away| *away != 0.0);
+        if let Some(flight) = &self.picked.flight {
+            moving = true;
+            if flight.since.elapsed().as_secs_f32() > FLIGHT {
+                self.picked.flight = None;
+            }
+        }
+        self.glide.away.retain(|_, away| holding || *away != 0.0);
         if !moving {
             self.glide.last = None;
         }
@@ -110,40 +185,141 @@ impl Viewer {
         self.glide.away.get(&page).copied().unwrap_or(0.0)
     }
 
-    /// Whether a page is being dragged.
+    /// Whether a page is out of the list, or on its way back.
     pub(super) fn is_held(&self, page: usize) -> bool {
-        matches!(self.drag, Some(Drag::Pages(..))) && self.picked.gap.is_some() && self.picked.pages.contains(&page)
+        self.picked.hold.is_some() && self.picked.pages.contains(&page)
+            || self.picked.flight.as_ref().is_some_and(|f| f.pages.contains(&page))
     }
 
-    /// A small copy of what is dragged, at the mouse.
-    pub(super) fn draw_held(&self, t: Theme) -> Option<Div> {
-        let Some(Drag::Pages(page, _)) = self.drag else { return None };
-        self.picked.gap?;
+    /// Takes the chosen pages out of the list.
+    fn hold_pages(&mut self, page: usize) {
+        let pages = self.picked_pages();
+        let mut before = Vec::with_capacity(self.sizes.len() + 1);
+        let mut total = 0.0;
+        for p in 0..self.sizes.len() {
+            before.push(total);
+            if self.picked.pages.contains(&p) {
+                total += self.thumb_top(p + 1) - self.thumb_top(p);
+            }
+        }
+        before.push(total);
+        // The room for them stays below the mouse, by scrolling as far as that goes.
+        let scroll = self.thumb_scroll.offset().y;
+        let most = f32::from(self.thumb_scroll.max_offset().y);
+        let above = -f32::from(scroll);
+        let new = (above - before[page]).clamp(0.0, most);
+        self.thumb_scroll.set_offset(point(px(0.0), px(-new)));
+        let moved = above - new;
+        // Until they have moved, they show where they were.
+        for p in self.thumb_range.clone().chain([self.sizes.len()]) {
+            *self.glide.away.entry(p).or_insert(0.0) -= moved;
+        }
+        let start = (page..self.sizes.len()).find(|p| !self.picked.pages.contains(p)).unwrap_or(self.sizes.len());
+        self.picked.gap = Some(start);
+        let room = self.thumb_top(page + 1) - self.thumb_top(page);
+        self.picked.hold = Some(Hold { lift: before[page] - moved, before, room, start, scroll });
+        self.picked.flight = Some(Flight { pages, since: Instant::now(), from: None });
+    }
+
+    /// Before which page they go, by what is shown at the height of the mouse.
+    fn gap_for_held(&self) -> usize {
+        let y = f32::from(self.mouse.y - self.thumb_scroll.bounds().top()) - f32::from(self.thumb_scroll.offset().y);
+        let middle = |p: usize| (self.thumb_top(p) + self.thumb_top(p + 1)) / 2.0 + self.place_of(p);
+        let view = self.thumbs_in_view();
+        let after = view.clone().filter(|p| !self.picked.pages.contains(p)).find(|p| middle(*p) > y);
+        // Nothing in view is below the mouse: whatever comes next.
+        after.unwrap_or_else(|| (view.end..self.sizes.len()).find(|p| !self.picked.pages.contains(p)).unwrap_or(self.sizes.len()))
+    }
+
+    /// Puts dragged pages back where they came from.
+    pub(super) fn put_pages_back(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(hold) = self.picked.hold.take() else { return false };
+        self.drag = None;
+        self.picked.gap = None;
+        let moved = f32::from(hold.scroll - self.thumb_scroll.offset().y);
+        self.thumb_scroll.set_offset(point(px(0.0), hold.scroll));
+        self.glide.away.values_mut().for_each(|away| *away -= moved);
+        self.let_fly();
+        cx.notify();
+        true
+    }
+
+    /// Sends the pages from the mouse to their places.
+    fn let_fly(&mut self) {
+        let pages = self.picked_pages();
+        for page in &pages {
+            self.glide.away.remove(page);
+        }
+        self.picked.flight = Some(Flight { pages, since: Instant::now(), from: Some(self.mouse) });
+    }
+
+    /// The stack of dragged pages at the mouse, and pages on their way to it or from it.
+    pub(super) fn draw_held(&self, t: Theme) -> Vec<AnyElement> {
+        let corner = point(px(self.corner.0), px(self.corner.1));
         let area = self.thumb_scroll.bounds();
-        let at = self.mouse - area.origin - point(px(0.0), self.thumb_scroll.offset().y);
-        let (w, h) = self.sizes[page];
-        let scale = self.thumb_width() * 0.6 / w.max(1.0);
-        let picture = self.thumbs.get(&page).map(|b| img(b.image.clone()).size_full().object_fit(ObjectFit::Fill));
-        let count = self.picked_pages().len();
-        let badge = (count > 1).then(|| {
-            div()
-                .absolute()
-                .top(px(-8.0))
-                .right(px(-8.0))
-                .min_w(px(20.0))
-                .h(px(20.0))
-                .px_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(10.0))
-                .bg(t.accent)
-                .text_color(white())
-                .text_size(px(11.0))
-                .child(count.to_string())
-        });
-        let sheet = div().relative().w(px(w * scale)).h(px((h * scale).min(self.thumb_width()))).bg(white()).shadow_lg().children(picture).children(badge);
-        Some(div().absolute().left(at.x + px(8.0)).top(at.y + px(8.0)).opacity(0.9).child(sheet))
+        // Left, top, width and height in the window: in the list, and in the stack.
+        let listed = |page: usize| {
+            let scale = self.thumb_scale(page) / self.pixels;
+            let (w, h) = (self.sizes[page].0 * scale, self.sizes[page].1 * scale);
+            let top = area.top() + self.thumb_scroll.offset().y - corner.y;
+            let left = f32::from(area.left() - corner.x) + (f32::from(area.size.width) - w) / 2.0;
+            [left, f32::from(top) + self.thumb_top(page) + self.glide_of(page) + 12.0, w, h]
+        };
+        let stacked = |page: usize, at: Point<Pixels>, nth: usize| {
+            let [_, _, w, h] = listed(page);
+            let step = nth as f32 * STEP;
+            [f32::from(at.x - corner.x) - w * STACK / 3.0 + step, f32::from(at.y - corner.y) - h * STACK / 4.0 + step, w * STACK, h * STACK]
+        };
+        let sheet = |page: usize, [x, y, w, h]: [f32; 4], badge: Option<usize>| {
+            let picture = self.thumbs.get(&page).map(|b| img(b.image.clone()).size_full().object_fit(ObjectFit::Fill));
+            let badge = badge.map(|count| {
+                div()
+                    .absolute()
+                    .top(px(-9.0))
+                    .right(px(-9.0))
+                    .min_w(px(22.0))
+                    .h(px(22.0))
+                    .px_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(11.0))
+                    .bg(t.accent)
+                    .text_color(white())
+                    .text_size(px(12.0))
+                    .child(count.to_string())
+            });
+            let sheet = div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).bg(white()).border_1().border_color(t.line);
+            sheet.shadow_md().children(picture).children(badge).into_any_element()
+        };
+        let mut out = vec![];
+        let flown = self.picked.flight.as_ref().map(|f| (f, (f.since.elapsed().as_secs_f32() / FLIGHT).min(1.0)));
+        if let Some(Drag::Pages(page, _)) = self.drag.filter(|_| self.picked.hold.is_some()) {
+            // The one that was pressed is on top.
+            let pages = self.picked_pages();
+            let below = pages.iter().copied().filter(|p| *p != page).take(2);
+            let stack: Vec<usize> = std::iter::once(page).chain(below).collect();
+            for (nth, p) in stack.iter().enumerate().rev() {
+                // What still flies is not there yet.
+                if nth == 0 || flown.as_ref().is_none_or(|f| f.1 >= 1.0) {
+                    out.push(sheet(*p, stacked(*p, self.mouse, nth), (nth == 0 && pages.len() > 1).then_some(pages.len())));
+                }
+            }
+        }
+        if let Some((flight, part)) = flown {
+            let at = flight.from.unwrap_or(self.mouse);
+            // Fast at first, then slower.
+            let part = 1.0 - (1.0 - part).powi(3);
+            let part = if flight.from.is_some() { 1.0 - part } else { part };
+            let seen = -f32::from(area.size.height)..self.content.1 + f32::from(area.size.height);
+            for page in flight.pages.iter().copied().filter(|p| *p < self.sizes.len()) {
+                let (a, b) = (listed(page), stacked(page, at, 0));
+                if seen.contains(&a[1]) {
+                    out.push(sheet(page, std::array::from_fn(|i| a[i] + (b[i] - a[i]) * part), None));
+                }
+            }
+        }
+        out
     }
 
     fn picked_pages(&self) -> Vec<usize> {
@@ -244,8 +420,23 @@ impl Viewer {
 
     pub(super) fn drag_pages(&mut self, start: Point<Pixels>) {
         // A slight movement still counts as a click.
-        if self.picked.gap.is_some() || (self.mouse - start).magnitude() > 5.0 {
-            self.picked.gap = Some(self.gap_at_mouse());
+        let Some(Drag::Pages(page, _)) = self.drag else { return };
+        if self.picked.hold.is_none() {
+            if (self.mouse - start).magnitude() <= 5.0 || self.picked_pages().is_empty() {
+                return;
+            }
+            return self.hold_pages(page);
+        }
+        self.aim_held();
+    }
+
+    fn aim_held(&mut self) {
+        let gap = self.gap_for_held();
+        self.picked.gap = Some(gap);
+        if let Some(hold) = &mut self.picked.hold
+            && gap != hold.start
+        {
+            hold.lift = 0.0;
         }
     }
 
@@ -256,6 +447,7 @@ impl Viewer {
             return self.go_to(page, cx);
         };
         if !self.over_thumbs() {
+            self.put_pages_back(cx);
             return;
         }
         self.finish_markup(cx);
@@ -265,13 +457,14 @@ impl Viewer {
         let first = pages.first().copied().unwrap_or(gap);
         let together = pages.iter().enumerate().all(|(i, p)| *p == first + i);
         if pages.is_empty() || together && (first..=first + pages.len()).contains(&gap) {
+            self.put_pages_back(cx);
             return;
         }
         if self.change_pages(document.move_pages(&pages, gap), cx) {
-            // These are let go where they belong.
-            for page in self.picked_pages() {
-                self.glide.away.remove(&page);
-            }
+            self.picked.hold = None;
+            self.let_fly();
+        } else {
+            self.put_pages_back(cx);
         }
     }
 
@@ -288,7 +481,11 @@ impl Viewer {
         let now = -f32::from(self.thumb_scroll.offset().y);
         let new = (now + speed.clamp(-80.0, 80.0) * 12.0 * seconds).clamp(0.0, most);
         self.thumb_scroll.set_offset(point(px(0.0), px(-new)));
-        self.picked.gap = Some(self.gap_at_mouse());
+        if self.picked.hold.is_some() {
+            self.aim_held();
+        } else {
+            self.picked.gap = Some(self.gap_at_mouse());
+        }
         new != now || seconds == 0.0
     }
 
@@ -353,7 +550,7 @@ impl Viewer {
 
     /// The button below the last page.
     pub(super) fn draw_add(&self, t: Theme, cx: &mut Context<Self>) -> Div {
-        let glide = self.glide_of(self.sizes.len().saturating_sub(1));
+        let glide = self.glide_of(self.sizes.len());
         div().absolute().top(px(self.thumb_top(self.sizes.len()) + 10.0 + glide)).left_0().w_full().flex().justify_center().child(
             icon_button("plus", "Add pages", Look::Normal, t).on_click(cx.listener(|this, _, window, cx| {
                 this.add_pages(usize::MAX, window, cx);
@@ -363,7 +560,8 @@ impl Viewer {
 
     /// The line where pages would go.
     pub(super) fn draw_gap(&self, t: Theme) -> Option<Div> {
-        let gap = self.picked.gap?;
+        // Dragged pages have room instead.
+        let gap = self.picked.gap.filter(|_| self.picked.hold.is_none())?;
         Some(div().absolute().top(px(self.thumb_top(gap) + 4.0)).left(px(14.0)).right(px(14.0)).h(px(3.0)).rounded(px(1.5)).bg(t.accent))
     }
 

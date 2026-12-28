@@ -925,7 +925,7 @@ impl Viewer {
         // Until its size is settled, the old thumbnails are shown at the new size.
         if self.sidebar && !matches!(self.drag, Some(Drag::SidebarEdge(_))) {
             let ready = |p: &usize| self.thumbs.get(p).is_some_and(|b| b.scale == self.thumb_scale(*p) && b.edit == self.edit_of(*p));
-            jobs.extend(self.thumb_range.clone().filter(|p| *p < self.sizes.len() && !ready(p)).map(Job::Thumb));
+            jobs.extend(self.thumb_range.clone().filter(|p| *p < self.sizes.len() && !ready(p) && (self.thumbs.len() < 40 || !self.is_held(*p))).map(Job::Thumb));
         }
         let next = visible.end..(visible.end + 2).min(self.sizes.len());
         let before = visible.start.saturating_sub(1)..visible.start;
@@ -1689,8 +1689,7 @@ impl Viewer {
     }
 
     fn draw_thumbs(&mut self, t: Theme, cx: &mut Context<Self>) -> Stateful<Div> {
-        let above = -f32::from(self.thumb_scroll.offset().y);
-        let range = self.thumb_at(above)..(self.thumb_at(above + self.content.1) + 1).min(self.sizes.len());
+        let range = self.thumbs_in_view();
         self.thumb_range = range.clone();
         self.request(cx);
         let clock = self.clock;
@@ -1698,7 +1697,8 @@ impl Viewer {
         let picked = self.picked.pages.clone();
         let several = picked.len() > 1;
         let active = self.has_picked();
-        let extra = [Some(self.draw_add(t, cx)), self.draw_gap(t), self.draw_held(t)];
+        let extra = [Some(self.draw_add(t, cx)), self.draw_gap(t)];
+        let shown: Vec<usize> = range.filter(|p| !self.is_held(*p)).collect();
         let row = |page: usize| {
             let scale = self.thumb_scale(page) / self.pixels;
             let (w, h) = (self.sizes[page].0 * scale, self.sizes[page].1 * scale);
@@ -1711,7 +1711,6 @@ impl Viewer {
                 .id(page)
                 .absolute()
                 .top(px(self.thumb_top(page) + self.glide_of(page)))
-                .when(self.is_held(page), |d| d.opacity(0.35))
                 .left_0()
                 .w_full()
                 .pt_3()
@@ -1748,7 +1747,7 @@ impl Viewer {
                         .child(format!("{}", page + 1)),
                 )
         };
-        let rows: Vec<_> = range.map(row).collect();
+        let rows: Vec<_> = shown.into_iter().map(row).collect();
         div()
             .id("thumbs")
             .size_full()
@@ -2498,7 +2497,7 @@ impl Render for Viewer {
                 if this.settings_open {
                     return this.toggle_settings(window, cx);
                 }
-                if this.leave_markup(window, cx) {
+                if this.put_pages_back(cx) || this.leave_markup(window, cx) {
                     return;
                 }
                 this.selection = None;
@@ -2532,6 +2531,7 @@ impl Render for Viewer {
                     .child(self.draw_pages(t, cx))
                     .when(self.sidebar && self.document.is_some(), |d| d.child(self.draw_sidebar_edge(cx))),
             )
+            .children(self.draw_held(t))
             .children(message)
             .children(settings)
             .children(signing)

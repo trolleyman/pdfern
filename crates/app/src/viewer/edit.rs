@@ -200,7 +200,7 @@ impl Viewer {
         let mut tops: Vec<f32> = vec![];
         if came.len() != old.page_count() || came.iter().enumerate().any(|(i, was)| *was != Some(i)) {
             self.drop_float();
-            tops = (0..old.page_count()).map(|p| self.thumb_top(p)).collect();
+            tops = (0..=old.page_count()).map(|p| self.thumb_top(p)).collect();
             self.renumber(&came);
             self.forget_kept();
             // The page in view stays there, or if it is gone, the next one comes.
