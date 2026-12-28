@@ -29,6 +29,8 @@ pub(super) enum Tool {
     Comment,
     Text,
     Draw,
+    /// Moving what is part of the page.
+    Arrange,
 }
 
 /// What the mouse is doing while its button is down.
@@ -117,6 +119,10 @@ impl Markup {
             clicks: 0,
             known: HashMap::new(),
         }
+    }
+
+    pub(super) fn tool(&self) -> Option<Tool> {
+        self.tool
     }
 
     pub(super) fn field(&self) -> &Entity<Field> {
@@ -265,6 +271,8 @@ impl Viewer {
         self.markup.open |= tool.is_some();
         self.markup.tool = tool.filter(|t| self.markup.tool != Some(*t));
         self.markup.chosen = None;
+        self.arrange.leave();
+        self.selection = None;
         self.over_link = None;
         cx.notify();
     }
@@ -364,6 +372,15 @@ impl Viewer {
             cx.notify();
             return true;
         }
+        // While something is dragged, it goes back.
+        if self.is_arranging() && self.is_changing() {
+            self.abandon(cx);
+        }
+        if self.arrange_release() {
+            self.drag = None;
+            cx.notify();
+            return true;
+        }
         let m = &mut self.markup;
         if m.picker.is_some() {
             m.picker = None;
@@ -389,6 +406,9 @@ impl Viewer {
     }
 
     pub(super) fn remove_chosen(&mut self, cx: &mut Context<Self>) {
+        if self.arrange_remove(cx) {
+            return;
+        }
         if matches!(self.markup.editing, Some(Editing::Text(..) | Editing::NewText(..) | Editing::NewComment(..) | Editing::Form(..))) {
             // The key was meant for the text.
             return;
@@ -641,6 +661,16 @@ impl Viewer {
         a.shape.to_page((0.0, -a.shape.size.1 / 2.0 - KNOB / self.zoom))
     }
 
+    /// The part of a frame at the mouse: a side or corner, or the knob for turning as an inner `None`.
+    pub(super) fn held_part(&self, page: usize, a: &Annotation) -> Option<Option<Spot>> {
+        let at = self.local(self.mouse);
+        let near = |p: Spot| (p.0 - at.0).hypot(p.1 - at.1) <= REACH;
+        if self.can_turn(a) && near(self.on_view(page, self.knob_place(a))) {
+            return Some(None);
+        }
+        self.handles(a).iter().find(|side| near(self.on_view(page, Self::handle_place(a, **side)))).map(|side| Some(*side))
+    }
+
     /// Whether the press was for marking up rather than for selecting text or following links.
     pub(super) fn markup_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let (page, x, y) = self.point_on_page(e.position);
@@ -698,6 +728,11 @@ impl Viewer {
                 self.markup.chosen = None;
                 self.markup.action = Some(Action::Text(page, (x, y)));
                 self.drag = Some(Drag::Markup);
+                return true;
+            }
+            Some(Tool::Arrange) => {
+                self.markup.chosen = None;
+                self.arrange_down(page, (x, y), e.click_count, cx);
                 return true;
             }
             Some(Tool::Draw) if inside => {
@@ -769,12 +804,15 @@ impl Viewer {
     }
 
     /// Where the mouse is as seen from a page, also when it is outside of it.
-    fn mouse_on(&self, page: usize) -> Spot {
+    pub(super) fn mouse_on(&self, page: usize) -> Spot {
         let ((left, top), at) = (self.place(page), self.local(self.mouse));
         ((at.0 - left) / self.zoom, (at.1 - top) / self.zoom)
     }
 
     pub(super) fn markup_move(&mut self, cx: &mut Context<Self>) {
+        if self.is_arranging() {
+            return self.arrange_move(cx);
+        }
         let (page, x, y) = self.point_on_page(self.mouse);
         match &mut self.markup.action {
             Some(Action::Draw) => {
@@ -810,10 +848,7 @@ impl Viewer {
                 Change::Move(by.0, by.1)
             }
             Some(Action::Turn(a)) => {
-                let angle = (p.1 - a.shape.center.1).atan2(p.0 - a.shape.center.0).to_degrees() + 90.0;
-                let straight = (angle / 90.0).round() * 90.0;
-                let angle = if (angle - straight).abs() < 4.0 { straight } else { angle };
-                Change::Shape(Shape { angle: angle.rem_euclid(360.0), ..a.shape })
+                Change::Shape(Shape { angle: turned_to(&a.shape, p), ..a.shape })
             }
             Some(Action::Resize(side, a)) if self.markup.cropping => Change::Shape(crop(&a.shape, *side, p)),
             Some(Action::Resize(side, a)) => Change::Shape(resize(&a.shape, *side, p, a.kind != Kind::Text, 8.0 / self.zoom)),
@@ -826,6 +861,9 @@ impl Viewer {
     }
 
     pub(super) fn markup_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_arranging() {
+            return self.arrange_up(cx);
+        }
         match self.markup.action.take() {
             Some(Action::Mark(mark)) => {
                 let before = self.document.clone();
@@ -872,6 +910,7 @@ impl Viewer {
         }
         match self.markup.tool {
             Some(Tool::Mark(_)) => return Some(CursorStyle::IBeam),
+            Some(Tool::Arrange) => return Some(self.arrange_cursor()),
             Some(_) => return Some(CursorStyle::Crosshair),
             None => {}
         }
@@ -1012,7 +1051,7 @@ impl Viewer {
         Some(field)
     }
 
-    fn draw_frame(&self, a: &Annotation, t: Theme) -> Vec<AnyElement> {
+    pub(super) fn draw_frame(&self, a: &Annotation, t: Theme) -> Vec<AnyElement> {
         let zoom = self.zoom;
         let view = move |p: Spot| (p.0 * zoom, p.1 * zoom);
         let mut out = vec![];
@@ -1155,6 +1194,8 @@ impl Viewer {
                     .on_click(cx.listener(|this, _, window, cx| this.sign(window, cx))),
             )
             .child(line())
+            .child(tool("arrange", "Move text and pictures of the page", Tool::Arrange, cx))
+            .child(line())
             .child(Self::colors(all, now, false, t, cx));
         div().absolute().bottom(px(16.0)).w_full().flex().justify_center().child(bar)
     }
@@ -1271,6 +1312,13 @@ impl Viewer {
     }
 }
 
+/// The angle at which the knob above something is at a point. It snaps to quarter turns.
+pub(super) fn turned_to(shape: &Shape, p: Spot) -> f32 {
+    let angle = (p.1 - shape.center.1).atan2(p.0 - shape.center.0).to_degrees() + 90.0;
+    let straight = (angle / 90.0).round() * 90.0;
+    if (angle - straight).abs() < 4.0 { straight } else { angle }.rem_euclid(360.0)
+}
+
 fn bounds(points: [Spot; 4]) -> [f32; 4] {
     points.iter().fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |r, p| [r[0].min(p.0), r[1].min(p.1), r[2].max(p.0), r[3].max(p.1)])
 }
@@ -1300,7 +1348,7 @@ pub(super) fn lines(points: impl FnOnce(&dyn Fn(Spot) -> Point<Pixels>) -> Vec<V
 }
 
 /// Moves one side or corner to a point, with the opposite one staying where it is.
-fn resize(shape: &Shape, (sx, sy): Spot, to: Spot, keep_ratio: bool, least: f32) -> Shape {
+pub(super) fn resize(shape: &Shape, (sx, sy): Spot, to: Spot, keep_ratio: bool, least: f32) -> Shape {
     let (w, h) = shape.size;
     let p = shape.to_local(to);
     let fixed = (-sx * w / 2.0, -sy * h / 2.0);

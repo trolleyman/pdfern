@@ -1,4 +1,5 @@
 //! The main window: page view, thumbnails, search, selection and the toolbar.
+mod arrange;
 mod color;
 mod edit;
 mod forms;
@@ -233,6 +234,7 @@ pub struct Viewer {
     /// The field, by page and number, whose choices are shown.
     form_menu: Option<(usize, usize)>,
     picked: pages::Picked,
+    arrange: arrange::Arrange,
     /// Recognising text, while that goes on.
     recognition: Option<Arc<ocr::Progress>>,
     /// Page pictures that were just replaced, with the frames since and how many pictures the graphics card had refused.
@@ -345,6 +347,7 @@ impl Viewer {
             fields: HashMap::new(),
             form_menu: None,
             picked: Default::default(),
+            arrange: Default::default(),
             recognition: None,
             replaced: HashMap::new(),
             clock: 0,
@@ -511,6 +514,7 @@ impl Viewer {
         self.fields.clear();
         self.form_menu = None;
         self.picked = Default::default();
+        self.arrange.leave();
         self.stop_recognition(cx);
         self.reset_markup(cx);
         let replaced = self.replaced.drain().map(|(page, (bitmap, ..))| (page, bitmap));
@@ -1083,6 +1087,10 @@ impl Viewer {
                 let over = inside && self.texts.get(&page).is_some_and(|t| t.is_over(x, y));
                 let link = if inside && self.markup.tool.is_none() { self.link_at(e.position).cloned() } else { None };
                 let cursor = if inside { self.markup_cursor() } else { None };
+                if self.is_arranging() {
+                    // For the outline of what is under the mouse.
+                    cx.notify();
+                }
                 if over != self.over_text || link != self.over_link || cursor != self.cursor {
                     self.cursor = cursor;
                     self.over_text = over;
@@ -1584,7 +1592,8 @@ impl Viewer {
         let whole = self.pages.get_mut(&page).map(bitmap);
         // One of an older version may only cover a part.
         let detail = self.details.get_mut(&page).map(bitmap);
-        let markup = self.draw_markup(page, t);
+        let mut markup = self.draw_markup(page, t);
+        markup.extend(self.draw_arranging(page, t));
         let fields = self.draw_fields(page);
         div()
             .absolute()

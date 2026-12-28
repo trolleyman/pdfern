@@ -35,9 +35,9 @@ def isolated():
         shutil.rmtree(home, ignore_errors=True)
 
 
-def page_text(path, page):
+def page_text(path, page, length=200):
     """The start of a page as Poppler reads it."""
-    return subprocess.run(["pdftotext", "-f", str(page), "-l", str(page), path, "-"], capture_output=True, text=True).stdout[:200]
+    return subprocess.run(["pdftotext", "-f", str(page), "-l", str(page), path, "-"], capture_output=True, text=True).stdout[:length]
 
 
 def main():
@@ -145,7 +145,7 @@ def main():
         d.key("f6")
         w = d.window()
         # The bar with the tools is in the middle of the space beside the sidebar.
-        d.click(*at((200 + w["w"]) / 2 - 94, w["h"] - 35))
+        d.click(*at((200 + w["w"]) / 2 - 115, w["h"] - 35))
         d.click(*at(420, 300))
         d.type("needs a source")
         d.key("escape")
@@ -185,6 +185,23 @@ def main():
         time.sleep(1)
         filled = open(PAPER, "rb").read()[os.path.getsize(FORM):]
         check("fill in a form", b"(first)" in filled and b"(second)" in filled, True)
+        d.stop_app()
+
+        # The title goes below the abstract.
+        shutil.copy(ORIGINAL, PAPER)
+        d.start(APP, PAPER)
+        time.sleep(1.5)
+        d.move(*at(600, 500))
+        time.sleep(1)
+        d.key("f6")
+        w = d.window()
+        d.click(*at((200 + w["w"]) / 2 + 55, w["h"] - 35))
+        middle = (200 + w["w"]) / 2
+        d.drag(at(middle, 165), at(middle, 700))
+        d.key("ctrl-s")
+        time.sleep(1)
+        text = page_text(PAPER, 1, 10 ** 6)
+        check("move text of a page", 0 < text.find("Andreas Gal") < text.find("Trace-based Just-in-Time"), True)
         d.stop_app()
 
         # The first page goes behind the second, and then away.

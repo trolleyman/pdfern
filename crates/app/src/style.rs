@@ -71,7 +71,7 @@ macro_rules! icons {
     };
 }
 icons![
-    "sidebar", "open", "search", "scan", "print", "plus", "minus", "up", "down", "right", "close", "width", "minimize", "maximize", "restore", "settings", "save",
+    "sidebar", "open", "search", "scan", "arrange", "print", "plus", "minus", "up", "down", "right", "close", "width", "minimize", "maximize", "restore", "settings", "save",
     "undo", "redo", "rotate", "markup", "highlight", "underline", "strike", "comment", "text", "pen", "picture", "sign", "crop", "delete"];
 
 pub struct Tip(pub SharedString);

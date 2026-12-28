@@ -154,6 +154,7 @@ impl Viewer {
 
     /// Shows an older or newer version, and what is different in it.
     fn go_to_version(&mut self, new: Arc<Document>, cx: &mut Context<Self>) -> Option<Arc<Document>> {
+        self.arrange_release();
         let old = self.show_version(new.clone(), false, cx)?;
         let came = new.pages_from(&old);
         self.pick_returned((0..came.len()).filter(|p| came[*p].is_none()).collect());
@@ -201,6 +202,9 @@ impl Viewer {
             self.edited.insert(*page, self.edits);
             self.markup.forget(*page);
             self.fields.remove(page);
+        }
+        if !going_on {
+            self.arrange.forget();
         }
         if going_on {
             cx.notify();
