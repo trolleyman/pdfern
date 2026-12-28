@@ -202,10 +202,13 @@ impl Viewer {
             .child(knob(hue * SQUARE.0, STRIP / 2.0, to_rgb(hue, 1.0, 1.0)));
         let now = color(to_rgb(hue, strength, light));
         let clear = area(Part::Opacity, STRIP, picker.opacity_strip.clone(), cx)
-            .child(div().absolute().size_full().bg(white()))
+            .child(checks())
             .child(div().absolute().size_full().bg(linear_gradient(90.0, stop(now.opacity(0.0), 0.0), stop(now, 1.0))))
             .child(knob(picker.opacity * SQUARE.0, STRIP / 2.0, to_rgb(hue, strength, light)));
-        let share = div().w(px(38.0)).flex_none().text_right().text_color(t.faint).child(format!("{:.0}%", picker.opacity * 100.0));
+        let percent = format!("{:.0}%", picker.opacity * 100.0);
+        let clear = div().flex().flex_col().gap(px(4.0)).text_size(px(12.0)).text_color(t.faint)
+            .child(div().flex().justify_between().child("Opacity").child(percent))
+            .child(clear);
         let swatch = div().size(px(28.0)).flex_none().rounded(px(5.0)).border_1().border_color(t.line).bg(color(to_rgb(hue, strength, light)));
         let panel = div()
             .p(px(12.0))
@@ -222,12 +225,26 @@ impl Viewer {
             .child(square)
             .child(strip)
             .child(clear)
-            .child(div().flex().items_center().gap_2().child(swatch).child(div().flex_1().child(boxed(&self.color_field, t))).child(share));
+            .child(div().flex().items_center().gap_2().child(swatch).child(div().flex_1().child(boxed(&self.color_field, t))));
         let panel = panel.when(held.is_some(), |d| d.child(follow(cx, |this, e, cx| this.pick_at(e.position, cx), Self::picked)));
         let corner = if up { Anchor::BottomLeft } else { Anchor::TopLeft };
         let place = div().absolute().left(px(-100.0)).map(|d| if up { d.bottom(px(30.0)) } else { d.top(px(30.0)) });
         Some(place.child(deferred(anchored().anchor(corner).snap_to_window_with_margin(px(8.0)).child(panel))))
     }
+}
+
+/// Grey and white squares, which stand for nothing being there.
+fn checks() -> impl IntoElement {
+    let paint = |area: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
+        window.paint_quad(fill(area, white()));
+        let side = area.size.height / 2.0;
+        for column in 0..(f32::from(area.size.width) / f32::from(side)).ceil() as usize {
+            let place = area.origin + point(side * column as f32, side * (column % 2) as f32);
+            let square = Bounds::new(place, size(side.min(area.right() - place.x), side));
+            window.paint_quad(fill(square, rgb(0xc4c4c4)));
+        }
+    };
+    canvas(|_, _, _| (), paint).absolute().size_full()
 }
 
 /// Follows the mouse everywhere until its button is let go.

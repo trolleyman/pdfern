@@ -12,6 +12,7 @@ struct Chosen {
     shape: Shape,
     /// The operators that draw it.
     steps: Vec<usize>,
+    text: String,
 }
 
 enum Action {
@@ -92,10 +93,10 @@ impl Viewer {
             && item.kind == ItemKind::Text
             && let Some((rect, steps)) = item.lines.iter().find(|l| holds(l.0, at))
         {
-            return Some(Chosen { page, kind: item.kind, rect: *rect, shape: Shape::new(*rect), steps: steps.clone() });
+            return Some(Chosen { page, kind: item.kind, rect: *rect, shape: Shape::new(*rect), steps: steps.clone(), text: String::new() });
         }
         let steps = item.lines.iter().flat_map(|l| l.1.iter().copied()).collect();
-        Some(Chosen { page, kind: item.kind, rect: item.rect, shape: item.shape, steps })
+        Some(Chosen { page, kind: item.kind, rect: item.rect, shape: item.shape, steps, text: item.text.clone() })
     }
 
     pub(super) fn arrange_down(&mut self, page: usize, at: Spot, clicks: usize, cx: &mut Context<Self>) {
@@ -175,6 +176,32 @@ impl Viewer {
             Err(e) => self.say(format!("Could not remove this: {}", e.0), cx),
         }
         true
+    }
+
+    /// Beside what is chosen: what can be done with it.
+    pub(super) fn arrange_card(&self, t: Theme, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let chosen = self.arrange.chosen.as_ref().filter(|_| self.is_arranging() && self.arrange.now.is_none() && self.arrange.action.is_none())?;
+        let (from, to) = (self.on_view(chosen.page, (chosen.rect[0], chosen.rect[1])), self.on_view(chosen.page, (chosen.rect[2], chosen.rect[3])));
+        if to.1 < 0.0 || from.1 > self.view.1 {
+            return None;
+        }
+        let wide = if chosen.text.is_empty() { 40.0 } else { 72.0 };
+        let left = ((from.0 + to.0 - wide) / 2.0).min(self.view.0 - SCROLLBAR - 8.0 - wide).max(8.0);
+        // Below it, or above if the tools are in the way.
+        let top = if to.1 + 54.0 < self.view.1 - 64.0 { to.1 + 12.0 } else { (from.1 - 54.0).max(8.0) };
+        let copy = (!chosen.text.is_empty()).then(|| {
+            icon_button("copy", "Copy text", Look::Normal, t).on_click(cx.listener(|this, _, _, cx| {
+                if let Some(chosen) = &this.arrange.chosen {
+                    cx.write_to_clipboard(ClipboardItem::new_string(chosen.text.clone()));
+                }
+            }))
+        });
+        let delete = icon_button("delete", "Delete (Del)", Look::Normal, t).on_click(cx.listener(|this, _, _, cx| {
+            this.arrange_remove(cx);
+        }));
+        let card = div().id("arrange-card").absolute().left(px(left)).top(px(top)).p(px(4.0)).flex().gap(px(2.0)).rounded(px(10.0));
+        let card = card.bg(t.panel).border_1().border_color(t.line).shadow_lg().occlude();
+        Some(card.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).children(copy).child(delete))
     }
 
     /// Lets go of what is chosen. Whether there was something.

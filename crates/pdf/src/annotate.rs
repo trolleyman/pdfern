@@ -237,6 +237,17 @@ pub enum Change<'a> {
     Shape(Shape),
 }
 
+/// Where something goes among what lies on top of each other.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Stack {
+    Front,
+    /// Above the next thing that covers a part of it.
+    Forward,
+    /// Below the next thing that it covers a part of.
+    Backward,
+    Back,
+}
+
 /// A picture, ready to go into a document.
 pub struct Picture {
     pub width: u32,
@@ -1573,6 +1584,55 @@ impl Document {
         version.map(|v| (v, count)).ok_or(Error("there are none".into()))
     }
 
+    /// A version in which something lies higher or lower, and its new id. None if it is there already.
+    pub fn restack(&self, page: usize, id: usize, to: Stack) -> Result<Option<(Document, usize)>, Error> {
+        let mut edit = Edit::new(self, page)?;
+        let shown = self.annotations(page);
+        let own = shown.iter().find(|a| a.id == id).ok_or(Error("it is not there any more".into()))?;
+        let touches = |a: &&Annotation| {
+            a.rect[0] < own.rect[2] && a.rect[2] > own.rect[0] && a.rect[1] < own.rect[3] && a.rect[3] > own.rect[1]
+        };
+        let new = match to {
+            Stack::Front => shown.last().map(|a| a.id),
+            Stack::Forward => shown.iter().filter(|a| a.id > id).find(touches).map(|a| a.id),
+            Stack::Backward => shown.iter().rev().filter(|a| a.id < id).find(touches).map(|a| a.id),
+            Stack::Back => shown.first().map(|a| a.id),
+        };
+        let Some(new) = new.filter(|new| *new != id) else { return Ok(None) };
+        // After taking it out, what was above it is one lower, so that this puts it above or below the other.
+        let moved = edit.annotations.remove(id);
+        edit.annotations.insert(new, moved);
+        Ok(Some((edit.done(), new)))
+    }
+
+    /// A version in which something is on another page, with its middle at a point there, and its id on that page.
+    pub fn transfer(&self, page: usize, id: usize, to: usize, middle: (f32, f32)) -> Result<(Document, usize), Error> {
+        let missing = || Error("it is not there any more".into());
+        let now = self.annotations(page).into_iter().find(|a| a.id == id).ok_or_else(missing)?;
+        if now.locked {
+            return Err(Error("the file does not allow it".into()));
+        }
+        let object = self.file.resolve(Edit::new(self, page)?.annotations.get(id).ok_or_else(missing)?);
+        let mut own = object.dict().ok_or_else(missing)?.clone();
+        let without = self.remove_annotation(page, id)?;
+        let mut edit = Edit::new(&without, to)?;
+        own.0.insert("P".into(), Object::Ref(edit.num, without.file.generation(edit.num)));
+        // Its pop-up was for the other page.
+        own.0.remove("Popup");
+        let id = edit.put(None, own);
+        let there = edit.done();
+        let now_there = there.annotations(to).into_iter().find(|a| a.id == id).ok_or_else(missing)?;
+        let change = match now.kind {
+            // These know how they are turned, also if the pages are not turned alike.
+            Kind::Text | Kind::Picture => Change::Shape(Shape { center: middle, ..now.shape }),
+            _ => {
+                let r = now_there.rect;
+                Change::Move(middle.0 - (r[0] + r[2]) / 2.0, middle.1 - (r[1] + r[3]) / 2.0)
+            }
+        };
+        Ok((there.change_annotation(to, id, change)?, id))
+    }
+
     /// The strokes of a drawing on the displayed page, and their width.
     fn strokes(&self, page: &Page, a: &Dict) -> (Vec<Vec<(f32, f32)>>, f32) {
         let shown = page_transform(page, 1.0);
@@ -1785,6 +1845,44 @@ mod tests {
         let page = page.change_annotation(0, id, Change::TextSize(12.0)).unwrap();
         let page = Document::open(page.save()).unwrap();
         assert_eq!(page.annotations(0)[id].faces, faces);
+    }
+
+    #[test]
+    fn order_of_what_lies_on_top() {
+        let blue = [0, 0, 255];
+        let across = |y: f32| [vec![(20.0, y), (100.0, y)]];
+        let (page, a) = blank(0).annotate(0, New::Drawing { strokes: &across(50.0), width: 10.0, color: RED }).unwrap();
+        let (page, _) = page.annotate(0, New::Drawing { strokes: &across(90.0), width: 4.0, color: RED }).unwrap();
+        let (page, c) = page.annotate(0, New::Drawing { strokes: &across(50.0), width: 10.0, color: blue }).unwrap();
+        assert_eq!(pixel(&page, 60.0, 50.0), blue);
+        // The one that it does not touch does not count.
+        let (forward, id) = page.restack(0, a, Stack::Forward).unwrap().unwrap();
+        assert_eq!((id, pixel(&forward, 60.0, 50.0), forward.annotations(0)[id].color), (2, RED, RED));
+        assert!(forward.restack(0, id, Stack::Forward).unwrap().is_none() && forward.restack(0, id, Stack::Front).unwrap().is_none());
+        let (back, id) = page.restack(0, c, Stack::Back).unwrap().unwrap();
+        assert_eq!((id, pixel(&back, 60.0, 50.0)), (0, RED));
+        let (backward, id) = page.restack(0, c, Stack::Backward).unwrap().unwrap();
+        assert_eq!((id, pixel(&backward, 60.0, 50.0)), (0, RED));
+    }
+
+    #[test]
+    fn things_go_to_other_pages() {
+        for turned in [0, 90] {
+            let two = blank(0).insert_pages(&blank(turned), 1).unwrap();
+            let shape = Shape { center: (100.0, 50.0), size: (60.0, 20.0), ..Shape::new([0.0; 4]) };
+            let (from, id) = two.annotate(0, New::Text { shape, text: "Moved", faces: &[], size: 10.0, color: RED }).unwrap();
+            let (there, id) = from.transfer(0, id, 1, (80.0, 60.0)).unwrap();
+            let now = there.annotations(1).remove(id);
+            assert!(there.annotations(0).is_empty() && now.text == "Moved" && now.shape.angle.abs() < 0.1, "{turned}");
+            assert!((now.shape.center.0 - 80.0).abs() < 0.1 && (now.shape.center.1 - 60.0).abs() < 0.1, "{:?}", now.shape);
+            assert_eq!(Document::open(there.save()).unwrap().annotations(1).len(), 1);
+        }
+        let two = blank(0).insert_pages(&blank(0), 1).unwrap();
+        let strokes = [vec![(20.0, 50.0), (100.0, 50.0)]];
+        let (from, id) = two.annotate(0, New::Drawing { strokes: &strokes, width: 10.0, color: RED }).unwrap();
+        let (there, _) = from.transfer(0, id, 1, (70.0, 80.0)).unwrap();
+        let r = there.render_some(1, 1.0, [70, 80, 1, 1], crate::Show::All).unwrap();
+        assert_eq!(r.rgba[..3], RED);
     }
 
     #[test]

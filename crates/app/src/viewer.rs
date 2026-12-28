@@ -2523,7 +2523,7 @@ impl Viewer {
         // The same goes for text on a page.
         let typing = self.draw_typing(t, cx);
         let form_menu = self.draw_form_menu(t, cx);
-        let card = self.card(t, cx);
+        let card = self.card(t, cx).or_else(|| self.arrange_card(t, cx));
         let tools = (self.markup.open && self.document.is_some()).then(|| self.tools(t, cx));
         div()
             .relative()

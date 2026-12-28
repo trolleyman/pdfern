@@ -63,7 +63,10 @@ Asked for on 28 December 2026. Finished ones are ticked.
 - [x] Deleting all pages before or after one, from its menu in the sidebar
 - [x] White as one of the colours for text and lines
 - [x] What lies above a picture stays there while the picture is held, rather than vanishing until the page is drawn again
-- [ ] Moving things from one page to another
+- [x] Moving things from one page to another
+- [x] The order of what lies on top of each other: to the front, forward, backward and to the back, in the bar beside what is chosen. Text and
+  pictures that are part of the page always stay below what was added.
+- [x] A bar beside what is chosen with the tool for moving, at least to delete it
 - [ ] Shapes: rectangles, also with round corners, ovals and maybe more, with a colour and width for the line and a colour for the inside
 - [ ] PowerPoint and Word files: open them as a PDF, drop them in as pages, and add them to the end of one, all as with pictures. By far
   the largest of these, as nothing here can lay out such files yet.

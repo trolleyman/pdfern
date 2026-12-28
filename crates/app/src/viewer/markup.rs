@@ -1,7 +1,7 @@
 //! Marking up pages: the tools, and choosing, moving, resizing, turning and cropping what is on a page.
 use super::*;
 use std::time::Duration;
-use pdfrond_pdf::{Annotation, Change, Face, Family, Kind, LINE, Mark, New, PADDING, Picture, Rgb, Shape, TextRow};
+use pdfrond_pdf::{Annotation, Change, Face, Family, Kind, LINE, Mark, New, PADDING, Picture, Rgb, Shape, Stack, TextRow};
 
 /// Colours to choose from, in the order of the rainbow. As many of each kind, so that the bar keeps its width.
 type Palette = [Rgb; 8];
@@ -280,6 +280,11 @@ pub(super) struct Markup {
     over_sizes: bool,
     card: Option<CardPlace>,
     over_card: bool,
+    /// Where something was when it was pressed, by page and id, as dragging can take it to another page.
+    origin: Option<(usize, usize)>,
+    /// Whether the menu for the order of things is open.
+    stacking: bool,
+    over_stacking: bool,
     /// Whether what was pressed was chosen before.
     was_chosen: bool,
     /// The text in the field when editing started.
@@ -322,6 +327,9 @@ impl Markup {
             over_sizes: false,
             card: None,
             over_card: false,
+            origin: None,
+            stacking: false,
+            over_stacking: false,
             was_chosen: false,
             was: String::new(),
             marked_word: None,
@@ -690,9 +698,16 @@ impl Viewer {
         if self.put_back(cx) {
             return true;
         }
+        if std::mem::take(&mut self.markup.stacking) {
+            cx.notify();
+            return true;
+        }
         let m = &mut self.markup;
         if m.action.is_some() {
             m.action = None;
+            if let Some(origin) = m.origin.take() {
+                m.chosen = Some(origin);
+            }
             self.drag = None;
             self.abandon(cx);
         } else if m.editing.is_some() || m.strokes.is_some() {
@@ -1313,6 +1328,7 @@ impl Viewer {
                     self.start_comment(page, &a, window, cx);
                 }
                 if !a.locked {
+                    self.markup.origin = Some((page, a.id));
                     self.markup.action = Some(Action::Move((x, y), a));
                     self.drag = Some(Drag::Markup);
                 }
@@ -1385,9 +1401,14 @@ impl Viewer {
             }
             return self.redraft(cx);
         }
-        let Some((on, id)) = self.markup.chosen else { return };
-        let p = self.mouse_on(on);
         let Some(base) = self.base() else { return };
+        // A change always starts from how it was, also after a visit to another page.
+        let moves = matches!(self.markup.action, Some(Action::Move(..)));
+        let Some((on, id)) = self.markup.origin.filter(|_| moves).or(self.markup.chosen) else { return };
+        if moves && self.move_to_page((on, id), page, (x, y), &base, cx) {
+            return;
+        }
+        let p = self.mouse_on(on);
         let change = match &self.markup.action {
             Some(Action::Move(from, a)) => {
                 let by = self.distance(on, a, *from, p);
@@ -1407,6 +1428,39 @@ impl Viewer {
             Ok(new) => self.preview(new, cx),
             Err(e) => self.say(failed(e), cx),
         }
+    }
+
+    /// Takes what is dragged to another page if the mouse is on one. Whether it is on another page now.
+    fn move_to_page(&mut self, origin: (usize, usize), page: usize, (x, y): Spot, base: &Arc<Document>, cx: &mut Context<Self>) -> bool {
+        let Some(Action::Move(from, a)) = &self.markup.action else { return false };
+        let (w, h) = self.sizes[page];
+        let inside = (0.0..=w).contains(&x) && (0.0..=h).contains(&y);
+        let now_on = self.markup.chosen.map_or(origin.0, |c| c.0);
+        // Between two pages it stays where it is.
+        let to = if inside { page } else { now_on };
+        if to == origin.0 {
+            if now_on != to {
+                self.drop_float();
+                self.markup.chosen = Some(origin);
+            }
+            return false;
+        }
+        if !inside {
+            return true;
+        }
+        let middle = ((a.rect[0] + a.rect[2]) / 2.0 - from.0 + x, (a.rect[1] + a.rect[3]) / 2.0 - from.1 + y);
+        let middle = (middle.0.clamp(0.0, w), middle.1.clamp(0.0, h));
+        match base.transfer(origin.0, origin.1, to, middle) {
+            Ok((new, id)) => {
+                if now_on != to {
+                    self.drop_float();
+                }
+                self.preview(new, cx);
+                self.markup.chosen = Some((to, id));
+            }
+            Err(e) => self.say(failed(e), cx),
+        }
+        true
     }
 
     /// How far something goes if it is dragged from one point to another. Its middle stays on the page.
@@ -1869,6 +1923,62 @@ impl Viewer {
         Some(if self.markup.shows_light() { self.markup.light } else { self.markup.strong })
     }
 
+    // The order of things
+
+    fn restack(&mut self, to: Stack, cx: &mut Context<Self>) {
+        self.markup.stacking = false;
+        cx.notify();
+        let (Some((page, a)), Some(document)) = (self.chosen(), self.document.clone()) else { return };
+        match document.restack(page, a.id, to) {
+            Ok(Some((new, id))) => {
+                self.drop_float();
+                self.edit(new, cx);
+                self.markup.chosen = Some((page, id));
+            }
+            Ok(None) => {}
+            Err(e) => self.say(failed(e), cx),
+        }
+    }
+
+    /// A button with a menu for what lies on top of what.
+    fn stack_control(&mut self, up: bool, t: Theme, cx: &mut Context<Self>) -> Div {
+        let open = self.markup.stacking;
+        let button = icon_button("layers", "Order", if open { Look::On } else { Look::Normal }, t)
+            .on_hover(cx.listener(|this, over: &bool, _, _| this.markup.over_stacking = *over))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.markup.stacking = !this.markup.stacking;
+                cx.notify();
+            }));
+        let list = open.then(|| {
+            let rows = [("To front", Stack::Front), ("Forward", Stack::Forward), ("Backward", Stack::Backward), ("To back", Stack::Back)];
+            let rows = rows.map(|(name, to)| {
+                div()
+                    .id(name)
+                    .px_2()
+                    .py(px(4.0))
+                    .rounded(px(5.0))
+                    .hover(|s| s.bg(t.hover))
+                    .child(name)
+                    .on_click(cx.listener(move |this, _, _, cx| this.restack(to, cx)))
+            });
+            let panel = div().w(px(104.0)).p(px(5.0)).flex().flex_col().rounded(px(8.0)).bg(t.panel).border_1().border_color(t.line).shadow_lg();
+            let panel = panel
+                .occlude()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    // A click on the button closes it too, by itself.
+                    if !this.markup.over_stacking {
+                        this.markup.stacking = false;
+                        cx.notify();
+                    }
+                }))
+                .children(rows);
+            let place = div().absolute().right_0().map(|d| if up { d.bottom(px(34.0)) } else { d.top(px(34.0)) });
+            place.child(deferred(panel))
+        });
+        div().relative().child(button).children(list)
+    }
+
     // Faces of text
 
     /// The face that a bar shows: that of what is selected or chosen, or what is typed next.
@@ -2155,7 +2265,8 @@ impl Viewer {
     /// The bar of tools at the bottom of the pages, and above it what goes with the one in use.
     pub(super) fn tools(&mut self, t: Theme, cx: &mut Context<Self>) -> Div {
         let room = self.view.1 - 120.0;
-        let options = match self.markup.tool {
+        // The bar beside a text box has the same while that is being typed in.
+        let options = match self.markup.tool.filter(|_| self.markup.draft.is_none()) {
             Some(tool @ (Tool::Mark(_) | Tool::Comment | Tool::Text | Tool::Draw)) => {
                 let (all, now) = if Markup::is_light(tool) { (LIGHT, self.markup.light) } else { (STRONG, self.markup.strong) };
                 let size = match tool {
@@ -2238,7 +2349,7 @@ impl Viewer {
             let left = if below { (self.view.0 - SCROLLBAR - WIDTH - 8.0).max(8.0) } else { to.0 + 10.0 };
             (left, if below { to.1 + 8.0 } else { from.1 }.clamp(8.0, (self.view.1 - 190.0).max(8.0)))
         } else {
-            let wide = 42.0
+            let wide = 74.0
                 + if palette.is_some() { 230.0 } else { 0.0 }
                 + if measure.is_some() { 110.0 } else { 0.0 }
                 + if measure == Some(Measure::Pen) { DOT + 6.0 } else { 0.0 }
@@ -2265,6 +2376,7 @@ impl Viewer {
         let room = if up { row_at } else { self.view.1 - row_at - 42.0 } - 16.0;
         let colors = palette.zip(a.as_ref()).filter(|_| !locked).map(|(all, a)| self.colors(all, a.color, true, up, t, cx));
         let size = measure.map(|what| self.size_control(what, true, (up, room), t, cx));
+        let stack = (!locked && !comment && self.markup.draft.is_none()).then(|| self.stack_control(up, t, cx));
         let row = div().flex().items_center().gap(px(2.0)).when(!locked, |d| {
             d.children(colors)
                 .children(size)
@@ -2276,6 +2388,7 @@ impl Viewer {
                     })))
                 })
                 .child(div().flex_1())
+                .children(stack)
                 .when(a.is_some(), |d| {
                     d.child(small("delete", "Delete (Del)", Look::Normal, t).on_click(cx.listener(|this, _, window, cx| {
                         this.delete_chosen(window, cx);
