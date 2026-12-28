@@ -105,12 +105,20 @@ impl Document {
 
     /// A version with a page turned by a number of quarter turns, clockwise. This version stays as it is.
     pub fn rotate_page(&self, index: usize, turns: i32) -> Result<Document, Error> {
-        let page = self.page(index)?;
-        let num = page.num.ok_or_else(|| Error("this page is not an object of its own".into()))?;
-        let mut dict = (*page.dict).clone();
-        let angle = (page.rotate as i32 + turns.rem_euclid(4) * 90) % 360;
-        dict.0.insert("Rotate".into(), object::Object::Int(angle as i64));
-        Ok(self.with([(num, object::Object::Dict(dict.into()))]))
+        self.rotate_pages(&[index], turns)
+    }
+
+    pub fn rotate_pages(&self, pages: &[usize], turns: i32) -> Result<Document, Error> {
+        let mut changes = vec![];
+        for index in pages {
+            let page = self.page(*index)?;
+            let num = page.num.ok_or_else(|| Error("this page is not an object of its own".into()))?;
+            let mut dict = (*page.dict).clone();
+            let angle = (page.rotate as i32 + turns.rem_euclid(4) * 90) % 360;
+            dict.0.insert("Rotate".into(), object::Object::Int(angle as i64));
+            changes.push((num, object::Object::Dict(dict.into())));
+        }
+        Ok(self.with(changes))
     }
 
     fn with(&self, changes: impl IntoIterator<Item = (u32, object::Object)>) -> Document {

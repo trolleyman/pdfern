@@ -1,5 +1,8 @@
 //! Moving and deleting pages, and adding those of other documents.
+use crate::annotate::string;
+use crate::links::decode_text;
 use crate::object::{Data, Dict, Object, Stream};
+use crate::save::without_crypt;
 use crate::{Document, Error};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -77,6 +80,19 @@ impl Tree<'_> {
                 }
             }
         }
+        // What it does not have, it must not get from its new place either.
+        let numbers = |v: [i64; 4]| Object::Array(Arc::new(v.map(Object::Int).to_vec()));
+        let media = if page.raw("MediaBox").is_null() { numbers([0, 0, 612, 792]) } else { page.raw("MediaBox").clone() };
+        for (key, value) in [
+            ("CropBox", media.clone()),
+            ("MediaBox", media),
+            ("Rotate", Object::Int(0)),
+            ("Resources", Object::Dict(Default::default())),
+        ] {
+            if page.raw(key).is_null() {
+                page.0.insert(key.into(), value);
+            }
+        }
         Some(page)
     }
 
@@ -124,44 +140,39 @@ impl Document {
         if let Object::Ref(num, _) = root.dict()?.raw("Pages") { Some(*num) } else { None }
     }
 
-    /// The numbers of the pages, if the page tree is as it should be.
+    /// The numbers of the pages, if the page tree is as it should be. Other programs rely on all of this.
     fn sound_tree(&self) -> Option<Vec<u32>> {
         let tree = Tree { document: self, changes: BTreeMap::new() };
-        let pages: Vec<u32> = self.file.pages.iter().map(|p| p.num).collect::<Option<_>>()?;
-        // The way up is the same for neighbours, so each node is only looked at once.
-        let root = self.root_node()?;
-        if pages.contains(&root) {
+        let (mut pages, mut seen) = (vec![], HashSet::new());
+        self.check_node(&tree, self.root_node()?, 0, &mut pages, &mut seen)?;
+        let same = pages.len() == self.page_count() && self.file.pages.iter().zip(&pages).all(|(p, num)| p.num == Some(*num));
+        same.then_some(pages)
+    }
+
+    /// Whether everything below a node belongs there, once, and is counted.
+    fn check_node(&self, tree: &Tree, num: u32, depth: usize, pages: &mut Vec<u32>, seen: &mut HashSet<u32>) -> Option<()> {
+        let node = tree.dict(num)?;
+        let kids = self.file.get(&node, "Kids");
+        if depth > DEEPEST || !seen.insert(num) || kids.array().is_none() {
             return None;
         }
-        let mut good: HashSet<u32> = HashSet::from([root]);
-        let mut kids: HashMap<u32, HashSet<u32>> = HashMap::new();
-        for page in &pages {
-            let mut now = *page;
-            for step in 0.. {
-                if good.contains(&now) {
-                    break;
-                }
-                let Object::Ref(parent, _) = *tree.dict(now)?.raw("Parent") else { return None };
-                let all = match kids.entry(parent) {
-                    std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                    std::collections::hash_map::Entry::Vacant(e) => {
-                        let list = tree.kids(&tree.dict(parent)?);
-                        let numbers: HashSet<u32> = list.iter().filter_map(|k| if let Object::Ref(n, _) = k { Some(*n) } else { None }).collect();
-                        // The same page twice, or one that is not an object of its own.
-                        if numbers.len() != list.len() {
-                            return None;
-                        }
-                        e.insert(numbers)
-                    }
-                };
-                if !all.contains(&now) || step > DEEPEST {
+        let before = pages.len();
+        for kid in kids.array()? {
+            let Object::Ref(kid, _) = *kid else { return None };
+            let below = tree.dict(kid)?;
+            if !is_ref(below.raw("Parent"), num) {
+                return None;
+            }
+            if below.has("Kids") && self.file.get(&below, "Type").name() != Some("Page") {
+                self.check_node(tree, kid, depth + 1, pages, seen)?;
+            } else {
+                if !seen.insert(kid) {
                     return None;
                 }
-                good.insert(now);
-                now = parent;
+                pages.push(kid);
             }
         }
-        Some(pages)
+        (self.file.get(&node, "Count").int() == Some((pages.len() - before) as i64)).then_some(())
     }
 
     /// This document, or if its page tree is broken, one with a new tree and the same pages.
@@ -186,6 +197,7 @@ impl Document {
             if new.raw("MediaBox").is_null() {
                 new.0.insert("MediaBox".into(), numbers(&page.crop));
             }
+            new.0.insert("CropBox".into(), numbers(&page.crop));
             new.0.insert("Rotate".into(), Object::Int(page.rotate as i64));
             new.0.insert("Type".into(), Object::Name("Page".into()));
             new.0.insert("Parent".into(), Object::Ref(node, 0));
@@ -227,10 +239,12 @@ impl Document {
         }
         let (sound, numbers) = self.with_sound_tree()?;
         let mut tree = Tree { document: &sound, changes: BTreeMap::new() };
-        for page in pages {
-            tree.take_out(numbers[page]).ok_or_else(|| Error("the list of pages is damaged".into()))?;
+        for page in &pages {
+            tree.take_out(numbers[*page]).ok_or_else(|| Error("the list of pages is damaged".into()))?;
         }
-        Ok(sound.with(tree.changes))
+        let new = sound.with(tree.changes);
+        let new = new.with_changes(new.without_fields_of(&sound, &pages));
+        Ok(new.with_changes(new.moved_labels(&sound)))
     }
 
     /// A version with some pages, in their order, before the one that is now at `to`, or at the end.
@@ -255,7 +269,8 @@ impl Document {
             tree.put_in(num, dict, beside, after).ok_or_else(broken)?;
             (beside, after) = (num, true);
         }
-        Ok(sound.with(tree.changes))
+        let new = sound.with(tree.changes);
+        Ok(new.with_changes(new.moved_labels(&sound)))
     }
 
     /// A version with all pages of another document before the one that is now at `at`, or at the end.
@@ -267,7 +282,8 @@ impl Document {
             return Err(Error("it has no pages".into()));
         }
         let mut tree = Tree { document: &sound, changes: BTreeMap::new() };
-        let mut copy = Copy { from: &theirs, to: &sound, numbers: HashMap::new(), queue: VecDeque::new() };
+        let mut copy =
+            Copy { from: &theirs, to: &sound, numbers: HashMap::new(), queue: VecDeque::new(), fonts: sound.names_for_fonts(&theirs) };
         // Pages first, so that links between them lead to the copies.
         for num in &their_numbers {
             let new = sound.file.fresh_number();
@@ -281,7 +297,7 @@ impl Document {
         for num in &their_numbers {
             let mut page = from.settle(*num).ok_or_else(broken)?;
             // These belong to the structure of the whole document they come from.
-            for key in ["Parent", "StructParents", "B"] {
+            for key in ["Parent", "B"] {
                 page.0.remove(key);
             }
             let page = copy.dict(&page);
@@ -290,20 +306,151 @@ impl Document {
             (beside, after) = (new, true);
         }
         let fields = copy.fields();
+        let fonts = if fields.is_empty() { vec![] } else { copy.form_fonts() };
+        let order = theirs.form_dict();
+        let order = theirs.file.get(&order, "CO").array().unwrap_or_default().to_vec();
+        let order: Vec<Object> = order.iter().map(|o| copy.object(o)).filter(|o| !fields.is_empty() && !o.is_null()).collect();
         while let Some((num, new)) = copy.queue.pop_front() {
             let object = theirs.file.object(num);
             let object = copy.object(&object);
             tree.changes.insert(new, object);
         }
         let copied = std::mem::take(&mut copy.numbers);
-        sound.adopt_fields(&theirs, fields, &mut tree.changes);
+        sound.adopt_fields(&theirs, fields, fonts, order, &copy.fonts, &mut tree.changes);
         // Each of these changes the catalog, so it needs to see what the last one did.
         let new = sound.with(tree.changes);
-        Ok(match new.with_layers(&theirs, &copied) {
+        let new = match new.with_layers(&theirs, &copied) {
             // Which layers are hidden is kept with the fonts and pictures.
             Some(change) => Document { cache: Default::default(), ..new.with(change) },
             None => new,
-        })
+        };
+        Ok(new.with_changes(new.moved_labels(&sound)))
+    }
+
+    fn with_changes(&self, changes: Option<Vec<(u32, Object)>>) -> Document {
+        match changes {
+            Some(changes) => Document { cache: self.cache.clone(), ..self.with(changes) },
+            None => self.clone_version(),
+        }
+    }
+
+    fn form_dict(&self) -> Dict {
+        let root = self.file.get(&self.file.trailer, "Root");
+        root.dict().and_then(|r| dict(self.file.get(r, "AcroForm"))).unwrap_or_default()
+    }
+
+    /// The change that puts a new form in the catalog.
+    fn form_change(&self, form: Dict) -> Option<(u32, Object)> {
+        let Object::Ref(root, _) = *self.file.trailer.raw("Root") else { return None };
+        let mut catalog = dict(self.file.object(root))?;
+        if let Object::Ref(num, _) = *catalog.raw("AcroForm") {
+            return Some((num, Object::Dict(form.into())));
+        }
+        catalog.0.insert("AcroForm".into(), Object::Dict(form.into()));
+        Some((root, Object::Dict(catalog.into())))
+    }
+
+    /// Takes fields off the form that only were on deleted pages.
+    fn without_fields_of(&self, old: &Document, deleted: &HashSet<usize>) -> Option<Vec<(u32, Object)>> {
+        let on = |document: &Document, page: usize| -> Vec<u32> {
+            let list = document.file.get(&document.file.pages[page].dict, "Annots");
+            list.array().unwrap_or_default().iter().filter_map(|a| if let Object::Ref(n, _) = a { Some(*n) } else { None }).collect()
+        };
+        let mut gone: HashSet<u32> = deleted.iter().flat_map(|p| on(old, *p)).collect();
+        let mut form = self.form_dict();
+        let list = self.file.get(&form, "Fields");
+        if gone.is_empty() || list.array().is_none_or(<[Object]>::is_empty) {
+            return None;
+        }
+        (0..self.page_count()).flat_map(|p| on(self, p)).for_each(|n| {
+            gone.remove(&n);
+        });
+        // Whether all places of a field are gone.
+        fn all_gone(document: &Document, field: &Object, gone: &HashSet<u32>, depth: usize) -> bool {
+            let Object::Ref(num, _) = field else { return false };
+            let object = document.file.object(*num);
+            let kids = object.dict().map(|d| document.file.get(d, "Kids")).unwrap_or_default();
+            match kids.array().filter(|k| !k.is_empty() && depth < DEEPEST) {
+                Some(kids) => kids.iter().all(|k| all_gone(document, k, gone, depth + 1)),
+                None => gone.contains(num),
+            }
+        }
+        let fields: Vec<Object> = list.array()?.iter().filter(|f| !all_gone(self, f, &gone, 0)).cloned().collect();
+        if fields.len() == list.array()?.len() {
+            return None;
+        }
+        form.0.insert("Fields".into(), Object::Array(fields.into()));
+        Some(vec![self.form_change(form)?])
+    }
+
+    /// Page labels go by position, so they have to follow their pages.
+    fn moved_labels(&self, old: &Document) -> Option<Vec<(u32, Object)>> {
+        fn read(document: &Document, node: &Object, found: &mut BTreeMap<usize, Dict>, depth: usize) {
+            let node = document.file.resolve(node);
+            let Some(node) = node.dict().filter(|_| depth < DEEPEST) else { return };
+            for pair in document.file.get(node, "Nums").array().unwrap_or_default().chunks_exact(2) {
+                let start = document.file.resolve(&pair[0]).int().and_then(|n| usize::try_from(n).ok());
+                if let (Some(start), Some(label)) = (start, document.file.resolve(&pair[1]).dict()) {
+                    found.insert(start, label.clone());
+                }
+            }
+            for kid in document.file.get(node, "Kids").array().unwrap_or_default() {
+                read(document, kid, found, depth + 1);
+            }
+        }
+        let Object::Ref(root, _) = *self.file.trailer.raw("Root") else { return None };
+        let mut catalog = dict(self.file.object(root))?;
+        let mut labels = BTreeMap::new();
+        read(old, catalog.raw("PageLabels"), &mut labels, 0);
+        if labels.is_empty() {
+            return None;
+        }
+        let mut list: Vec<Object> = vec![];
+        // The label that would come next by itself: which one it continues, and its number.
+        let mut next: Option<(Option<usize>, i64)> = None;
+        for (page, was) in self.pages_from(old).into_iter().enumerate() {
+            let label = was.and_then(|was| labels.range(..=was).next_back().map(|(start, l)| (*start, l, (was - start) as i64)));
+            let first = |l: &Dict| old.file.get(l, "St").int().unwrap_or(1);
+            let now = match label {
+                Some((start, l, more)) => (Some(start), first(l) + more),
+                // Pages from elsewhere are numbered by where they are.
+                None => (None, page as i64 + 1),
+            };
+            if next != Some(now) {
+                let mut new = label.map(|(_, l, _)| l.clone()).unwrap_or_else(|| {
+                    Dict([("S".into(), Object::Name("D".into()))].into())
+                });
+                new.0.insert("St".into(), Object::Int(now.1));
+                list.extend([Object::Int(page as i64), Object::Dict(new.into())]);
+            }
+            next = Some((now.0, now.1 + 1));
+        }
+        let tree = Dict([("Nums".into(), Object::Array(list.into()))].into());
+        catalog.0.insert("PageLabels".into(), Object::Dict(tree.into()));
+        Some(vec![(root, Object::Dict(catalog.into()))])
+    }
+
+    /// New names for the fonts of another form, where this one has other fonts by the same names.
+    fn names_for_fonts(&self, from: &Document) -> HashMap<String, String> {
+        let fonts = |d: &Document| -> Vec<String> {
+            let form = d.form_dict();
+            let resources = d.file.get(&form, "DR");
+            let fonts = resources.dict().map(|r| d.file.get(r, "Font")).unwrap_or_default();
+            fonts.dict().map(|f| f.0.keys().map(|k| k.to_string()).collect()).unwrap_or_default()
+        };
+        let mut taken: HashSet<String> = fonts(self).into_iter().collect();
+        let mut names = HashMap::new();
+        for name in fonts(from) {
+            let mut new = name.clone();
+            for i in 2.. {
+                if taken.insert(new.clone()) {
+                    break;
+                }
+                new = format!("{name}_{i}");
+            }
+            names.insert(name, new);
+        }
+        names
     }
 
     /// Keeps copied layers hidden that were.
@@ -339,6 +486,9 @@ impl Document {
             extend(&mut config, "ON", all.iter().filter(|o| !hidden.iter().any(|h| matches!(h, Object::Ref(n, _) if is_ref(o, *n)))).cloned().collect());
         }
         extend(&mut config, "OFF", hidden);
+        if config.has("Order") {
+            extend(&mut config, "Order", all.clone());
+        }
         extend(&mut layers, "OCGs", all);
         layers.0.insert("D".into(), Object::Dict(config.into()));
         catalog.0.insert("OCProperties".into(), Object::Dict(layers.into()));
@@ -346,39 +496,44 @@ impl Document {
     }
 
     /// Adds copied fields to the form, which can only list each name once.
-    fn adopt_fields(&self, from: &Document, fields: Vec<u32>, changes: &mut BTreeMap<u32, Object>) {
-        let Object::Ref(root, _) = *self.file.trailer.raw("Root") else { return };
-        let Some(mut catalog) = dict(self.file.object(root)) else { return };
+    fn adopt_fields(
+        &self,
+        from: &Document,
+        fields: Vec<u32>,
+        fonts: Vec<(String, Object)>,
+        order: Vec<Object>,
+        renamed: &HashMap<String, String>,
+        changes: &mut BTreeMap<u32, Object>,
+    ) {
         if fields.is_empty() {
             return;
         }
-        let form_of = |d: &Document| -> Dict {
-            let root = d.file.get(&d.file.trailer, "Root");
-            root.dict().and_then(|r| dict(d.file.get(r, "AcroForm"))).unwrap_or_default()
-        };
-        let (mut form, theirs) = (form_of(self), form_of(from));
+        let (mut form, theirs) = (self.form_dict(), from.form_dict());
         let mut list = self.file.get(&form, "Fields").array().unwrap_or_default().to_vec();
-        let name = |d: &Dict, file: &crate::document::File| file.get(d, "T").str().map(<[u8]>::to_vec);
-        let mut names: HashSet<Vec<u8>> =
-            list.iter().filter_map(|f| name(self.file.resolve(f).dict()?, &self.file)).collect();
+        let mut names: HashSet<String> =
+            list.iter().filter_map(|f| Some(decode_text(self.file.get(self.file.resolve(f).dict()?, "T").str()?))).collect();
         for num in fields {
             let Some(mut field) = changes.get(&num).cloned().and_then(dict) else { continue };
-            if let Some(old) = field.raw("T").str().map(<[u8]>::to_vec) {
-                let wide = old.starts_with(&[0xFE, 0xFF]);
+            let own = match field.raw("T") {
+                Object::Ref(num, _) => changes.get(num).cloned().unwrap_or_default(),
+                own => own.clone(),
+            };
+            if let Some(old) = own.str().map(decode_text) {
                 let mut new = old.clone();
                 for i in 2.. {
                     if names.insert(new.clone()) {
                         break;
                     }
-                    let more = format!("_{i}");
-                    new = old.clone();
-                    new.extend(more.bytes().flat_map(|b| if wide { vec![0, b] } else { vec![b] }));
+                    new = format!("{old}_{i}");
                 }
-                field.0.insert("T".into(), Object::Str(new.into()));
+                field.0.insert("T".into(), string(&new));
             }
             // What the other form says for all its fields.
             for key in ["DA", "Q"] {
-                let value = from.file.get(&theirs, key);
+                let value = match from.file.get(&theirs, key) {
+                    Object::Str(text) if key == "DA" => rename_font(&text, renamed),
+                    value => value,
+                };
                 if !field.has(key) && !value.is_null() {
                     field.0.insert(key.into(), value);
                 }
@@ -388,13 +543,19 @@ impl Document {
         }
         form.0.insert("Fields".into(), Object::Array(list.into()));
         form.0.remove("XFA");
-        match catalog.raw("AcroForm") {
-            Object::Ref(num, _) => drop(changes.insert(*num, Object::Dict(form.into()))),
-            _ => {
-                catalog.0.insert("AcroForm".into(), Object::Dict(form.into()));
-                changes.insert(root, Object::Dict(catalog.into()));
-            }
+        if !fonts.is_empty() {
+            let mut resources = dict(self.file.get(&form, "DR")).unwrap_or_default();
+            let mut all = dict(self.file.get(&resources, "Font")).unwrap_or_default();
+            all.0.extend(fonts.into_iter().map(|(name, font)| (name.into(), font)));
+            resources.0.insert("Font".into(), Object::Dict(all.into()));
+            form.0.insert("DR".into(), Object::Dict(resources.into()));
         }
+        if !order.is_empty() {
+            let mut all = self.file.get(&form, "CO").array().unwrap_or_default().to_vec();
+            all.extend(order);
+            form.0.insert("CO".into(), Object::Array(all.into()));
+        }
+        changes.extend(self.form_change(form));
     }
 }
 
@@ -405,6 +566,18 @@ struct Copy<'a> {
     /// The new numbers, or `None` for what is left out.
     numbers: HashMap<u32, Option<u32>>,
     queue: VecDeque<(u32, u32)>,
+    /// New names of the fonts of the form.
+    fonts: HashMap<String, String>,
+}
+
+/// Changes the name of the font in a string like `/Helv 12 Tf 0 g`.
+fn rename_font(text: &[u8], names: &HashMap<String, String>) -> Object {
+    let text = String::from_utf8_lossy(text);
+    let words = text.split_whitespace().map(|w| match w.strip_prefix('/').and_then(|name| names.get(name)) {
+        Some(new) => format!("/{new}"),
+        None => w.to_string(),
+    });
+    Object::Str(words.collect::<Vec<_>>().join(" ").into_bytes().into())
 }
 
 impl Copy<'_> {
@@ -415,28 +588,60 @@ impl Copy<'_> {
             Object::Dict(d) => Object::Dict(self.dict(d).into()),
             Object::Stream(s) => {
                 let data = Data::Owned(self.from.file.bytes(s).into());
-                Object::Stream(Arc::new(Stream { dict: self.dict(&s.dict), data }))
+                let mut about = s.dict.clone();
+                if self.from.file.crypt.is_some() {
+                    // It is decrypted by now.
+                    without_crypt(&self.from.file, &mut about);
+                }
+                Object::Stream(Arc::new(Stream { dict: self.dict(&about), data }))
             }
             other => other.clone(),
         }
     }
 
     fn dict(&mut self, dict: &Dict) -> Dict {
-        // Links by name would look for the name in the other document.
-        let is_link = self.from.file.get(dict, "S").name() == Some("GoTo");
-        let named = |key: &str| self.from.explicit_destination(dict.raw(key));
-        let place = if dict.has("Dest") { named("Dest").map(|d| ("Dest", d)) } else { None };
-        let place = place.or_else(|| if is_link { named("D").map(|d| ("D", d)) } else { None });
+        let file = &self.from.file;
+        let is_link = file.get(dict, "S").name() == Some("GoTo");
+        let is_signature = file.get(dict, "FT").name() == Some("Sig");
         let mut new = Dict::default();
         for (key, value) in &dict.0 {
-            let value = match &place {
-                Some((at, place)) if **at == **key => self.object(place),
-                _ if &**key == "StructParent" => continue,
+            let value = match &**key {
+                // These belong to the structure of the text of the other document.
+                "StructParent" | "StructParents" => continue,
+                // It was for the other document as a whole.
+                "V" if is_signature => continue,
+                "DA" => match file.resolve(value) {
+                    Object::Str(text) => rename_font(&text, &self.fonts),
+                    _ => continue,
+                },
+                "Dest" | "D" if &**key == "Dest" || is_link => match self.place(value) {
+                    Some(place) => self.object(&place),
+                    // It would lead anywhere here.
+                    None => continue,
+                },
                 _ => self.object(value),
             };
             new.0.insert(key.clone(), value);
         }
         new
+    }
+
+    /// Where a link leads, by the page itself rather than by a name or number.
+    fn place(&self, destination: &Object) -> Option<Object> {
+        let Object::Array(mut place) = self.from.explicit_destination(destination)? else { return None };
+        if let Some(index) = place.first().and_then(|p| self.from.file.resolve(p).int()) {
+            let page = self.from.file.pages.get(usize::try_from(index).ok()?)?;
+            Arc::make_mut(&mut place)[0] = Object::Ref(page.num?, 0);
+        }
+        Some(Object::Array(place))
+    }
+
+    fn form_fonts(&mut self) -> Vec<(String, Object)> {
+        let form = self.from.form_dict();
+        let resources = self.from.file.get(&form, "DR");
+        let fonts = resources.dict().map(|r| self.from.file.get(r, "Font")).unwrap_or_default();
+        let Some(fonts) = fonts.dict() else { return vec![] };
+        fonts.0.iter().map(|(name, font)| (self.fonts.get(&**name).cloned().unwrap_or_else(|| name.to_string()), self.object(font))).collect()
     }
 
     fn number(&mut self, num: u32) -> Option<u32> {
@@ -542,6 +747,51 @@ mod tests {
         let field = twice.form_fields(2).remove(0);
         let filled = twice.fill(2, field.id, crate::Fill::Text("new")).unwrap();
         assert_eq!((filled.form_fields(2)[0].text.as_str(), filled.form_fields(5)[0].text.as_str()), ("new", "x"));
+    }
+
+    #[test]
+    fn pages_keep_their_look_anywhere() {
+        let file = "%PDF-1.7\n1 0 obj <</Type/Catalog/Pages 2 0 R/PageLabels<</Nums[0 <</S/r>> 2 <</S/D>>]>>>> endobj\n\
+            2 0 obj <</Type/Pages/Count 4/Kids[3 0 R 6 0 R]>> endobj\n\
+            3 0 obj <</Type/Pages/Parent 2 0 R/Count 2/Kids[4 0 R 5 0 R]/Rotate 90/CropBox[0 0 100 50]/MediaBox[0 0 100 100]>> endobj\n\
+            6 0 obj <</Type/Pages/Parent 2 0 R/Count 2/Kids[7 0 R 9 0 R]>> endobj\n\
+            4 0 obj <</Type/Page/Parent 3 0 R>> endobj 5 0 obj <</Type/Page/Parent 3 0 R>> endobj\n\
+            7 0 obj <</Type/Page/Parent 6 0 R/MediaBox[0 0 100 130]>> endobj 9 0 obj <</Type/Page/Parent 6 0 R>> endobj\n\
+            trailer <</Root 1 0 R/Size 10>>";
+        let document = Document::open(file.as_bytes().to_vec()).unwrap();
+        let moved = document.move_pages(&[2, 3], 1).unwrap();
+        let sizes: Vec<_> = (0..4).map(|i| moved.page_size(i)).collect();
+        assert_eq!(sizes, [(50.0, 100.0), (100.0, 130.0), (612.0, 792.0), (50.0, 100.0)]);
+        // Labels i, 1, 2, ii.
+        let root = moved.file.get(&moved.file.trailer, "Root");
+        let labels = moved.file.get(root.dict().unwrap(), "PageLabels");
+        let list = moved.file.get(labels.dict().unwrap(), "Nums");
+        let list: Vec<_> = list.array().unwrap().chunks_exact(2).map(|p| {
+            let label = p[1].dict().unwrap();
+            (p[0].int().unwrap(), label.raw("S").name().unwrap().to_string(), label.raw("St").int().unwrap())
+        }).collect();
+        assert_eq!(list, [(0, "r".into(), 1), (1, "D".into(), 1), (3, "r".into(), 2)]);
+        let turned = document.rotate_pages(&[0, 2], 1).unwrap();
+        assert_eq!((turned.page_turn(0), turned.page_turn(1), turned.page_turn(2)), (180, 90, 90));
+        // Fields go with their pages.
+        let without = four().delete_pages(&[1]).unwrap();
+        assert!(without.file.get(&without.form_dict(), "Fields").array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn copes_with_wrong_counts_and_pages_listed_twice() {
+        for (count, kids) in [(1, "4 0 R"), (9, "4 0 R"), (3, "4 0 R 3 0 R")] {
+            let file = format!(
+                "%PDF-1.7\n1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj\n\
+                 2 0 obj <</Type/Pages/Count {count}/Kids[3 0 R 6 0 R]/MediaBox[0 0 100 110]>> endobj\n\
+                 6 0 obj <</Type/Pages/Parent 2 0 R/Count 2/Kids[{kids} 5 0 R]>> endobj 3 0 obj <</Type/Page/Parent 2 0 R>> endobj\n\
+                 4 0 obj <</Type/Page/Parent 6 0 R/MediaBox[0 0 100 120]>> endobj\n\
+                 5 0 obj <</Type/Page/Parent 6 0 R/MediaBox[0 0 100 130]>> endobj trailer <</Root 1 0 R/Size 7>>"
+            );
+            let document = Document::open(file.into_bytes()).unwrap();
+            assert_eq!(heights(&document.delete_pages(&[0]).unwrap()), [120.0, 130.0], "{count} {kids}");
+            assert_eq!(heights(&document.move_pages(&[0], 3).unwrap()), [120.0, 130.0, 110.0], "{count} {kids}");
+        }
     }
 
     #[test]

@@ -110,7 +110,7 @@ fn write_table(out: &mut Vec<u8>, offsets: &Offsets) {
 }
 
 /// The filters of a stream without `Crypt`, which means nothing in a file that is not encrypted.
-fn without_crypt(file: &File, dict: &mut Dict) {
+pub(crate) fn without_crypt(file: &File, dict: &mut Dict) {
     let filters = file.get(dict, "Filter");
     let is_crypt = |o: &Object| file.resolve(o).name() == Some("Crypt");
     let Some(list) = filters.array() else {
