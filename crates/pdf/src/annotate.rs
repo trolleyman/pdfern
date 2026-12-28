@@ -102,6 +102,8 @@ pub struct Annotation {
     pub author: String,
     pub color: Rgb,
     pub text_size: f32,
+    /// Of the lines of a drawing.
+    pub width: f32,
     /// The file asks not to change it.
     pub locked: bool,
     /// The file asks not to change what it says.
@@ -134,6 +136,8 @@ pub enum Change<'a> {
     /// What a comment or text box says.
     Text(&'a str),
     TextSize(f32),
+    /// Of the lines of a drawing.
+    Width(f32),
     Color(Rgb),
     /// Moves anything.
     Move(f32, f32),
@@ -597,12 +601,7 @@ impl<'a> Edit<'a> {
             let _ = writeln!(content, "{er:.3} {eg:.3} {eb:.3} RG {border:.3} w {0:.3} {0:.3} {w:.3} {h:.3} re S", border / 2.0);
         }
         let _ = writeln!(content, "{r:.3} {g:.3} {b:.3} rg");
-        let align = match file.get(annotation, "Q").int() {
-            Some(1) => 0.5,
-            Some(2) => 1.0,
-            None if is_right_to_left(text) => 1.0,
-            _ => 0.0,
-        };
+        let align = self.document.text_align(annotation, text);
         for (i, line) in lines.iter().enumerate() {
             let base = shape.size.1 - PADDING - size * (LINE * i as f32 + 0.93);
             let long: f32 = line.iter().map(Run::width).sum();
@@ -677,17 +676,50 @@ impl Run {
     }
 }
 
-/// Breaks text into lines that fit the width.
-pub(crate) fn lay_out(document: &Document, font: &Dict, text: &str, size: f32, width: f32) -> Vec<Vec<Run>> {
-    let font = Font::new(&document.file, font);
-    let measured = |c: char| match win_ansi_byte(c) {
-        Some(b) => (Run::Text(vec![b], 0.0), font.glyphs(&[b])[0].advance * size / 1000.0),
+/// One row of a text box: where characters start, as bytes of the text, and how far from the left of the first possible
+/// one. The last place is the end of the row.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextRow {
+    pub places: Vec<(usize, f32)>,
+}
+
+/// A character of a text box, and its width.
+fn measured(font: &Font, c: char, size: f32) -> (Run, f32) {
+    let width = |b: &[u8]| font.glyphs(b)[0].advance * size / 1000.0;
+    match win_ansi_byte(c) {
+        Some(b) => (Run::Text(vec![b], 0.0), width(&[b])),
         // How letters join only shows once it is known which are on a line.
         None => match text_width(c) {
             Some(advance) => (Run::Outline(None, 0.0), advance * size / 1000.0),
-            None => (Run::Text(vec![b'?'], 0.0), font.glyphs(b"?")[0].advance * size / 1000.0),
+            None => (Run::Text(vec![b'?'], 0.0), width(b"?")),
         },
-    };
+    }
+}
+
+/// Where the lines of a paragraph start, and its end.
+fn line_starts(chars: impl ExactSizeIterator<Item = (char, f32)> + Clone, width: f32) -> Vec<usize> {
+    let count = chars.len();
+    let mut starts = vec![0];
+    let (mut start, mut space, mut used) = (0, None, 0.0);
+    for (i, (c, w)) in chars.clone().enumerate() {
+        if used + w > width && i > start && c != ' ' {
+            // After the last space, or in the middle of a word that is too long.
+            start = space.filter(|s| *s > start).unwrap_or(i);
+            used = chars.clone().take(i).skip(start).map(|c| c.1).sum();
+            starts.push(start);
+        }
+        used += w;
+        if c == ' ' {
+            space = Some(i + 1);
+        }
+    }
+    starts.push(count);
+    starts
+}
+
+/// Breaks text into lines that fit the width.
+pub(crate) fn lay_out(document: &Document, font: &Dict, text: &str, size: f32, width: f32) -> Vec<Vec<Run>> {
+    let font = Font::new(&document.file, font);
     let mut lines = vec![];
     for paragraph in text.split('\n') {
         let chars: Vec<(char, Run, f32)> = paragraph
@@ -695,25 +727,11 @@ pub(crate) fn lay_out(document: &Document, font: &Dict, text: &str, size: f32, w
             .map(|c| if c == '\t' { ' ' } else { c })
             .filter(|c| !c.is_control())
             .map(|c| {
-                let (run, w) = measured(c);
+                let (run, w) = measured(&font, c, size);
                 (c, run, w)
             })
             .collect();
-        let mut starts = vec![0];
-        let (mut start, mut space, mut used) = (0, None, 0.0);
-        for (i, (c, _, w)) in chars.iter().enumerate() {
-            if used + w > width && i > start && *c != ' ' {
-                // After the last space, or in the middle of a word that is too long.
-                start = space.filter(|s| *s > start).unwrap_or(i);
-                used = chars[start..i].iter().map(|c| c.2).sum();
-                starts.push(start);
-            }
-            used += w;
-            if *c == ' ' {
-                space = Some(i + 1);
-            }
-        }
-        starts.push(chars.len());
+        let starts = line_starts(chars.iter().map(|c| (c.0, c.2)), width);
         if chars.iter().any(|c| win_ansi_byte(c.0).is_none()) {
             let byte_width = |b: u8| font.glyphs(&[b])[0].advance * size / 1000.0;
             let text: String = chars.iter().map(|c| c.0).collect();
@@ -912,6 +930,59 @@ impl Document {
         (self.formatted_color(annotation).unwrap_or(color), before("Tf", 1).filter(|s| *s > 0.0).unwrap_or(12.0))
     }
 
+    /// The share of the free space of a line of a text box that goes before it.
+    fn text_align(&self, annotation: &Dict, text: &str) -> f32 {
+        match self.file.get(annotation, "Q").int() {
+            Some(1) => 0.5,
+            Some(2) => 1.0,
+            None if is_right_to_left(text) => 1.0,
+            _ => 0.0,
+        }
+    }
+
+    /// Where the characters of a text box are if it says `text`, for a cursor. Not exact where directions mix.
+    pub fn text_rows(&self, page: usize, id: usize, text: &str) -> Vec<TextRow> {
+        let find = || {
+            let page = self.file.pages.get(page)?;
+            let list = self.file.get(&page.dict, "Annots");
+            let object = self.file.resolve(list.array()?.get(id)?);
+            let a = object.dict()?;
+            let now = self.annotation(page, id, a)?;
+            Some((now.text_size, now.shape.size.0 - 2.0 * PADDING, self.text_align(a, text)))
+        };
+        let Some((size, width, align)) = find() else { return vec![] };
+        let helvetica = helvetica();
+        let font = Font::new(&self.file, &helvetica);
+        let mut rows = vec![];
+        let mut from = 0;
+        for paragraph in text.split('\n') {
+            let chars: Vec<(usize, char, f32)> = paragraph
+                .char_indices()
+                .map(|(i, c)| (from + i, if c == '\t' { ' ' } else { c }))
+                .filter(|(_, c)| !c.is_control())
+                .map(|(i, c)| (i, c, measured(&font, c, size).1))
+                .collect();
+            let end = from + paragraph.len();
+            let backwards = is_right_to_left(paragraph);
+            for pair in line_starts(chars.iter().map(|c| (c.1, c.2)), width).windows(2) {
+                let line = &chars[pair[0]..pair[1]];
+                let long: f32 = line.iter().map(|c| c.2).sum::<f32>() - line.last().filter(|c| c.1 == ' ').map_or(0.0, |c| c.2);
+                let left = (width - long).max(0.0) * align;
+                let place = |used: f32| if backwards { left + long - used } else { left + used };
+                let mut used = 0.0;
+                let mut places = vec![];
+                for (i, _, w) in line {
+                    places.push((*i, place(used)));
+                    used += w;
+                }
+                places.push((chars.get(pair[1]).map_or(end, |c| c.0), place(used)));
+                rows.push(TextRow { places });
+            }
+            from = end + 1;
+        }
+        rows
+    }
+
     /// What was added to a page, with the topmost last. Links and form fields are not among them.
     pub fn annotations(&self, index: usize) -> Vec<Annotation> {
         let Some(page) = self.file.pages.get(index) else { return vec![] };
@@ -971,6 +1042,7 @@ impl Document {
             author: text("T"),
             color,
             text_size,
+            width: if kind == Kind::Drawing { self.strokes(page, a).1 } else { 0.0 },
             locked: flags & 0b1100_0000 != 0,
             fixed_text: flags & 0b10_0100_0000 != 0,
         })
@@ -1116,6 +1188,13 @@ impl Document {
             }
             Change::TextSize(size) if now.kind == Kind::Text && (1.0..1000.0).contains(&size) => {
                 edit.text(&mut a, roomy(), &now.text, size, now.color)
+            }
+            Change::Width(width) if now.kind == Kind::Drawing => {
+                let strokes = self.strokes(edit.page, &a).0;
+                if !can_draw(&strokes, width) {
+                    return Err(Error("the file does not say where its lines are".into()));
+                }
+                edit.drawing(&mut a, &strokes, width, now.color);
             }
             Change::Color(color) => {
                 if now.kind != Kind::Text {
@@ -1326,6 +1405,7 @@ impl Edit<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Show;
 
     const RED: Rgb = [220, 30, 30];
 
@@ -1551,6 +1631,39 @@ mod tests {
     }
 
     #[test]
+    fn knows_where_characters_are() {
+        let shape = Shape { angle: 30.0, ..Shape::new([20.0, 30.0, 100.0, 40.0]) };
+        let text = "Several words that\n\nl\u{e9}t ";
+        let (page, id) = blank(0).annotate(0, New::Text { shape, text, size: 10.0, color: RED }).unwrap();
+        let rows = page.text_rows(0, id, text);
+        // As many as there are lines on the page.
+        let high = page.annotations(0)[id].shape.size.1;
+        assert!((high - 2.0 * PADDING - rows.len() as f32 * 10.0 * LINE).abs() < 0.1, "{rows:?}");
+        let starts: Vec<usize> = rows.iter().map(|r| r.places[0].0).collect();
+        assert_eq!(starts, [0, 14, 19, 20]);
+        assert!(rows.iter().all(|r| r.places[0].1 == 0.0 && r.places.is_sorted_by_key(|p| p.1)));
+        assert_eq!(rows[3].places.last().unwrap().0, text.len());
+        assert_eq!(page.text_rows(0, id, "").len(), 1);
+    }
+
+    #[test]
+    fn renders_one_thing_or_the_rest() {
+        let strokes = [vec![(50.0, 50.0), (60.0, 50.0)]];
+        let line = New::Drawing { strokes: &strokes, width: 8.0, color: RED };
+        let (page, a) = blank(0).annotate(0, line).unwrap();
+        let strokes = [vec![(50.0, 100.0), (60.0, 100.0)]];
+        let (page, _) = page.annotate(0, New::Drawing { strokes: &strokes, width: 8.0, color: RED }).unwrap();
+        let at = |show: Show, y: usize| {
+            let r = page.render_some(0, 1.0, [0, 0, 200, 200], show).unwrap();
+            let i = (y * 200 + 55) * 4;
+            [r.rgba[i], r.rgba[i + 1], r.rgba[i + 2], r.rgba[i + 3]]
+        };
+        let red = [RED[0], RED[1], RED[2], 255];
+        assert_eq!([at(Show::Only(a), 50), at(Show::Only(a), 100), at(Show::Only(a), 10)], [red, [0; 4], [0; 4]]);
+        assert_eq!([at(Show::Without(a), 50), at(Show::Without(a), 100)], [[255; 4], red]);
+    }
+
+    #[test]
     fn marks_comments_and_drawings() {
         for rotate in [0, 90, 180, 270] {
             let parts = [[20.0, 30.0, 100.0, 40.0], [20.0, 45.0, 60.0, 55.0]];
@@ -1570,6 +1683,11 @@ mod tests {
             assert_eq!(pixel(&page, 20.0, 100.0), RED, "a dot");
             // Rounded around the corner.
             assert_eq!(pixel(&page, 153.0, 120.0), RED);
+
+            assert_eq!(all[c].width, 4.0);
+            let thick = page.change_annotation(0, c, Change::Width(12.0)).unwrap();
+            assert_eq!((thick.annotations(0)[c].width, pixel(&thick, 157.0, 120.0)), (12.0, RED));
+            assert_eq!(pixel(&page, 157.0, 120.0), [255; 3]);
 
             let bigger = Shape::new([90.0, 90.0, 194.0, 174.0]);
             let page = page.change_annotation(0, c, Change::Shape(bigger)).unwrap();

@@ -173,6 +173,7 @@ pub struct Interpreter<'a> {
     pub text: Option<Vec<TextChar>>,
     /// The operators of the page itself, if they are wanted.
     pub steps: Option<Vec<Step>>,
+    pub show: crate::Show,
     pub warnings: BTreeSet<String>,
     size: (u32, u32),
     /// Page space to device space, which patterns are relative to.
@@ -306,6 +307,7 @@ impl<'a> Interpreter<'a> {
             canvas: None,
             text: None,
             steps: None,
+            show: crate::Show::All,
             warnings: BTreeSet::new(),
             size,
             base,
@@ -323,7 +325,9 @@ impl<'a> Interpreter<'a> {
     }
 
     pub fn page(&mut self, page: &Page) {
-        self.contents(page);
+        if !matches!(self.show, crate::Show::Only(_)) {
+            self.contents(page);
+        }
         self.annotations(page);
     }
 
@@ -358,7 +362,12 @@ impl<'a> Interpreter<'a> {
 
     fn annotations(&mut self, page: &Page) {
         let annotations = self.file.get(&page.dict, "Annots");
-        for a in annotations.array().unwrap_or_default() {
+        for (id, a) in annotations.array().unwrap_or_default().iter().enumerate() {
+            match self.show {
+                crate::Show::Without(hidden) if hidden == id => continue,
+                crate::Show::Only(shown) if shown != id => continue,
+                _ => {}
+            }
             let a = self.file.resolve(a);
             let Some(a) = a.dict() else { continue };
             let flags = self.file.get(a, "F").int().unwrap_or(0);

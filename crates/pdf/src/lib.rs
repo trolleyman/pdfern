@@ -21,7 +21,7 @@ mod sign;
 mod tables;
 mod words;
 
-pub use annotate::{Annotation, Change, Kind, LINE, Mark, New, PADDING, Picture, Rgb, Shape};
+pub use annotate::{Annotation, Change, Kind, LINE, Mark, New, PADDING, Picture, Rgb, Shape, TextRow};
 pub use content::{Item, ItemKind, Items, Rework};
 pub use forms::{Fill, FormField, Input};
 pub use font::{Script, SystemFont, Wanted, set_system_fonts};
@@ -70,6 +70,15 @@ pub struct TextChar {
     pub height: f32,
     /// Which way it runs, in quarter turns clockwise from left to right.
     pub turn: u8,
+}
+
+/// What to render of a page. The numbers are the ids of annotations.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Show {
+    All,
+    Without(usize),
+    /// Nothing else, not even paper.
+    Only(usize),
 }
 
 /// One version of a document. Changing it makes a new version, which shares most of its memory with this one.
@@ -236,8 +245,13 @@ impl Document {
 
     /// Renders part of a page: `area` is x, y, width and height in output pixels.
     pub fn render_area(&self, index: usize, scale: f32, area: [u32; 4]) -> Result<Rendered, Error> {
+        self.render_some(index, scale, area, Show::All)
+    }
+
+    /// The same with only some of what is on the page.
+    pub fn render_some(&self, index: usize, scale: f32, area: [u32; 4], show: Show) -> Result<Rendered, Error> {
         if let Some(complete) = self.completed(index) {
-            return complete.render_area(index, scale, area);
+            return complete.render_some(index, scale, area, show);
         }
         let page = self.page(index)?;
         let size = (area[2], area[3]);
@@ -245,9 +259,17 @@ impl Document {
         let transform = page_transform(page, scale).post_translate(-(area[0] as f32), -(area[1] as f32));
         let mut run = interpret::Interpreter::new(&self.file, &self.cache, size, transform);
         run.canvas = Some(canvas);
+        run.show = show;
         run.page(page);
         let warnings = run.warnings.into_iter().collect();
         let mut rgba = run.canvas.map(Pixmap::take).unwrap_or_default();
+        if let Show::Only(_) = show {
+            for p in rgba.chunks_exact_mut(4).filter(|p| !matches!(p[3], 0 | 255)) {
+                let alpha = p[3] as u32;
+                p[..3].iter_mut().for_each(|v| *v = (*v as u32 * 255 / alpha).min(255) as u8);
+            }
+            return Ok(Rendered { width: size.0, height: size.1, rgba, warnings });
+        }
         // Blend modes need to see a transparent page, so the paper goes underneath afterwards.
         for p in rgba.chunks_exact_mut(4).filter(|p| p[3] != 255) {
             let paper = 255 - p[3];
