@@ -19,10 +19,30 @@ pub mod missing {
     use std::sync::Mutex;
     use std::task::{Poll, Waker};
 
+    /// How many pictures in a row were left out.
+    #[cfg(not(target_family = "wasm"))]
+    static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn none() {
+        COUNT.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether so many were left out that waiting will not help. Then counts from the start again.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn lasts() -> bool {
+        let lasts = COUNT.load(std::sync::atomic::Ordering::Relaxed) >= 8;
+        if lasts {
+            none();
+        }
+        lasts
+    }
+
     static STATE: Mutex<(bool, Option<Waker>)> = Mutex::new((false, None));
 
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn report() {
+        COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut state = STATE.lock().unwrap();
         state.0 = true;
         if let Some(waker) = state.1.take() {

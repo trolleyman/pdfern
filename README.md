@@ -53,9 +53,10 @@ in `scripts/test-desktop.py`, the others were tried once:
 - Choosing the zoom from a list or typing it
 - Printing to a file with the print dialog, also of a PDF with a password. Nothing has been printed on paper.
 - Rotating pages (Ctrl+] and Ctrl+[), undo, redo, saving and saving as. Closing or opening something else asks about changes first.
-- Settings (Ctrl+,): light, dark or system appearance, the zoom on opening, and whether the sidebar shows at the start
+- Settings (Ctrl+,): light, dark or system appearance, the zoom on opening, whether the sidebar shows at the start,
+  and whether the graphics card is used (Linux)
 - High density screens
-- A full graphics card: pages may stay white, but the window does not vanish. Tried by making the renderer fail on purpose.
+- A full graphics card: PDFern goes on drawing with the processor. Tried on a card that was full.
 
 Saving was tried on the 1,967 test PDFs whose last page can be rotated: all but one read back the same, and Poppler reads them.
 

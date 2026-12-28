@@ -19,6 +19,8 @@ pub struct WgpuContext {
     dual_source_blending: bool,
     color_texture_format: wgpu::TextureFormat,
     errors: Arc<DeviceErrorState>,
+    #[cfg(not(target_family = "wasm"))]
+    choice: u64,
 }
 
 /// Errors reported by wgpu's device-wide callbacks.
@@ -55,6 +57,11 @@ impl DeviceErrorState {
     /// Returns true if the GPU device was lost (e.g., due to driver crash, suspend/resume).
     pub fn device_lost(&self) -> bool {
         self.lost.load(Ordering::Relaxed)
+    }
+
+    /// PDFern: treats the device as lost, so that the window gets another one.
+    pub(crate) fn give_up(&self) {
+        self.lost.store(true, Ordering::Relaxed);
     }
 
     fn record(&self, error: String) {
@@ -122,6 +129,25 @@ impl raw_window_handle::HasDisplayHandle for WebDisplaySource {
     }
 }
 
+/// PDFern: whether the graphics card had no memory for us, so that the processor draws instead. Another card is no way
+/// out, as not every desktop can show its images, and one that can not ends the app.
+#[cfg(not(target_family = "wasm"))]
+static FULL: AtomicBool = AtomicBool::new(false);
+
+/// PDFern: whether to draw without a graphics card, and how often that changed.
+#[cfg(not(target_family = "wasm"))]
+static SOFTWARE: Mutex<(bool, u64)> = Mutex::new((false, 0));
+
+/// PDFern: chooses between a graphics card and the processor. Windows that are open change over with their next frame.
+#[cfg(not(target_family = "wasm"))]
+pub fn draw_with_software(software: bool) {
+    let mut now = SOFTWARE.lock();
+    if now.0 != software {
+        *now = (software, now.1 + 1);
+        FULL.store(false, Ordering::Relaxed);
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct CompositorGpuHint {
     pub vendor_id: u32,
@@ -129,6 +155,34 @@ pub struct CompositorGpuHint {
 }
 
 impl WgpuContext {
+    /// PDFern: gives up the device if another kind was chosen since.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn follow_choice(&self) -> bool {
+        let changed = self.choice != SOFTWARE.lock().1;
+        if changed {
+            self.errors.give_up();
+        }
+        changed
+    }
+
+    /// PDFern: stops using a graphics card whose memory is full of the data of other programs. `false` if there is
+    /// nothing else to use.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn leave_full_card(&self) -> bool {
+        let info = self.adapter.get_info();
+        if info.device_type == wgpu::DeviceType::Cpu || FULL.load(Ordering::Relaxed) {
+            return false;
+        }
+        let adapters = gpui::block_on(self.instance.enumerate_adapters(wgpu::Backends::VULKAN));
+        if !adapters.iter().any(|a| a.get_info().device_type == wgpu::DeviceType::Cpu) {
+            return false;
+        }
+        log::warn!("{} has no memory left, drawing without it", info.name);
+        FULL.store(true, Ordering::Relaxed);
+        self.errors.give_up();
+        true
+    }
+
     #[cfg(not(target_family = "wasm"))]
     pub fn new(
         instance: wgpu::Instance,
@@ -302,6 +356,7 @@ impl WgpuContext {
         color_texture_format: TextureFormat,
     ) -> Self {
         let errors = DeviceErrorState::install(&device);
+        let choice = SOFTWARE.lock().1;
 
         log::info!(
             "Selected GPU adapter: {:?} ({:?})",
@@ -319,7 +374,13 @@ impl WgpuContext {
             dual_source_blending,
             color_texture_format,
             errors,
+            choice,
         }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn wants_software() -> bool {
+        FULL.load(Ordering::Relaxed) || SOFTWARE.lock().0
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -564,7 +625,7 @@ impl WgpuContext {
         for adapter in adapters {
             let info = adapter.get_info();
 
-            if reject_software && info.device_type == wgpu::DeviceType::Cpu {
+            if reject_software && info.device_type == wgpu::DeviceType::Cpu && !Self::wants_software() {
                 log::info!(
                     "Skipping software renderer: {} ({:?})",
                     info.name,
@@ -649,6 +710,7 @@ impl WgpuContext {
             };
 
             (
+                Self::wants_software() && info.device_type != wgpu::DeviceType::Cpu,
                 user_override,
                 compositor_match,
                 type_priority,

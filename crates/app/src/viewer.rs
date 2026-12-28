@@ -5,7 +5,7 @@ use crate::bench::Bench;
 use crate::field::{Field, FieldEvent};
 use crate::frame;
 use crate::platform::{self, Chosen};
-use crate::settings::{Appearance, SIDEBAR_WIDTH, SIDEBAR_WIDTHS, Settings, Sidebar, Zoom};
+use crate::settings::{Acceleration, Appearance, SIDEBAR_WIDTH, SIDEBAR_WIDTHS, Settings, Sidebar, Zoom};
 use crate::style::{Look, Theme, bind, boxed, icon_button, options, text_button};
 use gpui::{prelude::FluentBuilder, *};
 use pdfern_pdf::{Bookmark, Document, Link, PageText, Target};
@@ -1778,10 +1778,10 @@ impl Viewer {
             }
         };
         let row = |name: &'static str, options: Div| {
-            div().flex().items_center().child(div().w(px(130.0)).flex_none().child(name)).child(options.flex_1())
+            div().flex().items_center().child(div().w(px(150.0)).flex_none().child(name)).child(options.flex_1())
         };
         let now = Settings::of(cx).clone();
-        let (appearance, zoom, sidebar) = (change.clone(), change.clone(), change);
+        let (appearance, zoom, sidebar, acceleration) = (change.clone(), change.clone(), change.clone(), change);
         let panel = div()
             .id("settings-panel")
             .w(px(440.0))
@@ -1808,7 +1808,11 @@ impl Viewer {
             )
             .child(row("Appearance", options(Appearance::ALL, now.appearance, t, move |v, _, cx| appearance(cx, &|s| s.appearance = v))))
             .child(row("Zoom on opening", options(Zoom::ALL, now.zoom, t, move |v, _, cx| zoom(cx, &|s| s.zoom = v))))
-            .child(row("Sidebar at start", options(Sidebar::ALL, now.sidebar, t, move |v, _, cx| sidebar(cx, &|s| s.sidebar = v))));
+            .child(row("Sidebar at start", options(Sidebar::ALL, now.sidebar, t, move |v, _, cx| sidebar(cx, &|s| s.sidebar = v))))
+            .when(cfg!(target_os = "linux"), |d| {
+                let choose = move |v, _: &mut Window, cx: &mut App| acceleration(cx, &|s| s.acceleration = v);
+                d.child(row("Hardware acceleration", options(Acceleration::ALL, now.acceleration, t, choose)))
+            });
         Self::over_pages().id("settings").on_click(cx.listener(|this, _, window, cx| this.toggle_settings(window, cx))).child(panel)
     }
 

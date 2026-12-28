@@ -265,6 +265,11 @@ pub struct WgpuRenderer {
     max_texture_size: u32,
     is_bgr: bool,
     failed_frame_count: u32,
+    /// PDFern: how many frames in a row were not shown because of errors.
+    dropped_frames: u32,
+    /// PDFern: whether the next frame is the first one in another kind of memory, see `recover`.
+    #[cfg(not(target_family = "wasm"))]
+    changes_memory: bool,
     device_errors: Arc<DeviceErrorState>,
     observed_error_generation: u64,
     last_surface_error: Option<String>,
@@ -518,6 +523,9 @@ impl WgpuRenderer {
             max_texture_size,
             is_bgr: false,
             failed_frame_count: 0,
+            dropped_frames: 0,
+            #[cfg(not(target_family = "wasm"))]
+            changes_memory: false,
             device_errors: Arc::clone(context.errors()),
             observed_error_generation: 0,
             last_surface_error: None,
@@ -1099,6 +1107,13 @@ impl WgpuRenderer {
             return false;
         }
 
+        // PDFern: the platform moves to another device when this one is given up.
+        #[cfg(not(target_family = "wasm"))]
+        if self.context.as_ref().is_some_and(|c| c.borrow().as_ref().is_some_and(|c| c.follow_choice())) {
+            self.needs_redraw = true;
+            return false;
+        }
+
         // Bail out early if the surface has been unconfigured (e.g. during
         // Android background/rotation transitions).  Attempting to acquire
         // a texture from an unconfigured surface can block indefinitely on
@@ -1128,6 +1143,16 @@ impl WgpuRenderer {
             }
         } else {
             self.failed_frame_count = 0;
+        }
+
+        #[cfg(not(target_family = "wasm"))]
+        if self.changes_memory {
+            let mut other = self.surface_config.clone();
+            other.alpha_mode = match other.alpha_mode {
+                wgpu::CompositeAlphaMode::Opaque => wgpu::CompositeAlphaMode::PreMultiplied,
+                _ => wgpu::CompositeAlphaMode::Opaque,
+            };
+            surface.configure(&core.resources.device, &other);
         }
 
         let frame = match surface.get_current_texture() {
@@ -1173,6 +1198,13 @@ impl WgpuRenderer {
             // Gives the image back, as only so many can be taken.
             surface.configure(&core.resources.device, &self.surface_config);
             self.needs_redraw = true;
+            self.dropped_frames += 1;
+            #[cfg(not(target_family = "wasm"))]
+            if self.dropped_frames >= 4
+                && let Some(context) = self.context.as_ref().and_then(|c| c.borrow().clone())
+            {
+                context.leave_full_card();
+            }
             // The error may last, and trying at full speed would not help.
             #[cfg(not(target_family = "wasm"))]
             std::thread::sleep(std::time::Duration::from_millis(50));
@@ -1180,6 +1212,20 @@ impl WgpuRenderer {
         }
 
         core.resources.queue.present(frame);
+        self.dropped_frames = 0;
+        #[cfg(not(target_family = "wasm"))]
+        if std::mem::take(&mut self.changes_memory) {
+            surface.configure(&core.resources.device, &self.surface_config);
+            self.needs_redraw = true;
+        }
+        // Nor is it any use if the pictures do not fit.
+        #[cfg(not(target_family = "wasm"))]
+        if crate::missing::lasts()
+            && let Some(context) = self.context.as_ref().and_then(|c| c.borrow().clone())
+            && context.leave_full_card()
+        {
+            self.needs_redraw = true;
+        }
         #[cfg(not(target_family = "wasm"))]
         if core.atlas.take_dropped_textures() {
             core.atlas.schedule_reclaim_poll();
@@ -2273,6 +2319,14 @@ impl WgpuRenderer {
             self.atlas.clone(),
         )?;
         self.set_subpixel_layout(is_bgr);
+        // PDFern: GNOME keeps the texture of a window while the size and format stay the same, and if that came from the
+        // graphics card, it can not take frames that are drawn without it: the window would seem frozen. So the first
+        // frame gets another format.
+        self.changes_memory = self
+            .context
+            .as_ref()
+            .and_then(|c| c.borrow().as_ref().map(|c| c.adapter.get_info().device_type == wgpu::DeviceType::Cpu))
+            .unwrap_or(false);
 
         log::info!("GPU recovery complete");
         Ok(())

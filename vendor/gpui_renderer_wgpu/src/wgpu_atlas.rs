@@ -479,6 +479,8 @@ impl WgpuAtlasTextures {
                 return None;
             }
         }
+        #[cfg(not(target_family = "wasm"))]
+        crate::missing::none();
 
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 

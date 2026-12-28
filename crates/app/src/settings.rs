@@ -28,6 +28,10 @@ choice!(
     /// The zoom when a document opens. `Automatic` is 100%, or less if the page is wider than the window.
     Zoom, "zoom", Automatic "automatic" "Automatic", Width "width" "Fit width", Actual "actual" "100%"
 );
+choice!(
+    /// Whether to draw with the graphics card.
+    Acceleration, "hardware-acceleration", On "on" "On", Off "off" "Off"
+);
 choice!(Sidebar, "sidebar", Shown "shown" "Shown", Hidden "hidden" "Hidden");
 
 #[derive(Clone, PartialEq, Debug)]
@@ -36,6 +40,7 @@ pub struct Settings {
     pub zoom: Zoom,
     /// Whether the sidebar is there when the app starts.
     pub sidebar: Sidebar,
+    pub acceleration: Acceleration,
     /// Set by dragging its edge.
     pub sidebar_width: f32,
     /// Where the last file was opened, to start there next time.
@@ -56,6 +61,7 @@ impl Settings {
             appearance: Appearance::read(text),
             zoom: Zoom::read(text),
             sidebar: Sidebar::read(text),
+            acceleration: Acceleration::read(text),
             sidebar_width: width.filter(|w| SIDEBAR_WIDTHS.contains(w)).unwrap_or(SIDEBAR_WIDTH),
             folder: folder.map(PathBuf::from).filter(|f| f.is_absolute()),
         }
@@ -66,12 +72,21 @@ impl Settings {
         self.appearance.line()
             + &self.zoom.line()
             + &self.sidebar.line()
+            + &self.acceleration.line()
             + &format!("sidebar-width={}\n", self.sidebar_width)
             + &folder.map(|f| format!("folder={f}\n")).unwrap_or_default()
     }
 
     pub fn load(cx: &mut App) {
-        cx.set_global(Self::read(&store::load().unwrap_or_default()));
+        let settings = Self::read(&store::load().unwrap_or_default());
+        settings.apply();
+        cx.set_global(settings);
+    }
+
+    /// Tells the renderer, which can only change on Linux.
+    fn apply(&self) {
+        #[cfg(target_os = "linux")]
+        gpui_renderer_wgpu::draw_with_software(self.acceleration == Acceleration::Off);
     }
 
     pub fn of(cx: &App) -> &Settings {
@@ -84,6 +99,7 @@ impl Settings {
         let mut settings = store::load().map_or_else(|| Self::of(cx).clone(), |text| Self::read(&text));
         f(&mut settings);
         let text = settings.text();
+        settings.apply();
         cx.set_global(settings);
         cx.refresh_windows();
         store::save(&text).map_err(|e| format!("Could not save the settings: {e}"))
@@ -142,7 +158,7 @@ mod tests {
 
     #[test]
     fn reads_back_what_it_writes() {
-        let settings = Settings { appearance: Appearance::Dark, zoom: Zoom::Width, sidebar: Sidebar::Hidden, sidebar_width: 312.0, folder: Some("/a folder/=b ".into()) };
+        let settings = Settings { appearance: Appearance::Dark, zoom: Zoom::Width, sidebar: Sidebar::Hidden, acceleration: Acceleration::Off, sidebar_width: 312.0, folder: Some("/a folder/=b ".into()) };
         assert_eq!(Settings::read(&settings.text()), settings);
     }
 
@@ -150,7 +166,7 @@ mod tests {
     fn uses_defaults_for_what_it_does_not_know() {
         let settings = Settings::read("appearance=purple\nnonsense\nzoom=actual\nsidebar-width=1e9");
         let expected =
-            Settings { appearance: Appearance::System, zoom: Zoom::Actual, sidebar: Sidebar::Shown, sidebar_width: SIDEBAR_WIDTH, folder: None };
+            Settings { appearance: Appearance::System, zoom: Zoom::Actual, sidebar: Sidebar::Shown, acceleration: Acceleration::On, sidebar_width: SIDEBAR_WIDTH, folder: None };
         assert_eq!(settings, expected);
     }
 }
