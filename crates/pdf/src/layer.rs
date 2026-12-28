@@ -1,13 +1,13 @@
 //! Invisible text over a page, so that the words of a scan can be selected and searched.
 use crate::annotate::{apply, compressed, dict, name};
-use crate::document::next_operator;
-use crate::interpret::inline_end;
-use crate::parser::Parser;
 use crate::font::{Font, win_ansi_byte};
 use crate::object::{Dict, Object};
 use crate::{Document, Error, page_transform};
 use std::fmt::Write;
 use std::sync::Arc;
+
+/// The name of the font of these words, by which they can be told apart.
+pub(crate) const FONT: &str = "PdfernWords";
 
 /// A word on the displayed page.
 #[derive(Clone, Debug, PartialEq)]
@@ -46,7 +46,7 @@ impl Document {
             let stretch = (r - l) / own * 100.0;
             let _ = write!(
                 content,
-                "/PdfernWords {size:.3} Tf {stretch:.2} Tz {:.4} {:.4} {:.4} {:.4} {:.3} {:.3} Tm <",
+                "/{FONT} {size:.3} Tf {stretch:.2} Tz {:.4} {:.4} {:.4} {:.4} {:.3} {:.3} Tm <",
                 right.0 - from.0, right.1 - from.1, up.0 - from.0, up.1 - from.1, from.0, from.1
             );
             bytes.iter().for_each(|b| {
@@ -64,35 +64,18 @@ impl Document {
             Object::Ref(num, 0)
         };
         let mut new = (*page.dict).clone();
-        // Whatever the page does to the coordinates must not move the words.
-        let mut contents = vec![add(compressed(Dict::default(), b"q\n"))];
+        // Before the rest, where nothing on the page can have changed the coordinates yet. They are not seen anyway.
+        let mut contents = vec![add(compressed(Dict::default(), content.as_bytes()))];
         match self.file.resolve(new.raw("Contents")) {
             Object::Array(all) => contents.extend(all.iter().cloned()),
             Object::Null => {}
             _ => contents.push(new.raw("Contents").clone()),
         }
-        // Some pages leave more open than that.
-        let mut open = 1;
-        let old: Vec<u8> = contents[1..].iter().flat_map(|c| self.file.resolve(c).stream().map(|s| self.file.decode(s)).unwrap_or_default().into_iter().chain([b'\n'])).collect();
-        let (mut parser, mut operands) = (Parser::new(&old, 0), vec![]);
-        while let Some(operator) = next_operator(&mut parser, &mut operands) {
-            match operator {
-                b"BI" => {
-                    parser.inline_dict();
-                    parser.pos = (inline_end(&old, parser.pos.min(old.len())) + 2).min(old.len());
-                }
-                b"q" => open += 1,
-                b"Q" if open > 1 => open -= 1,
-                _ => {}
-            }
-        }
-        contents.push(add(compressed(Dict::default(), "\nQ".repeat(open).as_bytes())));
-        contents.push(add(compressed(Dict::default(), content.as_bytes())));
         new.0.insert("Contents".into(), Object::Array(contents.into()));
 
         let mut resources = page.resources.dict().cloned().unwrap_or_default();
         let mut fonts = self.file.get(&resources, "Font").dict().cloned().unwrap_or_default();
-        fonts.0.insert("PdfernWords".into(), add(Object::Dict(font.into())));
+        fonts.0.insert(FONT.into(), add(Object::Dict(font.into())));
         resources.0.insert("Font".into(), Object::Dict(Arc::new(fonts)));
         new.0.insert("Resources".into(), Object::Dict(resources.into()));
         changes.push((num, Object::Dict(new.into())));

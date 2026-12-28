@@ -134,6 +134,14 @@ impl Document {
         Document { file: self.file.with(changes), cache: self.cache.clone(), targets: Default::default(), completed: Default::default() }
     }
 
+    /// The title that the document gives itself.
+    pub fn title(&self) -> Option<String> {
+        let about = self.file.get(&self.file.trailer, "Info");
+        let title = self.file.get(about.dict()?, "Title");
+        let title = links::decode_text(title.str()?).trim().to_string();
+        (!title.is_empty()).then_some(title)
+    }
+
     /// Whether a page is the same in another version of this document.
     pub fn same_page(&self, other: &Document, index: usize) -> bool {
         match (self.file.pages.get(index), other.file.pages.get(index)) {

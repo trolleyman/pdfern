@@ -156,6 +156,8 @@ pub enum StepKind {
         chars: std::ops::Range<usize>,
         /// For operators that also go to the next line: the text, and the spacing they set.
         quoted: Option<(Vec<u8>, Option<(f32, f32)>)>,
+        /// Whether it is filled, outlined, unseen or part of the clip, as `Tr` has it.
+        mode: i64,
     },
     /// An image or a form, which fills this box.
     Picture { ctm: Transform, bbox: [f32; 4] },
@@ -972,7 +974,8 @@ impl<'a> Interpreter<'a> {
         Some(font)
     }
 
-    fn show(&mut self, bytes: &[u8], tm: &mut Transform, clip: &mut Option<PathBuilder>) {
+    /// Draws text, or only goes past it if it is hidden.
+    fn show(&mut self, bytes: &[u8], tm: &mut Transform, clip: &mut Option<PathBuilder>, hidden: bool) {
         let Some(font) = self.state.font.clone() else { return };
         if font.missing_cjk {
             self.warn("East Asian font not embedded");
@@ -986,7 +989,7 @@ impl<'a> Interpreter<'a> {
             let em = place.pre_scale(0.001, 0.001).pre_translate(-glyph.origin.0, -glyph.origin.1);
             let spacing = s.char_space + if glyph.is_space { s.word_space } else { 0.0 };
 
-            if self.text.is_some() {
+            if self.text.is_some() && !hidden {
                 let text = font.unicode(&glyph).unwrap_or_else(|| "\u{FFFD}".into());
                 let w = if vertical { 1000.0 } else { glyph.advance };
                 let b = bounds(em, [0.0, -200.0, w, 800.0]);
@@ -996,7 +999,9 @@ impl<'a> Interpreter<'a> {
                     out.push(TextChar { text, x: b[0], y: b[1], width: b[2] - b[0], height: b[3] - b[1], turn });
                 }
             }
-            if let Some(type3) = &font.type3 {
+            if hidden {
+                // Nothing to see.
+            } else if let Some(type3) = &font.type3 {
                 if let (Some(Some(proc)), true) = (type3.procs.get(glyph.id as usize), mode != 3 && self.depth < 8) {
                     let saved = self.state.clone();
                     let stack = std::mem::take(&mut self.stack);
@@ -1104,7 +1109,7 @@ impl<'a> Interpreter<'a> {
             }
             let Some(op) = next_operator(&mut p, &mut operands) else { break };
             if traced {
-                let kind = self.step(op, &operands, tm, line, &named);
+                let kind = self.step(op, &operands, tm, line, marks.contains(&true), &named);
                 if let Some(steps) = &mut self.steps {
                     steps.push(Step { start, end: start, kind });
                 }
@@ -1326,15 +1331,15 @@ impl<'a> Interpreter<'a> {
                         line = line.pre_translate(0.0, -self.state.leading);
                         tm = line;
                     }
-                    if let (Some(s), false) = (operands.last().and_then(Object::str), hidden) {
-                        self.show(s, &mut tm, &mut text_clip);
+                    if let Some(s) = operands.last().and_then(Object::str) {
+                        self.show(s, &mut tm, &mut text_clip, hidden);
                     }
                 }
                 b"TJ" => {
                     let items = operands.first().and_then(Object::array).unwrap_or_default();
                     for item in items {
-                        if let (Some(s), false) = (item.str(), hidden) {
-                            self.show(s, &mut tm, &mut text_clip);
+                        if let Some(s) = item.str() {
+                            self.show(s, &mut tm, &mut text_clip, hidden);
                         } else if let Some(k) = item.num() {
                             let shift = -k as f32 / 1000.0 * self.state.size;
                             let vertical = self.state.font.as_ref().is_some_and(|f| f.is_vertical());
@@ -1372,7 +1377,7 @@ impl<'a> Interpreter<'a> {
         }
     }
 
-    fn step(&self, op: &[u8], operands: &[Object], tm: Transform, line: Transform, named: &dyn Fn(&str, &[Object]) -> Object) -> StepKind {
+    fn step(&self, op: &[u8], operands: &[Object], tm: Transform, line: Transform, hidden: bool, named: &dyn Fn(&str, &[Object]) -> Object) -> StepKind {
         let ctm = self.state.ctm;
         let n = |i: usize| operands.get(i).and_then(Object::num).unwrap_or(0.0) as f32;
         match op {
@@ -1390,8 +1395,10 @@ impl<'a> Interpreter<'a> {
                 });
                 let tm = if next_line { line.pre_translate(0.0, -self.state.leading) } else { tm };
                 let count = self.text.as_ref().map_or(0, Vec::len);
-                StepKind::Show { ctm, tm, chars: count..count, quoted }
+                StepKind::Show { ctm, tm, chars: count..count, quoted, mode: self.state.mode }
             }
+            // Still there, but not to be moved.
+            b"BI" | b"Do" if hidden => StepKind::Other,
             b"BI" => StepKind::Picture { ctm, bbox: [0.0, 0.0, 1.0, 1.0] },
             b"Do" => {
                 let object = self.file.resolve(&named("XObject", operands));
@@ -1434,7 +1441,7 @@ fn numbers32(v: &[f64]) -> Vec<f32> {
 }
 
 /// Finds the `EI` that ends inline image data.
-pub(crate) fn inline_end(data: &[u8], start: usize) -> usize {
+fn inline_end(data: &[u8], start: usize) -> usize {
     let mut at = start;
     while let Some(found) = crate::parser::find(data, b"EI", at) {
         at = found + 1;

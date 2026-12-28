@@ -190,9 +190,19 @@ impl Document {
         let mut pieces = vec![];
         let mut list = vec![];
         let mut rects = BTreeMap::new();
+        let mut unseen: Vec<(usize, [f32; 4])> = vec![];
         for (i, step) in steps.iter().enumerate() {
             match &step.kind {
-                StepKind::Show { chars: range, .. } => pieces.extend(piece(chars.get(range.clone()).unwrap_or_default(), i)),
+                StepKind::Show { chars: range, mode, .. } => {
+                    let piece = piece(chars.get(range.clone()).unwrap_or_default(), i);
+                    match mode {
+                        // The words of a scan, which go with it.
+                        3 => unseen.extend(piece.map(|p| (i, p.rect))),
+                        // It cuts out something else, which would show in full without it.
+                        4.. => {}
+                        _ => pieces.extend(piece),
+                    }
+                }
                 StepKind::Picture { ctm, bbox: area, .. } => {
                     let corners = [(area[0], area[1]), (area[2], area[1]), (area[2], area[3]), (area[0], area[3])];
                     let rect = bounds(corners.map(|p| apply(*ctm, p)));
@@ -208,6 +218,14 @@ impl Document {
                 _ => {}
             }
         }
+        for (step, rect) in unseen {
+            let middle = ((rect[0] + rect[2]) / 2.0, (rect[1] + rect[3]) / 2.0);
+            let area = |i: &Item| (i.rect[2] - i.rect[0]) * (i.rect[3] - i.rect[1]);
+            let below = list.iter_mut().filter(|i: &&mut Item| i.shape.contains(middle));
+            if let Some(picture) = below.min_by(|a, b| area(a).total_cmp(&area(b))) {
+                picture.lines[0].1.push(step);
+            }
+        }
         rects.extend(pieces.iter().map(|p: &Piece| (p.steps[0], p.rect)));
         for block in blocks(lines(pieces)) {
             let Some(rect) = block.iter().map(|l| l.rect).reduce(union) else { continue };
@@ -216,6 +234,26 @@ impl Document {
             list.push(Item { kind: ItemKind::Text, rect, shape: Shape::new(rect), text, lines });
         }
         Ok(Items { list, data, steps, rects })
+    }
+
+    /// Whether a page is a picture of text rather than text: a scan, which nobody has recognised yet.
+    pub fn is_scan(&self, index: usize) -> bool {
+        let Ok(page) = self.page(index) else { return false };
+        let fonts = page.resources.dict().map(|r| self.file.get(r, "Font")).unwrap_or_default();
+        if fonts.dict().is_some_and(|f| f.has(crate::layer::FONT)) {
+            return false;
+        }
+        let Ok(items) = self.items(index) else { return false };
+        let (mut seen, mut unseen) = (0, 0);
+        for step in &items.steps {
+            if let StepKind::Show { chars, mode, .. } = &step.kind {
+                *(if *mode == 3 { &mut unseen } else { &mut seen }) += chars.len();
+            }
+        }
+        let (w, h) = self.page_size(index);
+        let covers = |i: &Item| (i.rect[2] - i.rect[0]) * (i.rect[3] - i.rect[1]) > 0.5 * w * h;
+        // A stamp on a scan is not its text.
+        unseen < 20 && (seen == 0 || seen < 200 && items.list.iter().any(|i| i.kind == ItemKind::Picture && covers(i)))
     }
 
     /// A version in which some of what `items` found on the page is different. `chosen` are numbers of its operators.
@@ -229,7 +267,9 @@ impl Document {
         {
             return Err(bad());
         }
-        let content = items.rewritten(&chosen.iter().copied().collect(), effect).ok_or_else(bad)?;
+        let content = items
+            .rewritten(&chosen.iter().copied().collect(), effect)
+            .ok_or_else(|| Error("the way it is written in the file does not allow it".into()))?;
         let stream = self.file.fresh_number();
         let mut new = (*page.dict).clone();
         new.0.insert("Contents".into(), Object::Ref(stream, 0));
@@ -271,20 +311,27 @@ impl Items {
             }
         }
 
+        // Some files do not end their text before they go on.
+        let mut texts: Vec<(usize, usize)> = vec![];
         let mut open = None;
         for (i, step) in self.steps.iter().enumerate() {
             match &step.kind {
-                StepKind::Begin => open = Some(i),
-                StepKind::End => {
-                    if let Some(from) = open.take()
-                        && (from..i).any(|s| chosen.contains(&s) && !done.contains(&s))
-                    {
-                        let part = self.rewritten_text(from, i, chosen, effect)?;
-                        new.insert(self.steps[from].start, (step.end, part));
-                        done.extend(from..=i);
-                    }
-                }
-                StepKind::Picture { ctm, .. } if chosen.contains(&i) && !done.contains(&i) && open.is_none() => {
+                StepKind::Begin => texts.extend(open.replace(i).map(|from| (from, i - 1))),
+                StepKind::End => texts.extend(open.take().map(|from| (from, i))),
+                _ => {}
+            }
+        }
+        texts.extend(open.map(|from| (from, self.steps.len() - 1)));
+        for (from, to) in texts {
+            if (from..=to).any(|s| chosen.contains(&s) && !done.contains(&s)) {
+                let part = self.rewritten_text(from, to, chosen, effect)?;
+                new.insert(self.steps[from].start, (self.steps[to].end, part));
+                done.extend(from..=to);
+            }
+        }
+        for (i, step) in self.steps.iter().enumerate() {
+            match &step.kind {
+                StepKind::Picture { ctm, .. } if chosen.contains(&i) && !done.contains(&i) => {
                     let part = match effect {
                         Some(effect) => {
                             let mut part = format!("\nq {} cm\n", write_matrix(within(*ctm, effect)?)).into_bytes();
@@ -295,9 +342,15 @@ impl Items {
                         None => b"\n".to_vec(),
                     };
                     new.insert(step.start, (step.end, part));
+                    done.insert(i);
                 }
                 _ => {}
             }
+        }
+
+        // Such as text outside of any `BT`.
+        if !chosen.is_subset(&done) {
+            return None;
         }
 
         let mut out = Vec::with_capacity(self.data.len() + 256);
@@ -342,7 +395,8 @@ impl Items {
                 }
                 StepKind::Begin => in_text = true,
                 StepKind::End => in_text = false,
-                StepKind::Show { chars, .. } if chars.is_empty() => {}
+                // Nothing shows there, like the blanks that some programs put after the text of a table cell.
+                StepKind::Show { mode, .. } if !chosen.contains(&i) && (*mode == 3 || *mode < 3 && !self.rects.contains_key(&i)) => {}
                 StepKind::Show { .. } | StepKind::Picture { .. } | StepKind::Paint => {
                     if let Some(group) = open.last_mut() {
                         if chosen.contains(&i) { group.ours = true } else { group.others = true }
@@ -384,6 +438,13 @@ impl Items {
                             out.extend(format!("<{hex}> Tj").bytes());
                         }
                         None => out.extend(raw),
+                    }
+                }
+                StepKind::Picture { ctm, .. } if chosen.contains(&i) => {
+                    if let Some(effect) = effect {
+                        out.extend(format!("\nq {} cm\n", write_matrix(within(*ctm, effect)?)).bytes());
+                        out.extend(raw);
+                        out.extend(b"\nQ\n");
                     }
                 }
                 _ => out.extend(raw),
@@ -471,6 +532,48 @@ mod tests {
         assert!(blue(15, 85) && blue(105, 155) && !blue(225, 80));
         let gone = page.rework(0, &items, &steps(picture), &Rework::Remove).unwrap().items(0).unwrap();
         assert_eq!(gone.list.len(), items.list.len() - 1);
+    }
+
+    fn with_content(content: &str) -> Document {
+        let page = page(0);
+        let stream = compressed(Dict::default(), content.as_bytes());
+        Document::open(page.with([(4, stream)]).save()).unwrap()
+    }
+
+    #[test]
+    fn copes_with_unusual_content() {
+        // A cell of a table with a blank after its text, both in the clip of the cell.
+        let cell = with_content("q 20 100 60 20 re W n q 20 100 60 20 re W n BT /F 12 Tf 22 105 Td (Cell) Tj ET Q q BT /F 12 Tf 50 105 Td ( ) Tj ET Q Q");
+        let items = cell.items(0).unwrap();
+        let moved = cell.rework(0, &items, &steps(&items.list[0]), &Rework::Move(0.0, 60.0)).unwrap();
+        let dark = |d: &Document| d.render(0, 1.0).unwrap().rgba.chunks_exact(4).filter(|p| p[0] < 128).count();
+        assert!(dark(&moved) > 20);
+        // Text that does not end.
+        let open = with_content("BT /F 12 Tf 20 100 Td (One) Tj BT 20 50 Td (Two) Tj 20 0 0 20 100 20 cm /I Do");
+        let items = open.items(0).unwrap();
+        assert_eq!(items.list.len(), 3);
+        for item in &items.list {
+            let new = open.rework(0, &items, &steps(item), &Rework::Move(5.0, 5.0)).unwrap().items(0).unwrap();
+            assert!(new.list.iter().any(|n| (n.rect[0] - item.rect[0] - 5.0).abs() < 0.1), "{:?}", item.text);
+        }
+        // Without any `BT`, it says that it does not work.
+        let bare = with_content("/F 12 Tf (Bare) Tj");
+        let items = bare.items(0).unwrap();
+        assert!(items.list.is_empty() || bare.rework(0, &items, &steps(&items.list[0]), &Rework::Move(5.0, 5.0)).is_err());
+    }
+
+    #[test]
+    fn unseen_words_go_with_their_picture() {
+        let scan = with_content("q 280 0 0 180 10 10 cm /I Do Q");
+        assert!(scan.is_scan(0) && !page(0).is_scan(0));
+        let words = [crate::Word { text: "Hello".into(), rect: [50.0, 50.0, 90.0, 62.0] }];
+        let read = scan.add_words(0, &words).unwrap();
+        assert!(!read.is_scan(0));
+        let items = read.items(0).unwrap();
+        assert_eq!(items.list.len(), 1);
+        let moved = read.rework(0, &items, &steps(&items.list[0]), &Rework::Move(10.0, 20.0)).unwrap();
+        let first = &moved.text(0).unwrap()[0];
+        assert!((first.x - 60.0).abs() < 0.5, "{first:?}");
     }
 
     #[test]
