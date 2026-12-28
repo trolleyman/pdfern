@@ -5,35 +5,45 @@ use crate::parser::{hex_digit, is_space};
 /// Refuse to inflate a single stream past this size.
 const MAX_OUTPUT: usize = 1 << 29;
 
-/// Inflates in fixed chunks, so that damaged data still gives everything before the damage.
-fn inflate(data: &[u8], zlib: bool) -> Vec<u8> {
+/// Takes what a filter gives, a part at a time. It returns whether it wants more.
+pub type Sink<'a> = &'a mut dyn FnMut(&[u8]) -> bool;
+
+/// Inflates in fixed chunks, so that damaged data still gives everything before the damage. Returns whether there was any.
+fn inflate(data: &[u8], zlib: bool, sink: Sink) -> bool {
     use miniz_oxide::inflate::core::{DecompressorOxide, TINFL_LZ_DICT_SIZE, decompress, inflate_flags::*};
     use miniz_oxide::inflate::TINFLStatus;
     let flags = TINFL_FLAG_IGNORE_ADLER32 | if zlib { TINFL_FLAG_PARSE_ZLIB_HEADER } else { 0 };
     let mut state = DecompressorOxide::new();
     let mut window = vec![0u8; TINFL_LZ_DICT_SIZE];
-    let mut out = Vec::with_capacity(data.len().saturating_mul(4).min(MAX_OUTPUT));
-    let (mut read, mut at) = (0, 0);
-    while out.len() < MAX_OUTPUT {
+    let (mut read, mut at, mut any) = (0, 0, false);
+    loop {
         let (status, used, written) = decompress(&mut state, &data[read..], &mut window, at, flags);
         read += used;
-        out.extend_from_slice(&window[at..at + written]);
+        any |= written > 0;
+        let more = written == 0 || sink(&window[at..at + written]);
         at = (at + written) % TINFL_LZ_DICT_SIZE;
-        if status != TINFLStatus::HasMoreOutput {
-            break;
+        if status != TINFLStatus::HasMoreOutput || !more {
+            return any;
         }
     }
-    out
 }
 
-pub fn flate(data: &[u8]) -> Vec<u8> {
-    let out = inflate(data, true);
-    if !out.is_empty() || data.len() < 2 {
-        return out;
+pub fn flate_to(data: &[u8], sink: Sink) {
+    if inflate(data, true, sink) || data.len() < 2 {
+        return;
     }
     // Skip stray line ends, or a bad header with usable data behind it.
     let start = data.iter().position(|b| !matches!(b, b'\r' | b'\n')).unwrap_or(0);
-    if start > 0 { inflate(&data[start..], true) } else { inflate(&data[2..], false) }
+    if start > 0 { inflate(&data[start..], true, sink) } else { inflate(&data[2..], false, sink) };
+}
+
+pub fn flate(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len().saturating_mul(4).min(MAX_OUTPUT));
+    flate_to(data, &mut |part| {
+        out.extend_from_slice(part);
+        out.len() < MAX_OUTPUT
+    });
+    out
 }
 
 pub fn lzw(data: &[u8], early: bool) -> Vec<u8> {
@@ -119,78 +129,132 @@ pub fn ascii85(data: &[u8]) -> Vec<u8> {
     out
 }
 
-pub fn run_length(data: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
+pub fn run_length_to(data: &[u8], sink: Sink) {
     let mut i = 0;
     while let Some(&n) = data.get(i) {
         i += 1;
-        if n < 128 {
+        let more = if n < 128 {
             let end = (i + n as usize + 1).min(data.len());
-            out.extend(&data[i..end]);
+            let part = &data[i..end];
             i = end;
+            sink(part)
         } else if n > 128 {
             let Some(&b) = data.get(i) else { break };
-            out.extend(std::iter::repeat_n(b, 257 - n as usize));
             i += 1;
+            sink(&[b; 128][..257 - n as usize])
         } else {
+            false
+        };
+        if !more {
             break;
         }
     }
+}
+
+pub fn run_length(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    run_length_to(data, &mut |part| {
+        out.extend_from_slice(part);
+        true
+    });
     out
 }
 
-/// Undoes the PNG or TIFF predictor described by `params`.
-pub fn unpredict(data: Vec<u8>, params: &Dict) -> Vec<u8> {
-    let get = |k, d| params.raw(k).int().unwrap_or(d).clamp(1, 1 << 24) as usize;
-    let predictor = get("Predictor", 1);
-    if predictor < 2 {
-        return data;
+/// Undoes a PNG or TIFF predictor, a row at a time.
+pub struct Unpredict {
+    png: bool,
+    colors: usize,
+    bits: usize,
+    columns: usize,
+    /// The bytes of a row, without the one that says how a PNG row is predicted.
+    row: usize,
+    above: Vec<u8>,
+    /// The start of a row whose end did not come yet.
+    waiting: Vec<u8>,
+}
+
+impl Unpredict {
+    /// None if there is nothing to undo.
+    pub fn new(params: &Dict) -> Option<Unpredict> {
+        let get = |k, d| params.raw(k).int().unwrap_or(d).clamp(1, 1 << 24) as usize;
+        let predictor = get("Predictor", 1);
+        if predictor < 2 {
+            return None;
+        }
+        let (colors, bits, columns) = (get("Colors", 1).min(64), get("BitsPerComponent", 8).min(16), get("Columns", 1));
+        let row = (colors * bits * columns).div_ceil(8);
+        Some(Unpredict { png: predictor != 2, colors, bits, columns, row, above: vec![0; row], waiting: vec![] })
     }
-    let (colors, bits, columns) = (get("Colors", 1).min(64), get("BitsPerComponent", 8).min(16), get("Columns", 1));
-    let bpp = (colors * bits).div_ceil(8);
-    let row = (colors * bits * columns).div_ceil(8);
-    if predictor == 2 {
-        let mut data = data;
-        for line in data.chunks_mut(row) {
-            match bits {
-                8 => {
-                    for i in colors..line.len() {
-                        line[i] = line[i].wrapping_add(line[i - colors]);
-                    }
+
+    pub fn push(&mut self, mut data: &[u8], sink: Sink) -> bool {
+        let whole = self.row + self.png as usize;
+        while !data.is_empty() {
+            let part = data.len().min(whole - self.waiting.len());
+            self.waiting.extend_from_slice(&data[..part]);
+            data = &data[part..];
+            if self.waiting.len() == whole && !self.flush(sink) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Gives a row that is not whole as well, if there is one.
+    pub fn flush(&mut self, sink: Sink) -> bool {
+        if self.waiting.is_empty() {
+            return true;
+        }
+        let mut line = std::mem::take(&mut self.waiting);
+        let more = if self.png {
+            let kind = line.remove(0);
+            line.resize(self.row, 0);
+            self.png_row(kind, &mut line);
+            std::mem::swap(&mut self.above, &mut line);
+            sink(&self.above)
+        } else {
+            self.tiff_row(&mut line);
+            sink(&line)
+        };
+        line.clear();
+        self.waiting = line;
+        more
+    }
+
+    fn tiff_row(&self, line: &mut [u8]) {
+        let colors = self.colors;
+        match self.bits {
+            8 => {
+                for i in colors..line.len() {
+                    line[i] = line[i].wrapping_add(line[i - colors]);
                 }
-                16 => {
-                    for i in (colors * 2..line.len().saturating_sub(1)).step_by(2) {
-                        let a = u16::from_be_bytes([line[i], line[i + 1]]);
-                        let b = u16::from_be_bytes([line[i - colors * 2], line[i - colors * 2 + 1]]);
-                        line[i..i + 2].copy_from_slice(&a.wrapping_add(b).to_be_bytes());
-                    }
+            }
+            16 => {
+                for i in (colors * 2..line.len().saturating_sub(1)).step_by(2) {
+                    let a = u16::from_be_bytes([line[i], line[i + 1]]);
+                    let b = u16::from_be_bytes([line[i - colors * 2], line[i - colors * 2 + 1]]);
+                    line[i..i + 2].copy_from_slice(&a.wrapping_add(b).to_be_bytes());
                 }
-                _ => {
-                    let mask = (1u8 << bits) - 1;
-                    let mut left = vec![0u8; colors];
-                    for i in 0..columns * colors {
-                        let (byte, shift) = (i * bits / 8, 8 - bits - i * bits % 8);
-                        let Some(b) = line.get_mut(byte) else { break };
-                        let v = (*b >> shift & mask).wrapping_add(left[i % colors]) & mask;
-                        *b = *b & !(mask << shift) | v << shift;
-                        left[i % colors] = v;
-                    }
+            }
+            bits => {
+                let mask = (1u8 << bits) - 1;
+                let mut left = vec![0u8; colors];
+                for i in 0..self.columns * colors {
+                    let (byte, shift) = (i * bits / 8, 8 - bits - i * bits % 8);
+                    let Some(b) = line.get_mut(byte) else { break };
+                    let v = (*b >> shift & mask).wrapping_add(left[i % colors]) & mask;
+                    *b = *b & !(mask << shift) | v << shift;
+                    left[i % colors] = v;
                 }
             }
         }
-        return data;
     }
-    let mut out = Vec::with_capacity(data.len());
-    let mut above = vec![0u8; row];
-    let mut line = vec![0u8; row];
-    for chunk in data.chunks(row + 1) {
-        let kind = chunk[0];
-        line.fill(0);
-        line[..chunk.len() - 1].copy_from_slice(&chunk[1..]);
-        for i in 0..row {
+
+    fn png_row(&self, kind: u8, line: &mut [u8]) {
+        let bpp = (self.colors * self.bits).div_ceil(8);
+        for i in 0..line.len() {
             let a = if i >= bpp { line[i - bpp] } else { 0 };
-            let b = above[i];
-            let c = if i >= bpp { above[i - bpp] } else { 0 };
+            let b = self.above[i];
+            let c = if i >= bpp { self.above[i - bpp] } else { 0 };
             let add = match kind {
                 1 => a,
                 2 => b,
@@ -204,8 +268,47 @@ pub fn unpredict(data: Vec<u8>, params: &Dict) -> Vec<u8> {
             };
             line[i] = line[i].wrapping_add(add);
         }
-        out.extend_from_slice(&line);
-        std::mem::swap(&mut above, &mut line);
     }
+}
+
+/// Undoes the predictor described by `params`.
+pub fn unpredict(data: Vec<u8>, params: &Dict) -> Vec<u8> {
+    let Some(mut rows) = Unpredict::new(params) else { return data };
+    let mut out = Vec::with_capacity(data.len());
+    let mut keep = |row: &[u8]| {
+        out.extend_from_slice(row);
+        true
+    };
+    rows.push(&data, &mut keep);
+    rows.flush(&mut keep);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::object::Object;
+
+    #[test]
+    fn parts_give_the_same_as_everything_at_once() {
+        for predictor in [2, 12, 15] {
+            let entries = [("Predictor", predictor), ("Colors", 3), ("Columns", 5)];
+            let params = Dict(entries.into_iter().map(|(k, v)| (k.into(), Object::Int(v))).collect());
+            // The last row is cut off.
+            let data: Vec<u8> = (0..70u32).map(|i| if i % 16 == 0 { (i / 16 % 5) as u8 } else { (i * 37 % 251) as u8 }).collect();
+            let whole = unpredict(data.clone(), &params);
+            assert!(!whole.is_empty());
+            let (mut rows, mut out) = (Unpredict::new(&params).unwrap(), vec![]);
+            let mut keep = |row: &[u8]| {
+                out.extend_from_slice(row);
+                true
+            };
+            data.chunks(7).for_each(|part| {
+                rows.push(part, &mut keep);
+            });
+            rows.flush(&mut keep);
+            assert_eq!(out, whole, "{predictor}");
+        }
+        assert_eq!(run_length(&[2, 1, 2, 3, 254, 9, 128, 7]), [1, 2, 3, 9, 9, 9]);
+    }
 }

@@ -572,8 +572,8 @@ impl File {
         self.decode(stream)
     }
 
-    /// Decodes until an image codec, which is returned with its parameters.
-    pub fn decode_until_image(&self, stream: &Stream) -> (Vec<u8>, Option<(String, Dict)>) {
+    /// The names of the filters of a stream, with their parameters.
+    fn filters(&self, stream: &Stream) -> Vec<(String, Dict)> {
         let either = |long, short| {
             let o = self.get(&stream.dict, long);
             if o.is_null() { self.get(&stream.dict, short) } else { o }
@@ -583,16 +583,23 @@ impl File {
             Object::Null => vec![],
             o => vec![o],
         };
-        let filters = list(either("Filter", "F"));
         let params = list(either("DecodeParms", "DP"));
+        let of = |i: usize| {
+            let params = params.get(i).and_then(Object::dict);
+            params.map(|d| Dict(d.0.iter().map(|(k, v)| (k.clone(), self.resolve(v))).collect())).unwrap_or_default()
+        };
+        list(either("Filter", "F")).iter().enumerate().map(|(i, f)| (f.name().unwrap_or_default().to_string(), of(i))).collect()
+    }
+
+    /// Decodes until an image codec, which is returned with its parameters.
+    pub fn decode_until_image(&self, stream: &Stream) -> (Vec<u8>, Option<(String, Dict)>) {
+        self.undo_filters(stream, self.filters(stream))
+    }
+
+    fn undo_filters(&self, stream: &Stream, filters: Vec<(String, Dict)>) -> (Vec<u8>, Option<(String, Dict)>) {
         let mut data = self.bytes(stream).to_vec();
-        for (i, filter) in filters.iter().enumerate() {
-            let params = params
-                .get(i)
-                .and_then(Object::dict)
-                .map(|d| Dict(d.0.iter().map(|(k, v)| (k.clone(), self.resolve(v))).collect()))
-                .unwrap_or_default();
-            data = match filter.name().unwrap_or_default() {
+        for (filter, params) in filters {
+            data = match filter.as_str() {
                 "FlateDecode" | "Fl" => filter::unpredict(filter::flate(&data), &params),
                 "LZWDecode" | "LZW" => {
                     let early = params.raw("EarlyChange").int() != Some(0);
@@ -602,10 +609,31 @@ impl File {
                 "ASCII85Decode" | "A85" => filter::ascii85(&data),
                 "RunLengthDecode" | "RL" => filter::run_length(&data),
                 "Crypt" => data,
-                other => return (data, Some((other.to_string(), params))),
+                _ => return (data, Some((filter, params))),
             };
         }
         (data, None)
+    }
+
+    /// Decodes a part at a time, so that all of it never has to be in memory. Whether it can: that depends on the last filter.
+    pub fn decode_to(&self, stream: &Stream, sink: filter::Sink) -> bool {
+        let mut filters = self.filters(stream);
+        let Some((last, params)) = filters.pop() else { return false };
+        let flate = match last.as_str() {
+            "FlateDecode" | "Fl" => true,
+            "RunLengthDecode" | "RL" => false,
+            _ => return false,
+        };
+        let (data, None) = self.undo_filters(stream, filters) else { return false };
+        match filter::Unpredict::new(&params) {
+            Some(mut rows) if flate => {
+                filter::flate_to(&data, &mut |part| rows.push(part, sink));
+                rows.flush(sink);
+            }
+            _ if flate => filter::flate_to(&data, sink),
+            _ => filter::run_length_to(&data, sink),
+        }
+        true
     }
 
     // Pages

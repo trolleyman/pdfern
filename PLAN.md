@@ -36,7 +36,8 @@ In this order. Finished ones are ticked, and removed with the next release.
 - [ ] v0.1.1 with everything above (the version is set; new screenshots are in `docs`, and have to go to the website too)
 - [x] Text boxes: other fonts, bold and italic, also for only the selected part. The fonts are those that every PDF viewer has.
 - [x] The sidebar glides to the page in view. The title is edited in place. No page number or zoom without a document.
-- [ ] Huge images: read them a strip at a time and shrink them on the way, so that only what is shown is in memory (`issue19517`)
+- [x] Huge images: read a strip at a time and shrunk on the way, so that hardly more than what is shown is in memory. `issue19517`
+  takes 0.2 GB rather than 9 when its page fits the window. Not JPEGs, whose decoder can not do that.
 - [ ] Signing the installers: SignPath for Windows and an Apple developer account, both of which need the owner of the project
 - [ ] Rename the local folder to `pdfrond`
 
@@ -194,5 +195,5 @@ from them and 13 of those differ clearly. Most of the 13 are small differences i
 damaged file that every viewer guesses at.
 
 - Brotli streams (2 files) and public key encryption are not supported
-- Out of memory with a 2 GB limit: `issue19517` (one huge image)
+- Zoomed in far, `issue19517` (one huge image) still takes 3 GB, and is not as sharp as it could be
 - Very slow pages: `bug1721218_reduced` (1 s), `issue16263` (0.8 s), `perf_transparency_group_stacks` (0.3 s)

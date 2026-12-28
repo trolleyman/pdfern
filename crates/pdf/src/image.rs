@@ -17,6 +17,18 @@ struct Samples {
 }
 
 const MAX_PIXELS: usize = 1 << 28;
+/// Images with more pixels than this are shrunk while they are decoded, if they can be.
+const HUGE: usize = 1 << 24;
+/// And no more pixels than this are kept of them, even if that shows when zoomed in far, as they would not fit in memory.
+const MOST: usize = 1 << 26;
+
+/// How to shrink an image while it is decoded.
+struct Early<'a> {
+    /// How many pixels of an image of some size become one.
+    factor: &'a dyn Fn(usize, usize) -> usize,
+    /// The samples of each pixel, if averages of them make sense.
+    channels: Option<usize>,
+}
 
 fn either(file: &File, dict: &Dict, long: &str, short: &str) -> Object {
     let o = file.get(dict, long);
@@ -36,17 +48,31 @@ fn jpeg_components(data: &[u8]) -> Option<[u8; 3]> {
     }
 }
 
-fn samples(file: &File, stream: &Stream, warn: &mut dyn FnMut(&str)) -> Option<Samples> {
+fn samples(file: &File, stream: &Stream, early: Early, warn: &mut dyn FnMut(&str)) -> Option<Samples> {
     let dict = &stream.dict;
     let size = |a, b| either(file, dict, a, b).int().and_then(|v| usize::try_from(v).ok()).unwrap_or(0);
     let (width, height) = (size("Width", "W"), size("Height", "H"));
     let mask = either(file, dict, "ImageMask", "IM").bool() == Some(true);
     let bits = if mask { 1 } else { size("BitsPerComponent", "BPC").clamp(0, 16) };
     let bits = if bits == 0 { 8 } else { bits };
+    let pixels = width.checked_mul(height)?;
+    let by = if pixels > HUGE && early.channels.is_some() {
+        let least = (1..).find(|by| width.div_ceil(*by) * height.div_ceil(*by) <= MOST).unwrap_or(1);
+        (early.factor)(width, height).max(least)
+    } else {
+        1
+    };
+    if let Some(channels) = early.channels.filter(|_| by > 1 && bits == 8 && pixels <= MAX_PIXELS) {
+        let mut small = Shrink::new(width, height, channels, by);
+        if file.decode_to(stream, &mut |part| small.push(part)) {
+            let (data, width, height) = small.finish();
+            return Some(Samples { width, height, components: 0, bits, data, space: None, alpha: None });
+        }
+    }
     let (data, codec) = file.decode_until_image(stream);
     let plain = |width, height, components, bits, data| Samples { width, height, components, bits, data, space: None, alpha: None };
     let Some((codec, params)) = codec else {
-        return (width * height > 0 && width.checked_mul(height)? <= MAX_PIXELS).then(|| plain(width, height, 0, bits, data));
+        return (pixels > 0 && pixels <= MAX_PIXELS).then(|| plain(width, height, 0, bits, data));
     };
     match codec.as_str() {
         "DCTDecode" | "DCT" => {
@@ -80,7 +106,11 @@ fn samples(file: &File, stream: &Stream, warn: &mut dyn FnMut(&str)) -> Option<S
             Some(plain(w, h, components, 8, pixels))
         }
         "JPXDecode" => {
-            let settings = hayro_jpeg2000::DecodeSettings::default();
+            let mut settings = hayro_jpeg2000::DecodeSettings::default();
+            if by > 1 {
+                // It is stored as ever finer steps, of which the last ones can be left out.
+                settings.target_resolution = Some((width.div_ceil(by) as u32, height.div_ceil(by) as u32));
+            }
             let image = hayro_jpeg2000::Image::new(&data, &settings).ok()?;
             let (w, h, colors) = (image.width() as usize, image.height() as usize, image.color_space().num_channels() as usize);
             let has_alpha = image.has_alpha();
@@ -160,33 +190,95 @@ fn samples(file: &File, stream: &Stream, warn: &mut dyn FnMut(&str)) -> Option<S
     }
 }
 
-/// Averages whole blocks so that shrinking large images does not alias.
-fn shrink(data: Vec<u8>, w: usize, h: usize, channels: usize, by: usize) -> (Vec<u8>, usize, usize) {
-    if by <= 1 {
-        return (data, w, h);
+/// Averages whole blocks so that shrinking large images does not alias. The rows can come in parts of any length.
+struct Shrink {
+    size: (usize, usize),
+    channels: usize,
+    by: usize,
+    /// The start of a row whose end did not come yet.
+    waiting: Vec<u8>,
+    sums: Vec<u32>,
+    /// How many rows there were.
+    rows: usize,
+    out: Vec<u8>,
+}
+
+impl Shrink {
+    fn new(w: usize, h: usize, channels: usize, by: usize) -> Shrink {
+        let (nw, nh) = (w.div_ceil(by), h.div_ceil(by));
+        let out = Vec::with_capacity(nw * nh * channels);
+        Shrink { size: (w, h), channels, by, waiting: vec![], sums: vec![0; nw * channels], rows: 0, out }
     }
-    let (nw, nh) = (w.div_ceil(by), h.div_ceil(by));
-    let mut out = Vec::with_capacity(nw * nh * channels);
-    let mut sums = vec![0u32; nw * channels];
-    for ny in 0..nh {
-        sums.fill(0);
-        let rows = ny * by..((ny + 1) * by).min(h);
-        let row_count = rows.len();
-        for y in rows {
-            let row = &data[y * w * channels..(y + 1) * w * channels];
-            for (x, pixel) in row.chunks_exact(channels).enumerate() {
-                let at = x / by * channels;
-                for (s, v) in sums[at..at + channels].iter_mut().zip(pixel) {
+
+    /// Whether more is needed.
+    fn push(&mut self, mut data: &[u8]) -> bool {
+        let row = self.size.0 * self.channels;
+        if !self.waiting.is_empty() {
+            let part = data.len().min(row - self.waiting.len());
+            self.waiting.extend_from_slice(&data[..part]);
+            data = &data[part..];
+            if self.waiting.len() < row {
+                return true;
+            }
+            let mut whole = std::mem::take(&mut self.waiting);
+            self.row(&whole);
+            whole.clear();
+            self.waiting = whole;
+        }
+        let rows = data.chunks_exact(row);
+        let rest = rows.remainder();
+        for whole in rows.take(self.size.1 - self.rows) {
+            self.row(whole);
+        }
+        self.waiting.extend_from_slice(rest);
+        self.rows < self.size.1
+    }
+
+    fn row(&mut self, row: &[u8]) {
+        if self.rows == self.size.1 {
+            return;
+        }
+        for (block, sums) in row.chunks(self.by * self.channels).zip(self.sums.chunks_exact_mut(self.channels)) {
+            for pixel in block.chunks_exact(self.channels) {
+                for (s, v) in sums.iter_mut().zip(pixel) {
                     *s += *v as u32;
                 }
             }
         }
-        for (nx, s) in sums.chunks_exact(channels).enumerate() {
-            let n = (((nx + 1) * by).min(w) - nx * by) * row_count;
-            out.extend(s.iter().map(|s| ((*s as usize + n / 2) / n) as u8));
+        self.rows += 1;
+        let count = if self.rows % self.by == 0 { self.by } else { self.rows % self.by };
+        if count == self.by || self.rows == self.size.1 {
+            for (nx, s) in self.sums.chunks_exact(self.channels).enumerate() {
+                let n = (((nx + 1) * self.by).min(self.size.0) - nx * self.by) * count;
+                self.out.extend(s.iter().map(|s| ((*s as usize + n / 2) / n) as u8));
+            }
+            self.sums.fill(0);
         }
     }
-    (out, nw, nh)
+
+    /// The pixels and their size. What is missing is black.
+    fn finish(mut self) -> (Vec<u8>, usize, usize) {
+        let row = self.size.0 * self.channels;
+        if !self.waiting.is_empty() {
+            let mut last = std::mem::take(&mut self.waiting);
+            last.resize(row, 0);
+            self.row(&last);
+        }
+        let blank = vec![0; row];
+        while self.rows < self.size.1 {
+            self.row(&blank);
+        }
+        (self.out, self.size.0.div_ceil(self.by), self.size.1.div_ceil(self.by))
+    }
+}
+
+fn shrink(data: Vec<u8>, w: usize, h: usize, channels: usize, by: usize) -> (Vec<u8>, usize, usize) {
+    if by <= 1 {
+        return (data, w, h);
+    }
+    let mut small = Shrink::new(w, h, channels, by);
+    small.push(&data);
+    small.finish()
 }
 
 fn unpack(s: &Samples, components: usize) -> Vec<u16> {
@@ -200,8 +292,13 @@ fn unpack(s: &Samples, components: usize) -> Vec<u16> {
 }
 
 /// Single channel coverage, for stencils and soft masks.
-fn gray(file: &File, stream: &Stream, warn: &mut dyn FnMut(&str)) -> Option<(Vec<u8>, usize, usize)> {
-    let s = samples(file, stream, warn)?;
+fn gray(
+    file: &File,
+    stream: &Stream,
+    factor: &dyn Fn(usize, usize) -> usize,
+    warn: &mut dyn FnMut(&str),
+) -> Option<(Vec<u8>, usize, usize)> {
+    let s = samples(file, stream, Early { factor, channels: Some(1) }, warn)?;
     let decode = file.numbers(&either(file, &stream.dict, "Decode", "D"));
     let (d0, d1) = if let [a, b, ..] = decode[..] { (a, b) } else { (0.0, 1.0) };
     let max = ((1u32 << s.bits) - 1) as f64;
@@ -237,7 +334,7 @@ pub fn decode(
     let finish = |data: Vec<u8>, w: usize, h: usize| Pixmap::from_vec(data, IntSize::from_wh(w as u32, h as u32)?);
     let dict = &stream.dict;
     if is_stencil(file, dict) {
-        let (mask, w, h) = gray(file, stream, warn)?;
+        let (mask, w, h) = gray(file, stream, &factor, warn)?;
         let (mask, w, h) = shrink(mask, w, h, 1, factor(w, h));
         let data = mask
             .iter()
@@ -250,9 +347,12 @@ pub fn decode(
         return finish(data, w, h);
     }
 
-    let mut s = samples(file, stream, warn)?;
-    let (w, h) = (s.width, s.height);
     let given = Space::new(file, &either(file, dict, "ColorSpace", "CS"), resources, 0);
+    // The numbers of a palette have no averages, and those of a mask made from colours have to be exact.
+    let averages = !matches!(given, Some(Space::Indexed { .. }) | None) && file.get(dict, "Mask").array().is_none();
+    let channels = given.as_ref().filter(|_| averages).map(Space::components);
+    let mut s = samples(file, stream, Early { factor: &factor, channels }, warn)?;
+    let (w, h) = (s.width, s.height);
     let mut space = match given {
         Some(g) if s.components == 0 || g.components() == s.components => g,
         _ => s.space.clone().unwrap_or(match s.components {
@@ -316,11 +416,11 @@ pub fn decode(
 
     let mut mask = alpha.map(|a| (a, w, h));
     if let Some(m) = file.get(dict, "SMask").stream() {
-        mask = gray(file, m, warn);
+        mask = gray(file, m, &factor, warn);
     } else if let Some(m) = file.get(dict, "Mask").stream() {
         // Without /ImageMask this is not a stencil, and viewers then read it as a soft mask.
         let stencil = is_stencil(file, &m.dict);
-        mask = gray(file, m, warn)
+        mask = gray(file, m, &factor, warn)
             .map(|(v, w, h)| (if stencil { v.iter().map(|v| 255 - v).collect() } else { v }, w, h));
     }
     let (mut rgb, mut w, mut h) = shrink(rgb, w, h, 3, factor(w, h));
@@ -353,4 +453,29 @@ pub fn decode(
         }
     }
     finish(out, w, h)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shrinks_in_parts() {
+        // Seven by five pixels of two channels.
+        let data: Vec<u8> = (0..70).map(|i| (i * 3) as u8).collect();
+        let whole = shrink(data.clone(), 7, 5, 2, 2);
+        assert_eq!((whole.1, whole.2, whole.0.len()), (4, 3, 24));
+        // The first block has the pixels 0, 1, 7 and 8, and the last only one.
+        assert_eq!((whole.0[0], whole.0[23]), (24, 207));
+        for part in [1, 5, 14, 33] {
+            let mut small = Shrink::new(7, 5, 2, 2);
+            data.chunks(part).for_each(|p| {
+                small.push(p);
+            });
+            assert_eq!(small.finish(), whole, "{part}");
+        }
+        let mut cut = Shrink::new(7, 5, 2, 2);
+        cut.push(&data[..20]);
+        assert_eq!(cut.finish().0.len(), 24);
+    }
 }
