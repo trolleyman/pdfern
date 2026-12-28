@@ -2,7 +2,7 @@
 
 What is done, what comes next, and why things are the way they are. For what PDFern is, see [README.md](README.md).
 
-**Status (28 December 2026): steps 1 to 5 of 10 are finished on Linux.** Steps 6 to 8 are being reviewed, and step 9 is being worked on.
+**Status (28 December 2026): steps 1 to 8 of 10 are finished on Linux.** Step 9 is being worked on.
 
 ## Steps
 
@@ -13,9 +13,9 @@ What is done, what comes next, and why things are the way they are. For what PDF
 | 3 | Marking up: see [below](#step-3-in-parts) | Done on Linux |
 | 4 | Filling in forms (AcroForm; the older XFA format is left out) | Done on Linux |
 | 5 | Moving, deleting and rotating pages, appending other PDFs | Done on Linux |
-| 6 | OCR | Built, being reviewed. Letters of English only. |
-| 7 | Moving text and images around on a page | Built, being reviewed |
-| 8 | Certificate signatures | Built, being reviewed |
+| 6 | OCR | Done on Linux and the web, for English |
+| 7 | Moving text and images around on a page | Done on Linux |
+| 8 | Certificate signatures | Done on Linux |
 | 9 | Installers and the web release, with GitHub Actions making the releases, and screenshots in the README | In progress |
 | 10 | A writeup for trolleyman.org/projects, with the features and screenshots, and the web version on a sub page of that site | Not started |
 
@@ -63,6 +63,7 @@ in `scripts/test-desktop.py`, the others were tried once:
 - Recognising the text of scans with the button beside the search, so that it can be selected, copied and searched. The models of
   `ocrs` (12 MB) are part of the app, and on the web they are fetched from the same site when they are needed. A page takes about
   a second on the desktop. Only English letters are right; Tesseract would know more languages.
+- The title of a document, which shows with its path over the file name, and can be changed by clicking that
 - Settings (Ctrl+,): light, dark or system appearance, the zoom on opening, whether the sidebar shows at the start,
   and whether the graphics card is used (Linux)
 - High density screens
@@ -115,6 +116,7 @@ searching have been tried.
 
 ## Testing
 
+- `scripts/licences.py` writes the licences that the About panel shows. To be run when dependencies change.
 - `cargo test -p pdfern-pdf` and `cargo test -p pdfern-app`
 - `scripts/test-desktop.py` drives the desktop app in a private GNOME session (`scripts/desktop.py`).
 - `cargo run --release -p pdfern-bench -- corpus corpus` renders the 2,031 test PDFs and compares them.

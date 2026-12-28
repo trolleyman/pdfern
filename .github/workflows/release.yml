@@ -19,7 +19,7 @@ jobs:
           - { name: macos-intel, os: macos-15-intel, formats: dmg }
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install what GPUI needs
         if: matrix.name == 'linux'
         run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev
@@ -34,7 +34,7 @@ jobs:
           dpkg-deb -x dist/packages/*.deb package
           cp -r package/usr/bin package/usr/share pdfern/
           tar -czf dist/packages/pdfern-linux-x86_64.tar.gz pdfern
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.name }}
           path: |
@@ -47,7 +47,7 @@ jobs:
   web:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: sudo apt-get update && sudo apt-get install -y fonts-ubuntu fontconfig binaryen
       - run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown && rustup default stable
       - uses: Swatinem/rust-cache@v2
@@ -57,7 +57,7 @@ jobs:
           cargo install wasm-bindgen-cli --version "$version" --locked
       - run: scripts/build-web-app.sh
       - run: tar -C dist/web -czf pdfern-web.tar.gz .
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: web
           path: pdfern-web.tar.gz
@@ -69,7 +69,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: files
           merge-multiple: true

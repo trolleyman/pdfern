@@ -1,6 +1,5 @@
-<img src="crates/app/assets/app/pdfern.svg" width="96" align="right" alt="">
-
-# PDFern
+<p align="center"><img src="crates/app/assets/app/pdfern.svg" width="112" alt=""></p>
+<h1 align="center">PDFern</h1>
 
 A fast PDF editor for the desktop and the browser. It opens, marks up, fills in, signs and changes PDF files, and everything
 happens on your own computer: no account, no upload.
@@ -10,7 +9,7 @@ It is written in Rust, with its own PDF library, and draws with the graphics car
 
 ![A document with a highlight, a drawing, a text box and a comment](docs/markup.png)
 
-## What it does
+## Features
 
 - **Read**: thumbnails, bookmarks, links, search, selecting and copying text, passwords, printing, light and dark mode
 - **Mark up**: highlight, underline, strike out, comments, text boxes in any script, drawing, and pictures that can be pasted,
@@ -26,7 +25,7 @@ It is written in Rust, with its own PDF library, and draws with the graphics car
 | --- | --- |
 | ![A form being filled in](docs/form.png) | ![Changing pages, in dark mode](docs/pages.png) |
 
-## Getting it
+## Installation
 
 PDFern runs on Linux and in browsers. There are builds for Windows and macOS too, but nobody has tried them much yet.
 
@@ -38,7 +37,7 @@ Installers are on the [releases page](https://github.com/trolleyman/pdfern/relea
 
 For the web version, run `scripts/build-web-app.sh` and serve the folder `dist/web`.
 
-## Working on it
+## Development
 
 | Where | What |
 | --- | --- |
@@ -50,8 +49,11 @@ For the web version, run `scripts/build-web-app.sh` and serve the folder `dist/w
 `cargo test` runs the tests, and `scripts/test-desktop.py` uses the real app in a hidden GNOME session.
 [PLAN.md](PLAN.md) has what is planned, what is known to be missing, and why things are the way they are.
 
-## Thanks
+## Licence
 
-Text recognition is done by [ocrs](https://github.com/robertknight/ocrs), with its models trained on the HierText dataset by
-Google Research (CC BY-SA 4.0). Parts of the PDF library come from other projects, which are listed
-[here](crates/pdf/third_party/README.md).
+PDFern is under the [MIT licence](LICENSE). Some things that it contains have their own:
+
+- Text recognition uses [ocrs](https://github.com/robertknight/ocrs), and its models, trained on the HierText dataset by Google
+  Research, are under [CC BY-SA 4.0](crates/app/assets/ocr/README.md).
+- The fork of GPUI's renderer in `vendor` is under the Apache licence 2.0.
+- The PDF library has some tables, fonts and colours from [other projects](crates/pdf/third_party/README.md).

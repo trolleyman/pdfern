@@ -119,7 +119,7 @@ def main():
         w = d.window()
         # The options are 270 wide and start 70 to the left of the middle.
         left, middle = w["x"] + w["w"] / 2 - 70, w["y"] + 44 + (w["h"] - 44) / 2
-        d.click(left + 270 * 5 / 6, middle - 45)
+        d.click(left + 270 * 5 / 6, middle - 68)
         check("choose dark mode", open(settings).read() if os.path.exists(settings) else "", lambda t: "appearance=dark" in t)
         d.key("escape")
 
