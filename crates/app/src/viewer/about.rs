@@ -95,6 +95,8 @@ impl Viewer {
                 self.focus.focus(window, cx);
                 cx.notify();
             }
+            // Its place grows with it.
+            FieldEvent::Changed => cx.notify(),
             _ => {}
         }
     }

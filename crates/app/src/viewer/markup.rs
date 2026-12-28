@@ -1,7 +1,7 @@
 //! Marking up pages: the tools, and choosing, moving, resizing, turning and cropping what is on a page.
 use super::*;
 use std::time::Duration;
-use pdfrond_pdf::{Annotation, Change, Kind, LINE, Mark, New, PADDING, Picture, Rgb, Shape, TextRow};
+use pdfrond_pdf::{Annotation, Change, Face, Family, Kind, LINE, Mark, New, PADDING, Picture, Rgb, Shape, TextRow};
 
 /// Colours to choose from, in the order of the rainbow. As many of each kind, so that the bar keeps its width.
 type Palette = [Rgb; 7];
@@ -22,6 +22,8 @@ const TEXT_FONT: &str = if cfg!(target_os = "macos") {
 /// How close the mouse has to be to a handle, and how far the one for turning is from the frame, in window pixels.
 const REACH: f32 = 9.0;
 const KNOB: f32 = 24.0;
+/// How much higher the bar for a text box is with its row for the font.
+const FACES: f32 = 34.0;
 /// The largest that the dot beside the size of the pen gets.
 const DOT: f32 = 24.0;
 /// Strokes this soon after each other are one drawing.
@@ -78,6 +80,11 @@ struct Draft {
     place: Option<Shape>,
     size: f32,
     color: Rgb,
+    /// What it said when `faces` last fitted it.
+    text: String,
+    faces: Vec<(usize, Face)>,
+    /// For what is typed next, if that was chosen with nothing selected.
+    next_face: Option<Face>,
     /// Whether it says nothing. Then a letter stands in for the text, to know how high it is.
     blank: bool,
     now: Annotation,
@@ -91,9 +98,9 @@ impl Draft {
     fn put(&self, document: &Document, text: &str) -> Result<(Document, usize), pdfrond_pdf::Error> {
         let (page, size, color) = (self.page, self.size, self.color);
         let Some(old) = &self.old else {
-            return document.annotate(page, New::Text { shape: self.place.unwrap_or(self.now.shape), text, size, color });
+            return document.annotate(page, New::Text { shape: self.place.unwrap_or(self.now.shape), text, faces: &self.faces, size, color });
         };
-        let mut new = document.change_annotation(page, old.id, Change::Text(text))?;
+        let mut new = document.change_annotation(page, old.id, Change::Styled(text, &self.faces))?;
         if size != old.text_size {
             new = new.change_annotation(page, old.id, Change::TextSize(size))?;
         }
@@ -109,8 +116,33 @@ impl Draft {
     fn differs(&self, text: &str) -> bool {
         match &self.old {
             None => !text.trim().is_empty(),
-            Some(old) => old.text != text || self.place.is_some_and(|p| p != old.shape) || (self.size, self.color) != (old.text_size, old.color),
+            Some(old) => old.text != text || self.place.is_some_and(|p| p != old.shape) || (self.size, self.color) != (old.text_size, old.color) || self.faces != old.faces,
         }
+    }
+
+    /// Keeps the faces with their characters after the text changed, with the cursor behind the change.
+    fn follow(&mut self, text: &str, cursor: usize) {
+        if self.text == text {
+            return;
+        }
+        let same = |a: &mut dyn Iterator<Item = (u8, u8)>| a.take_while(|(a, b)| a == b).count();
+        let end = same(&mut self.text.bytes().rev().zip(text.bytes().rev())).min(text.len() - cursor.min(text.len()));
+        let start = same(&mut self.text.bytes().zip(text.bytes())).min(self.text.len().min(text.len()) - end);
+        let (old_end, new_end) = (self.text.len() - end, text.len() - end);
+        // New text looks like what is before it, or what it replaced.
+        let before = if old_end > start || start == 0 { start } else { start - 1 };
+        let face = self.next_face.take().unwrap_or(Face::at(&self.faces, before));
+        let mut faces: Vec<_> = self.faces.iter().copied().filter(|f| f.0 < start).collect();
+        if new_end > start {
+            faces.push((start, face));
+        } else {
+            // Nothing is there now, but more may be typed.
+            self.next_face = Some(face);
+        }
+        faces.push((new_end, Face::at(&self.faces, old_end)));
+        faces.extend(self.faces.iter().filter(|f| f.0 > old_end).map(|f| (f.0 - old_end + new_end, f.1)));
+        self.faces = Face::tidy(&faces, text.len());
+        self.text = text.into();
     }
 }
 
@@ -183,6 +215,7 @@ pub(super) struct Markup {
     strong: Rgb,
     pub(super) picker: Option<super::color::Picker>,
     text_size: f32,
+    face: Face,
     pen: f32,
     /// Page and id.
     chosen: Option<(usize, usize)>,
@@ -226,6 +259,7 @@ impl Markup {
             strong: STRONG[1],
             picker: None,
             text_size: 12.0,
+            face: Face::default(),
             pen: 2.0,
             chosen: None,
             cropping: false,
@@ -698,8 +732,9 @@ impl Viewer {
 
     fn start_draft(&mut self, page: usize, old: Option<Annotation>, now: Annotation, window: &mut Window, cx: &mut Context<Self>) {
         let editing = old.as_ref().map_or(Editing::NewText(page), |a| Editing::Text(page, a.id));
-        let (size, color, text) = (now.text_size, now.color, now.text.clone());
-        self.markup.draft = Some(Draft { page, old, place: None, size, color, blank: false, now, version: None, rows: vec![] });
+        let (size, color, text, faces) = (now.text_size, now.color, now.text.clone(), now.faces.clone());
+        let next_face = old.is_none().then_some(self.markup.face);
+        self.markup.draft = Some(Draft { page, old, place: None, size, color, text: text.clone(), faces, next_face, blank: false, now, version: None, rows: vec![] });
         self.start_editing(editing, text, window, cx);
         self.redraft(cx);
         if self.markup.draft.as_ref().is_some_and(|d| d.version.is_none()) {
@@ -712,7 +747,9 @@ impl Viewer {
     /// Works out how the text box that is being typed in looks now.
     fn redraft(&mut self, cx: &mut Context<Self>) {
         let (Some(draft), Some(document)) = (&mut self.markup.draft, &self.document) else { return };
-        let text = self.markup.field.read(cx).text().to_string();
+        let field = self.markup.field.read(cx);
+        let text = field.text().to_string();
+        draft.follow(&text, field.selection().end);
         draft.blank = text.trim().is_empty();
         let made = draft.put(document, if draft.blank { "x" } else { &text }).map(|(new, id)| {
             let now = new.annotations(draft.page).into_iter().find(|a| a.id == id);
@@ -762,6 +799,10 @@ impl Viewer {
     }
 
     fn press_text(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(draft) = &mut self.markup.draft {
+            // That was for the place where the cursor was.
+            draft.next_face = None;
+        }
         if let Some(at) = self.mouse_in_text() {
             self.markup.field.update(cx, |f, cx| f.press(at, e.modifiers.shift, e.click_count, window, cx));
         }
@@ -1309,6 +1350,7 @@ impl Viewer {
                     author: String::new(),
                     color: self.markup.strong,
                     text_size: self.markup.text_size,
+                    faces: vec![],
                     width: 0.0,
                     locked: false,
                     fixed_text: false,
@@ -1649,6 +1691,94 @@ impl Viewer {
         Some(if self.markup.shows_light() { self.markup.light } else { self.markup.strong })
     }
 
+    // Faces of text
+
+    /// The face that a bar shows: that of what is selected or chosen, or what is typed next.
+    fn face_now(&mut self, chosen: bool, cx: &App) -> Face {
+        if !chosen {
+            return self.markup.face;
+        }
+        if let Some(draft) = &self.markup.draft {
+            let selection = self.markup.field.read(cx).selection();
+            let at = if selection.is_empty() { selection.start.saturating_sub(1) } else { selection.start };
+            return draft.next_face.filter(|_| selection.is_empty()).unwrap_or(Face::at(&draft.faces, at));
+        }
+        self.chosen().map_or(self.markup.face, |(_, a)| Face::at(&a.faces, 0))
+    }
+
+    fn change_face(&mut self, chosen: bool, change: impl Fn(Face) -> Face, cx: &mut Context<Self>) {
+        cx.notify();
+        let now = self.face_now(chosen, cx);
+        // New text boxes get it too.
+        self.markup.face = change(now);
+        if !chosen {
+            return;
+        }
+        if let Some(draft) = &mut self.markup.draft {
+            let selection = self.markup.field.read(cx).selection();
+            if selection.is_empty() {
+                draft.next_face = Some(change(now));
+            } else {
+                draft.faces = Face::set(&draft.faces, selection, draft.text.len(), change);
+            }
+            return self.redraft(cx);
+        }
+        if let Some((page, a)) = self.chosen().filter(|(_, a)| a.kind == Kind::Text && !a.locked) {
+            let faces = Face::set(&a.faces, 0..a.text.len(), a.text.len(), change);
+            self.change(page, a.id, Change::Styled(&a.text, &faces), cx);
+        }
+    }
+
+    /// Makes text bold, or else italic, or takes that away. For what is chosen, if there is something and nothing is said about it.
+    pub(super) fn toggle_face(&mut self, chosen: Option<bool>, bold: bool, cx: &mut Context<Self>) {
+        let text = self.markup.draft.is_some() || self.chosen().is_some_and(|(_, a)| a.kind == Kind::Text);
+        if chosen.is_none() && !text && self.markup.tool != Some(Tool::Text) {
+            return;
+        }
+        let chosen = chosen.unwrap_or(text);
+        let now = self.face_now(chosen, cx);
+        let on = !if bold { now.bold } else { now.italic };
+        self.change_face(chosen, move |f| if bold { Face { bold: on, ..f } } else { Face { italic: on, ..f } }, cx);
+    }
+
+    /// Buttons for the font, and for bold and italic.
+    fn face_control(&mut self, chosen: bool, t: Theme, cx: &mut Context<Self>) -> Div {
+        let now = self.face_now(chosen, cx);
+        let row = || div().flex().items_center().gap(px(2.0));
+        let button = |id: &'static str, label: &'static str, tip: &'static str, on: bool| {
+            div()
+                .id(id)
+                .h(px(30.0))
+                .min_w(px(30.0))
+                .px(px(7.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.0))
+                .map(|d| if on { d.bg(t.pressed) } else { d.hover(|s| s.bg(t.hover)).active(|s| s.bg(t.pressed)) })
+                .child(label)
+                .tooltip(crate::style::tip(tip.into()))
+        };
+        let families = [(Family::Sans, "sans", "Sans", "Helvetica"), (Family::Serif, "serif", "Serif", "Times"), (Family::Mono, "mono", "Mono", "Courier")];
+        let families = families.into_iter().map(|(family, id, label, tip)| {
+            button(id, label, tip, now.family == family)
+                .on_click(cx.listener(move |this, _, _, cx| this.change_face(chosen, move |f| Face { family, ..f }, cx)))
+        });
+        row()
+            .children(families)
+            .child(div().w(px(1.0)).h(px(18.0)).mx(px(3.0)).bg(t.line))
+            .child(
+                button("bold", "B", "Bold (Ctrl+B)", now.bold)
+                    .font_weight(FontWeight::BOLD)
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_face(Some(chosen), true, cx))),
+            )
+            .child(
+                button("italic", "I", "Italic (Ctrl+I)", now.italic)
+                    .italic()
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_face(Some(chosen), false, cx))),
+            )
+    }
+
     // Sizes
 
     fn size_now(&mut self, what: Measure, chosen: bool) -> f32 {
@@ -1853,7 +1983,10 @@ impl Viewer {
                     _ => None,
                 };
                 let size = size.map(|what| self.size_control(what, false, (true, room), t, cx));
-                Some(bar(t).child(self.colors(all, now, false, true, t, cx)).children(size))
+                // On two rows, as one would be too wide for many windows.
+                let faces = (tool == Tool::Text).then(|| self.face_control(false, t, cx));
+                let row = div().flex().items_center().gap(px(2.0)).child(self.colors(all, now, false, true, t, cx)).children(size);
+                Some(bar(t).flex_col().children(faces).child(row))
             }
             _ => None,
         };
@@ -1915,6 +2048,7 @@ impl Viewer {
             _ => None,
         };
         let is_cropped = kind == Some(Kind::Picture);
+        let has_faces = kind == Some(Kind::Text) && !locked;
         let at = if comment {
             const WIDTH: f32 = 264.0;
             // Beside it, or below if there is no room.
@@ -1929,7 +2063,8 @@ impl Viewer {
                 + if is_cropped { 32.0 } else { 0.0 };
             let left = ((from.0 + to.0 - wide) / 2.0).min(self.view.0 - SCROLLBAR - 8.0 - wide).max(8.0);
             let lowest = self.view.1 - if self.markup.open { 64.0 } else { 0.0 };
-            (left, if to.1 + 12.0 + 42.0 < lowest { to.1 + 12.0 } else { (from.1 - 90.0).max(8.0) })
+            let high = if has_faces { 42.0 + FACES } else { 42.0 };
+            (left, if to.1 + 12.0 + high < lowest { to.1 + 12.0 } else { (from.1 - high - 48.0).max(8.0) })
         };
         // Under the mouse it stays where it is, also when what it is for gets larger.
         let id = a.as_ref().filter(|_| self.markup.editing != Some(Editing::NewText(page))).map_or(usize::MAX, |a| a.id);
@@ -1965,6 +2100,7 @@ impl Viewer {
                     })))
                 })
         });
+        let faces = has_faces.then(|| self.face_control(true, t, cx));
         let fixed = a.as_ref().filter(|a| a.fixed_text).map(|a| a.text.clone());
         let is_fixed = fixed.is_some();
         let author = a.as_ref().map(|a| a.author.clone()).filter(|a| !a.is_empty());
@@ -2009,7 +2145,7 @@ impl Viewer {
                 )
                 .child(row)
         } else {
-            card.child(row)
+            card.children(faces).child(row)
         })
     }
 

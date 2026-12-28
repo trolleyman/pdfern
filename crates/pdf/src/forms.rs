@@ -648,7 +648,7 @@ impl Document {
         for (line, mut x, base) in lines {
             for run in line {
                 match &run {
-                    Run::Text(bytes, _) => {
+                    Run::Text(bytes, _, _) => {
                         let hex: String = bytes.iter().map(|b| format!("{b:02X}")).collect();
                         let _ = writeln!(out, "BT /F {size:.3} Tf {x:.3} {base:.3} Td <{hex}> Tj ET");
                     }

@@ -37,7 +37,7 @@ actions!(
         LineUp, LineDown, ScrollLeft, ScrollRight, PageUp, PageDown, FirstPage, LastPage, Dismiss, Close, Back, ShowSettings,
         Highlight, Underline, TextBox, Markup, PastePicture, Remove, Save, SaveAs, Undo, Redo, RotateRight, RotateLeft, Confirm,
         ShowAbout, ShowLicences, ShowSource, ShowDocument, Recognize, AddSignature, SignWithCertificate,
-        Hide, HideOthers, ShowAll, Minimize, ZoomWindow, FullScreen
+        Bold, Italic, Hide, HideOthers, ShowAll, Minimize, ZoomWindow, FullScreen
     ]
 );
 
@@ -51,6 +51,7 @@ pub fn keys(cx: &App) -> Vec<KeyBinding> {
         "secondary-+" ZoomIn, "secondary--" ZoomOut, "secondary-0" ActualSize, "secondary-1" ActualSize,
         "secondary-2" FitWidth, "f4" ToggleSidebar, "f6" Markup, "secondary-," ShowSettings,
         "secondary-s" Save, "secondary-shift-s" SaveAs, "secondary-]" RotateRight, "secondary-[" RotateLeft,
+        "secondary-b" Bold, "secondary-i" Italic,
     ];
     #[cfg(not(target_family = "wasm"))]
     keys.extend(bind![None, "secondary-q" Close, "secondary-w" Close, "secondary-t" TextBox]);
@@ -642,6 +643,7 @@ impl Viewer {
         }
         self.opened_zoom = self.zoom;
         self.thumb_scroll.set_offset(Point::default());
+        self.coast = Default::default();
         self.focus.focus(window, cx);
         cx.notify();
     }
@@ -783,14 +785,18 @@ impl Viewer {
         low
     }
 
-    /// Scrolls the thumbnails as little as needed to show one.
-    fn show_thumb(&self, page: usize) {
+    /// Lets the thumbnails glide as little as needed to show one.
+    fn show_thumb(&mut self, page: usize, window: &Window) {
         let above = -f32::from(self.thumb_scroll.offset().y);
         let view = f32::from(self.thumb_scroll.bounds().size.height);
         let (top, bottom) = (self.thumb_top(page), self.thumb_top(page + 1));
         if view > 0.0 && !(top >= above && bottom <= above + view) {
-            let above = if top < above { top } else { (bottom - view).min(top) };
-            self.thumb_scroll.set_offset(point(px(0.0), px(-above)));
+            let to = if top < above { top } else { (bottom - view).min(top) };
+            // From far away, only the last part.
+            let from = above.clamp(to - view, to + view);
+            self.thumb_scroll.set_offset(point(px(0.0), px(-from)));
+            self.coast.thumbs = to - from;
+            window.request_animation_frame();
         }
     }
 
@@ -1543,6 +1549,7 @@ impl Viewer {
                     let on_it = (bar.top()..bar.bottom()).contains(&e.position.y);
                     let grip = if on_it { e.position.y - bar.top() } else { bar.size.height / 2.0 };
                     this.drag = Some(Drag::ListScrollbar(which, grip.into()));
+                    this.coast.thumbs = 0.0;
                     this.update_drag();
                     cx.notify();
                 }),
@@ -1899,6 +1906,9 @@ impl Viewer {
                     cx.stop_propagation();
                     this.coast.thumbs -= f32::from(e.delta.pixel_delta(px(40.0)).y);
                     cx.notify();
+                } else {
+                    // The user knows better where to look than what is still gliding.
+                    this.coast.thumbs = 0.0;
                 }
             })).h(px(height + pages::ADD)).children(rows).children(extra.into_iter().flatten()).child(touch::handle(Hold::Long, |_, _| true)))
     }
@@ -2016,9 +2026,9 @@ impl Viewer {
     }
 
     /// The name of the file. Where it is and its title show when the mouse is over it.
-    fn file_name(&self) -> Stateful<Div> {
+    fn file_name(&self, alone: bool) -> Stateful<Div> {
         let path = self.path.as_ref().map(|p| std::path::absolute(p).unwrap_or(p.clone()).to_string_lossy().into_owned());
-        let name = div().id("file-name").px_2().min_w_0().truncate().child(self.name.clone());
+        let name = div().id("file-name").pl_2().when(alone, |d| d.pr_2()).min_w_0().truncate().child(self.name.clone());
         if let Some(path) = path { name.tooltip(tip(path)) } else { name }
     }
 
@@ -2027,8 +2037,20 @@ impl Viewer {
         let title = self.document.as_ref()?.title().filter(|t| !t.trim().is_empty());
         let row = div().flex().items_center().min_w_0().child(div().px_1().text_color(t.faint).child("\u{b7}"));
         if self.titling {
-            let field = div().w(px(200.0)).min_w(px(60.0)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-            return Some(row.child(field.child(boxed(&self.title_field, t))));
+            // In place, as wide as what is typed, which the hidden text sees to.
+            let text = SharedString::from(self.title_field.read(cx).text().to_string());
+            let field = div()
+                .id("title-field")
+                .relative()
+                .px_1()
+                .min_w(px(48.0))
+                .rounded(px(4.0))
+                .bg(t.hover)
+                .cursor(CursorStyle::IBeam)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(div().pr(px(2.0)).opacity(0.0).truncate().child(text))
+                .child(div().absolute().top_0().bottom_0().left_1().right_1().child(self.title_field.clone()));
+            return Some(row.child(field));
         }
         let shown = div()
             .id("title")
@@ -2039,7 +2061,7 @@ impl Viewer {
             .hover(|s| s.bg(t.hover))
             .when(title.is_none(), |d| d.text_color(t.faint))
             .child(title.unwrap_or("Untitled".into()))
-            .tooltip(tip("Change the title".into()))
+            .tooltip(tip("Change title".into()))
             // The toolbar can also be the title bar, which moves the window.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|this, _, window, cx| this.edit_title(window, cx)));
@@ -2099,21 +2121,21 @@ impl Viewer {
                             }
                         })),
                     ))
-                    .when(!small, |d| d.child(self.file_name()))
+                    .when(!small, |d| d.child(self.file_name(!wide || self.document.is_none())))
                     .children(self.document_title(t, cx).filter(|_| wide))
                     .when(wide && self.is_modified(cx), |d| d.child(div().pl_1().flex_none().text_color(t.faint).child("Edited"))),
             )
-            .child(
+            // Without a document there are no pages to count or to zoom.
+            .when(open, |d| d.child(
                 group()
                     .flex_none()
                     .child(
                         div()
                             .w(px(52.0))
-                            .when(!open, |d| d.opacity(0.4))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .child(boxed(&self.page_field, t)),
                     )
-                    .child(div().min_w(px(44.0)).px_1().whitespace_nowrap().text_color(t.faint).when(open, |d| d.child(format!("of {}", self.sizes.len()))))
+                    .child(div().min_w(px(44.0)).px_1().whitespace_nowrap().text_color(t.faint).child(format!("of {}", self.sizes.len())))
                     .when(!small, |d| d
                         .child(between())
                         .child(
@@ -2129,7 +2151,7 @@ impl Viewer {
                         icon_button("width", "Fit width (Ctrl+2)", look(self.fit_width), t)
                             .on_click(cx.listener(|this, _, _, cx| this.fit(cx))),
                     )),
-            )
+            ))
             .child(
                 group().flex_1().justify_end().child(group()
                     .child(
@@ -2531,7 +2553,7 @@ impl Render for Viewer {
         let page = if self.sizes.is_empty() { 0 } else { self.current_page() };
         if page != self.shown_page {
             self.shown_page = page;
-            self.show_thumb(page);
+            self.show_thumb(page, window);
         }
         let label = if self.document.is_some() { (page + 1).to_string() } else { String::new() };
         if !self.page_field.read(cx).is_focused(window) && self.page_field.read(cx).text() != label {
@@ -2631,6 +2653,8 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &Highlight, _, cx| this.pick(Some(markup::Tool::Mark(pdfrond_pdf::Mark::Highlight)), cx)))
             .on_action(cx.listener(|this, _: &TextBox, _, cx| this.pick(Some(markup::Tool::Text), cx)))
             .on_action(cx.listener(|this, _: &Underline, _, cx| this.pick(Some(markup::Tool::Mark(pdfrond_pdf::Mark::Underline)), cx)))
+            .on_action(cx.listener(|this, _: &Bold, _, cx| this.toggle_face(None, true, cx)))
+            .on_action(cx.listener(|this, _: &Italic, _, cx| this.toggle_face(None, false, cx)))
             .on_action(cx.listener(|this, _: &PastePicture, _, cx| this.paste(cx)))
             .on_action(cx.listener(|this, _: &Remove, _, cx| this.remove_chosen(cx)))
             .on_action(cx.listener(|this, _: &RotateRight, _, cx| this.rotate(1, cx)))

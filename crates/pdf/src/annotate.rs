@@ -102,6 +102,8 @@ pub struct Annotation {
     pub author: String,
     pub color: Rgb,
     pub text_size: f32,
+    /// Of a text box: where each face begins, as bytes of the text. Before the first it is the plain one.
+    pub faces: Vec<(usize, Face)>,
     /// Of the lines of a drawing.
     pub width: f32,
     /// The file asks not to change it.
@@ -121,20 +123,90 @@ impl Annotation {
     }
 }
 
+/// The fonts for text boxes, which every PDF viewer has.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Family {
+    #[default]
+    Sans,
+    Serif,
+    Mono,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Face {
+    pub family: Family,
+    pub bold: bool,
+    pub italic: bool,
+}
+
+impl Face {
+    const COUNT: usize = 12;
+
+    fn number(self) -> usize {
+        self.family as usize * 4 + self.bold as usize * 2 + self.italic as usize
+    }
+
+    fn from_number(n: usize) -> Face {
+        let family = [Family::Sans, Family::Serif, Family::Mono][(n / 4).min(2)];
+        Face { family, bold: n & 2 != 0, italic: n & 1 != 0 }
+    }
+
+    /// The name of the standard font.
+    fn font(self) -> &'static str {
+        const NAMES: [&str; Face::COUNT] = [
+            "Helvetica", "Helvetica-Oblique", "Helvetica-Bold", "Helvetica-BoldOblique",
+            "Times-Roman", "Times-Italic", "Times-Bold", "Times-BoldItalic",
+            "Courier", "Courier-Oblique", "Courier-Bold", "Courier-BoldOblique",
+        ];
+        NAMES[self.number()]
+    }
+
+    /// The face of the character at a place in a text.
+    pub fn at(faces: &[(usize, Face)], place: usize) -> Face {
+        faces.iter().rfind(|f| f.0 <= place).map_or(Face::default(), |f| f.1)
+    }
+
+    /// Without what says nothing: faces that begin where another does, or are the same as before, or are past the end.
+    pub fn tidy(faces: &[(usize, Face)], length: usize) -> Vec<(usize, Face)> {
+        let mut out: Vec<(usize, Face)> = vec![];
+        for (at, face) in faces.iter().filter(|f| f.0 < length) {
+            if out.last().is_some_and(|l| l.0 == *at) {
+                out.pop();
+            }
+            if out.last().map_or(Face::default(), |l| l.1) != *face {
+                out.push((*at, *face));
+            }
+        }
+        out
+    }
+
+    /// With another face for a part of the text.
+    pub fn set(faces: &[(usize, Face)], part: std::ops::Range<usize>, length: usize, change: impl Fn(Face) -> Face) -> Vec<(usize, Face)> {
+        let mut out: Vec<(usize, Face)> = faces.iter().copied().filter(|f| f.0 < part.start).collect();
+        out.push((part.start, change(Face::at(faces, part.start))));
+        out.extend(faces.iter().filter(|f| f.0 > part.start && f.0 < part.end).map(|f| (f.0, change(f.1))));
+        out.push((part.end, Face::at(faces, part.end)));
+        out.extend(faces.iter().filter(|f| f.0 > part.end));
+        Face::tidy(&out, length)
+    }
+}
+
 /// What can be added to a page.
 pub enum New<'a> {
     /// `turn` is which way the text runs, as `PageText::turn` says.
     Mark { mark: Mark, parts: &'a [[f32; 4]], turn: u8, color: Rgb },
     Comment { at: (f32, f32), text: &'a str, color: Rgb },
     /// The height is what the text needs, whatever the shape says.
-    Text { shape: Shape, text: &'a str, size: f32, color: Rgb },
+    Text { shape: Shape, text: &'a str, faces: &'a [(usize, Face)], size: f32, color: Rgb },
     Drawing { strokes: &'a [Vec<(f32, f32)>], width: f32, color: Rgb },
     Picture { shape: Shape, picture: &'a Picture },
 }
 
 pub enum Change<'a> {
-    /// What a comment or text box says.
+    /// What a comment or text box says. All of a text box gets the face that it starts with.
     Text(&'a str),
+    /// What a text box says, and where each face begins.
+    Styled(&'a str, &'a [(usize, Face)]),
     TextSize(f32),
     /// Of the lines of a drawing.
     Width(f32),
@@ -569,9 +641,9 @@ impl<'a> Edit<'a> {
         self.draw_flat(annotation, &content, resources.unwrap_or_default(), [a - width, b - width, c + width, d + width]);
     }
 
-    fn text(&mut self, annotation: &mut Dict, shape: Shape, text: &str, size: f32, color: Rgb) {
-        let font = helvetica();
-        let lines = lay_out(self.document, &font, text, size, shape.size.0 - 2.0 * PADDING);
+    fn text(&mut self, annotation: &mut Dict, shape: Shape, text: &str, faces: &[(usize, Face)], size: f32, color: Rgb) {
+        let faces = Face::tidy(faces, text.len());
+        let lines = lay_out_faces(self.document, &faces, text, size, shape.size.0 - 2.0 * PADDING);
         // One with a background does not shrink around the text.
         let high = 2.0 * PADDING + lines.len() as f32 * size * LINE;
         let filled = annotation.has("C") && shape.size.1 > high;
@@ -602,14 +674,18 @@ impl<'a> Edit<'a> {
         }
         let _ = writeln!(content, "{r:.3} {g:.3} {b:.3} rg");
         let align = self.document.text_align(annotation, text);
+        // The plain one also goes into the appearance string.
+        let mut used = [false; Face::COUNT];
+        used[0] = true;
         for (i, line) in lines.iter().enumerate() {
             let base = shape.size.1 - PADDING - size * (LINE * i as f32 + 0.93);
             let long: f32 = line.iter().map(Run::width).sum();
             let mut x = PADDING + (shape.size.0 - 2.0 * PADDING - long).max(0.0) * align;
             for run in line {
                 match run {
-                    Run::Text(bytes, width) => {
-                        let _ = write!(content, "BT /Helv {size:.3} Tf {x:.3} {base:.3} Td <");
+                    Run::Text(bytes, width, face) => {
+                        used[*face] = true;
+                        let _ = write!(content, "BT /{} {size:.3} Tf {x:.3} {base:.3} Td <", resource(*face));
                         bytes.iter().for_each(|b| {
                             let _ = write!(content, "{b:02X}");
                         });
@@ -623,8 +699,19 @@ impl<'a> Edit<'a> {
                 }
             }
         }
-        let font = self.add(Object::Dict(font.into()));
-        let fonts = Object::Dict(Arc::new(dict([("Helv", font)])));
+        let mut fonts = Dict::default();
+        for face in (0..Face::COUNT).filter(|f| used[*f]) {
+            let font = self.add(Object::Dict(standard_font(Face::from_number(face)).into()));
+            fonts.0.insert(resource(face).as_str().into(), font);
+        }
+        let fonts = Object::Dict(Arc::new(fonts));
+        // Where each begins and which it is, after the length of the text that this is for.
+        annotation.0.remove("PdfrondFaces");
+        if !faces.is_empty() {
+            let numbers = faces.iter().flat_map(|(at, face)| [*at, face.number()]);
+            let numbers = std::iter::once(text.len()).chain(numbers).map(|n| Object::Int(n as i64)).collect();
+            annotation.0.insert("PdfrondFaces".into(), Object::Array(Arc::new(numbers)));
+        }
         annotation.0.insert("Contents".into(), string(text));
         annotation.0.insert("DA".into(), string(&format!("{er:.3} {eg:.3} {eb:.3} RG {r:.3} {g:.3} {b:.3} rg /Helv {size:.3} Tf")));
         annotation.0.insert("BS".into(), Object::Dict(Arc::new(dict([("W", Object::Real(border as f64))]))));
@@ -652,18 +739,24 @@ const ICON: f32 = 20.0;
 pub const PADDING: f32 = 3.0;
 pub const LINE: f32 = 1.2;
 
-fn helvetica() -> Dict {
+/// What the content of a text box calls the font for a face.
+fn resource(face: usize) -> String {
+    if face == 0 { "Helv".into() } else { format!("F{face}") }
+}
+
+fn standard_font(face: Face) -> Dict {
     dict([
         ("Type", name("Font")),
         ("Subtype", name("Type1")),
-        ("BaseFont", name("Helvetica")),
+        ("BaseFont", name(face.font())),
         ("Encoding", name("WinAnsiEncoding")),
     ])
 }
 
 /// Part of a line of a text box, and its width.
 pub(crate) enum Run {
-    Text(Vec<u8>, f32),
+    /// With the number of the face, for text boxes.
+    Text(Vec<u8>, f32, usize),
     /// A character that the standard font lacks, drawn as a shape.
     Outline(Option<Arc<tiny_skia::Path>>, f32),
 }
@@ -671,7 +764,7 @@ pub(crate) enum Run {
 impl Run {
     pub(crate) fn width(&self) -> f32 {
         match self {
-            Run::Text(_, w) | Run::Outline(_, w) => *w,
+            Run::Text(_, w, _) | Run::Outline(_, w) => *w,
         }
     }
 }
@@ -687,11 +780,11 @@ pub struct TextRow {
 fn measured(font: &Font, c: char, size: f32) -> (Run, f32) {
     let width = |b: &[u8]| font.glyphs(b)[0].advance * size / 1000.0;
     match win_ansi_byte(c) {
-        Some(b) => (Run::Text(vec![b], 0.0), width(&[b])),
+        Some(b) => (Run::Text(vec![b], 0.0, 0), width(&[b])),
         // How letters join only shows once it is known which are on a line.
         None => match text_width(c) {
             Some(advance) => (Run::Outline(None, 0.0), advance * size / 1000.0),
-            None => (Run::Text(vec![b'?'], 0.0), width(b"?")),
+            None => (Run::Text(vec![b'?'], 0.0, 0), width(b"?")),
         },
     }
 }
@@ -719,26 +812,47 @@ fn line_starts(chars: impl ExactSizeIterator<Item = (char, f32)> + Clone, width:
 
 /// Breaks text into lines that fit the width.
 pub(crate) fn lay_out(document: &Document, font: &Dict, text: &str, size: f32, width: f32) -> Vec<Vec<Run>> {
-    let font = Font::new(&document.file, font);
+    break_lines(&[Font::new(&document.file, font)], &|_| 0, text, size, width)
+}
+
+/// The same with the faces of a text box.
+fn lay_out_faces(document: &Document, faces: &[(usize, Face)], text: &str, size: f32, width: f32) -> Vec<Vec<Run>> {
+    break_lines(&face_fonts(document), &|at| Face::at(faces, at).number(), text, size, width)
+}
+
+/// The fonts of all faces, by their number.
+fn face_fonts(document: &Document) -> Vec<Font> {
+    (0..Face::COUNT).map(|n| Font::new(&document.file, &standard_font(Face::from_number(n)))).collect()
+}
+
+/// `face` tells which of the fonts is for the character at a byte of the text.
+fn break_lines(fonts: &[Font], face: &dyn Fn(usize) -> usize, text: &str, size: f32, width: f32) -> Vec<Vec<Run>> {
     let mut lines = vec![];
+    let mut from = 0;
     for paragraph in text.split('\n') {
-        let chars: Vec<(char, Run, f32)> = paragraph
-            .chars()
-            .map(|c| if c == '\t' { ' ' } else { c })
-            .filter(|c| !c.is_control())
-            .map(|c| {
-                let (run, w) = measured(&font, c, size);
-                (c, run, w)
+        let chars: Vec<(char, Run, f32, usize)> = paragraph
+            .char_indices()
+            .map(|(i, c)| (from + i, if c == '\t' { ' ' } else { c }))
+            .filter(|(_, c)| !c.is_control())
+            .map(|(i, c)| {
+                let face = face(i);
+                let (run, w) = measured(&fonts[face], c, size);
+                (c, run, w, face)
             })
             .collect();
+        from += paragraph.len() + 1;
         let starts = line_starts(chars.iter().map(|c| (c.0, c.2)), width);
         if chars.iter().any(|c| win_ansi_byte(c.0).is_none()) {
-            let byte_width = |b: u8| font.glyphs(&[b])[0].advance * size / 1000.0;
+            let byte_width = |b: u8, face: usize| fonts[face].glyphs(&[b])[0].advance * size / 1000.0;
             let text: String = chars.iter().map(|c| c.0).collect();
             let base = first_direction(&text);
             for pair in starts.windows(2) {
-                let line: String = chars[pair[0]..pair[1]].iter().map(|c| c.0).collect();
-                lines.push(visual_line(line.trim_end_matches(' '), base, size, &byte_width));
+                let mut line = &chars[pair[0]..pair[1]];
+                while let [rest @ .., (' ', ..)] = line {
+                    line = rest;
+                }
+                let line: Vec<(char, usize)> = line.iter().map(|c| (c.0, c.3)).collect();
+                lines.push(visual_line(&line, base, size, &byte_width));
             }
             continue;
         }
@@ -746,17 +860,17 @@ pub(crate) fn lay_out(document: &Document, font: &Dict, text: &str, size: f32, w
         for pair in starts.windows(2) {
             let mut line: Vec<Run> = vec![];
             let count = pair[1] - pair[0];
-            for (i, (c, run, w)) in chars.by_ref().take(count).enumerate() {
+            for (i, (c, run, w, face)) in chars.by_ref().take(count).enumerate() {
                 // The line break stands for the space.
                 if c == ' ' && i + 1 == count {
                     continue;
                 }
                 match (line.last_mut(), run) {
-                    (Some(Run::Text(bytes, width)), Run::Text(new, _)) => {
+                    (Some(Run::Text(bytes, width, now)), Run::Text(new, ..)) if *now == face => {
                         bytes.extend(new);
                         *width += w;
                     }
-                    (_, Run::Text(bytes, _)) => line.push(Run::Text(bytes, w)),
+                    (_, Run::Text(bytes, ..)) => line.push(Run::Text(bytes, w, face)),
                     (_, Run::Outline(path, _)) => line.push(Run::Outline(path, w)),
                 }
             }
@@ -782,45 +896,48 @@ fn mirrored(c: char) -> char {
     PAIRS.iter().find_map(|(a, b)| if c == *a { Some(*b) } else if c == *b { Some(*a) } else { None }).unwrap_or(c)
 }
 
-/// A line with characters that the standard font lacks, from left to right.
-fn visual_line(text: &str, base: unicode_bidi::Level, size: f32, byte_width: &dyn Fn(u8) -> f32) -> Vec<Run> {
-    let info = unicode_bidi::BidiInfo::new(text, Some(base));
+/// A line with characters that the standard fonts lack, from left to right. With each character comes its face.
+fn visual_line(line: &[(char, usize)], base: unicode_bidi::Level, size: f32, byte_width: &dyn Fn(u8, usize) -> f32) -> Vec<Run> {
+    let text: String = line.iter().map(|c| c.0).collect();
+    let info = unicode_bidi::BidiInfo::new(&text, Some(base));
     let Some(paragraph) = info.paragraphs.first() else { return vec![] };
     let (levels, runs) = info.visual_runs(paragraph, 0..text.len());
+    let places: Vec<(usize, char, usize)> = text.char_indices().zip(line).map(|((i, c), (_, face))| (i, c, *face)).collect();
     let mut out: Vec<Run> = vec![];
-    let byte = |b: u8, out: &mut Vec<Run>| match out.last_mut() {
-        Some(Run::Text(bytes, width)) => {
+    let byte = |b: u8, face: usize, out: &mut Vec<Run>| match out.last_mut() {
+        Some(Run::Text(bytes, width, now)) if *now == face => {
             bytes.push(b);
-            *width += byte_width(b);
+            *width += byte_width(b, face);
         }
-        _ => out.push(Run::Text(vec![b], byte_width(b))),
+        _ => out.push(Run::Text(vec![b], byte_width(b, face), face)),
     };
     for run in runs {
         let backwards = levels[run.start].is_rtl();
-        // Parts for the standard font and for others.
-        let mut parts: Vec<(bool, String)> = vec![];
-        for c in text[run].chars() {
-            let standard = win_ansi_byte(c).is_some();
+        // Parts for each standard font and for others.
+        let mut parts: Vec<(bool, usize, String)> = vec![];
+        for (_, c, face) in places.iter().filter(|p| run.contains(&p.0)) {
+            let standard = win_ansi_byte(*c).is_some();
             match parts.last_mut() {
-                Some((kind, part)) if *kind == standard => part.push(c),
-                _ => parts.push((standard, c.into())),
+                // Others look the same with every face, and have to stay together to join.
+                Some((kind, now, part)) if *kind == standard && (!standard || now == face) => part.push(*c),
+                _ => parts.push((standard, *face, (*c).into())),
             }
         }
         if backwards {
             parts.reverse();
         }
-        for (standard, part) in parts {
+        for (standard, face, part) in parts {
             if !standard {
                 for glyph in shaped(&part, backwards) {
                     match glyph {
                         Some((path, width)) => out.push(Run::Outline(path, width * size / 1000.0)),
-                        None => byte(b'?', &mut out),
+                        None => byte(b'?', face, &mut out),
                     }
                 }
             } else if backwards {
-                part.chars().rev().filter_map(|c| win_ansi_byte(mirrored(c))).for_each(|b| byte(b, &mut out));
+                part.chars().rev().filter_map(|c| win_ansi_byte(mirrored(c))).for_each(|b| byte(b, face, &mut out));
             } else {
-                part.chars().filter_map(win_ansi_byte).for_each(|b| byte(b, &mut out));
+                part.chars().filter_map(win_ansi_byte).for_each(|b| byte(b, face, &mut out));
             }
         }
     }
@@ -948,11 +1065,10 @@ impl Document {
             let object = self.file.resolve(list.array()?.get(id)?);
             let a = object.dict()?;
             let now = self.annotation(page, id, a)?;
-            Some((now.text_size, now.shape.size.0 - 2.0 * PADDING, self.text_align(a, text)))
+            Some((now.text_size, now.shape.size.0 - 2.0 * PADDING, self.text_align(a, text), now.faces))
         };
-        let Some((size, width, align)) = find() else { return vec![] };
-        let helvetica = helvetica();
-        let font = Font::new(&self.file, &helvetica);
+        let Some((size, width, align, faces)) = find() else { return vec![] };
+        let fonts = face_fonts(self);
         let mut rows = vec![];
         let mut from = 0;
         for paragraph in text.split('\n') {
@@ -960,7 +1076,7 @@ impl Document {
                 .char_indices()
                 .map(|(i, c)| (from + i, if c == '\t' { ' ' } else { c }))
                 .filter(|(_, c)| !c.is_control())
-                .map(|(i, c)| (i, c, measured(&font, c, size).1))
+                .map(|(i, c)| (i, c, measured(&fonts[Face::at(&faces, i).number()], c, size).1))
                 .collect();
             let end = from + paragraph.len();
             let backwards = is_right_to_left(paragraph);
@@ -981,6 +1097,18 @@ impl Document {
             from = end + 1;
         }
         rows
+    }
+
+    /// The faces of a text box. None if another program changed what it says since.
+    fn faces(&self, annotation: &Dict, text: &str) -> Vec<(usize, Face)> {
+        let numbers: Vec<usize> = self.file.numbers(annotation.raw("PdfrondFaces")).iter().map(|n| *n as usize).collect();
+        match numbers.split_first() {
+            Some((length, faces)) if *length == text.len() => {
+                let faces: Vec<_> = faces.chunks_exact(2).map(|f| (f[0], Face::from_number(f[1]))).collect();
+                if faces.is_sorted_by_key(|f| f.0) { Face::tidy(&faces, text.len()) } else { vec![] }
+            }
+            _ => vec![],
+        }
     }
 
     /// What was added to a page, with the topmost last. Links and form fields are not among them.
@@ -1038,6 +1166,7 @@ impl Document {
             parts: parts.collect(),
             // A drawing only grows and shrinks, and its form says nothing about how it is turned.
             shape: form.filter(|_| kind != Kind::Drawing).and_then(|f| self.shape(page, &f.dict, rect)).unwrap_or(Shape::new(rect)),
+            faces: if kind == Kind::Text { self.faces(a, &text("Contents")) } else { vec![] },
             text: text("Contents"),
             author: text("T"),
             color,
@@ -1120,14 +1249,14 @@ impl Document {
                 edit.comment_icon(&mut a, at, color);
                 a
             }
-            New::Text { shape, text, size, color } => {
+            New::Text { shape, text, faces, size, color } => {
                 let mut a = edit.base("FreeText", color);
                 // That would be its background.
                 a.0.remove("C");
                 if !shape.is_valid() || !(1.0..1000.0).contains(&size) {
                     return Err(invalid());
                 }
-                edit.text(&mut a, shape, text, size, color);
+                edit.text(&mut a, shape, text, faces, size, color);
                 a
             }
             New::Drawing { strokes, width, color } => {
@@ -1160,16 +1289,15 @@ impl Document {
         let mut a = object.dict().ok_or_else(missing)?.clone();
         let now = self.annotation(edit.page, id, &a).ok_or_else(missing)?;
         // The text of a box is also how it looks.
-        let text_only = matches!(change, Change::Text(_)) && now.kind != Kind::Text;
+        let text_only = matches!(change, Change::Text(_) | Change::Styled(..)) && now.kind != Kind::Text;
         if if text_only { now.fixed_text } else { now.locked } {
             return Err(Error("the file does not allow it".into()));
         }
         // Boxes of other programs can be a little too narrow for this font and margin.
         let roomy = || {
             let mut shape = now.shape;
-            let font = helvetica();
             for _ in 0..20 {
-                let lines = lay_out(self, &font, &now.text, now.text_size, shape.size.0 - 2.0 * PADDING);
+                let lines = lay_out_faces(self, &now.faces, &now.text, now.text_size, shape.size.0 - 2.0 * PADDING);
                 if lines.len() as f32 * now.text_size <= now.shape.size.1 {
                     return shape;
                 }
@@ -1180,14 +1308,17 @@ impl Document {
             now.shape
         };
         match change {
-            Change::Text(text) if now.kind == Kind::Text => edit.text(&mut a, roomy(), text, now.text_size, now.color),
+            Change::Text(text) if now.kind == Kind::Text => {
+                edit.text(&mut a, roomy(), text, &[(0, Face::at(&now.faces, 0))], now.text_size, now.color)
+            }
+            Change::Styled(text, faces) if now.kind == Kind::Text => edit.text(&mut a, roomy(), text, faces, now.text_size, now.color),
             Change::Text(text) => {
                 a.0.insert("Contents".into(), string(text));
                 // The same with formatting, which would win over the new text.
                 a.0.remove("RC");
             }
             Change::TextSize(size) if now.kind == Kind::Text && (1.0..1000.0).contains(&size) => {
-                edit.text(&mut a, roomy(), &now.text, size, now.color)
+                edit.text(&mut a, roomy(), &now.text, &now.faces, size, now.color)
             }
             Change::Width(width) if now.kind == Kind::Drawing => {
                 let strokes = self.strokes(edit.page, &a).0;
@@ -1201,7 +1332,7 @@ impl Document {
                     a.0.insert("C".into(), numbers(fraction(color)));
                 }
                 match now.kind {
-                    Kind::Text => edit.text(&mut a, roomy(), &now.text, now.text_size, color),
+                    Kind::Text => edit.text(&mut a, roomy(), &now.text, &now.faces, now.text_size, color),
                     Kind::Mark(mark) => {
                         // As they are, since they can be slanted.
                         let quads = self.file.numbers(a.raw("QuadPoints"));
@@ -1255,7 +1386,7 @@ impl Document {
                     return Err(Error("it has no size".into()));
                 }
                 match now.kind {
-                    Kind::Text => edit.text(&mut a, shape, &now.text, now.text_size, now.color),
+                    Kind::Text => edit.text(&mut a, shape, &now.text, &now.faces, now.text_size, now.color),
                     Kind::Drawing => {
                         let (mut strokes, width) = self.strokes(edit.page, &a);
                         if !can_draw(&strokes, width) {
@@ -1507,11 +1638,41 @@ mod tests {
     }
 
     #[test]
+    fn faces_stay_with_their_text() {
+        let bold = Face { bold: true, ..Face::default() };
+        let mono = Face { family: Family::Mono, bold: false, italic: true };
+        assert_eq!(Face::tidy(&[(0, Face::default()), (3, bold), (3, mono), (5, mono), (9, bold)], 9), [(3, mono)]);
+        let faces = Face::set(&[], 2..5, 9, |f| Face { bold: true, ..f });
+        assert_eq!(faces, [(2, bold), (5, Face::default())]);
+        assert_eq!(Face::set(&faces, 0..9, 9, |f| Face { bold: false, ..f }), []);
+        for n in 0..Face::COUNT {
+            assert_eq!(Face::from_number(n).number(), n);
+        }
+
+        let shape = Shape { center: (100.0, 50.0), size: (160.0, 10.0), ..Shape::new([0.0; 4]) };
+        let text = "Some bold and mono words that need lines";
+        let faces = [(5, bold), (9, Face::default()), (14, mono)];
+        let (page, id) = blank(0).annotate(0, New::Text { shape, text, faces: &faces, size: 10.0, color: RED }).unwrap();
+        let added = page.annotations(0).remove(id);
+        assert_eq!((added.text.as_str(), added.faces.as_slice()), (text, &faces[..]));
+        assert_eq!(page.page_text(0).slice(0..usize::MAX).split_whitespace().collect::<Vec<_>>().join(" "), text);
+        // Bold is wider, and a cursor has to know.
+        let places = |p: &Document| p.text_rows(0, id, text)[0].places[9].1;
+        let plain = page.change_annotation(0, id, Change::Styled(text, &[])).unwrap();
+        assert!(places(&page) > places(&plain) + 1.0);
+        // They survive other changes and saving, but not another program changing the text.
+        let page = page.change_annotation(0, id, Change::TextSize(12.0)).unwrap();
+        let page = Document::open(page.save()).unwrap();
+        assert_eq!(page.annotations(0)[id].faces, faces);
+    }
+
+    #[test]
     fn right_to_left_text_is_reordered() {
         // Without fonts, every other letter shows as a question mark.
         let line = |text: &str| -> String {
-            let runs = visual_line(text, first_direction(text), 10.0, &|_| 5.0);
-            runs.iter().flat_map(|r| if let Run::Text(bytes, _) = r { bytes.clone() } else { vec![] }).map(|b| b as char).collect()
+            let chars: Vec<(char, usize)> = text.chars().map(|c| (c, 0)).collect();
+            let runs = visual_line(&chars, first_direction(text), 10.0, &|_, _| 5.0);
+            runs.iter().flat_map(|r| if let Run::Text(bytes, ..) = r { bytes.clone() } else { vec![] }).map(|b| b as char).collect()
         };
         assert_eq!(line("\u{5d0}\u{5d1} (test) 12"), "12 (test) ??");
         assert_eq!(line("ab \u{5d0}\u{5d1}\u{5d2}!"), "ab ???!");
@@ -1616,7 +1777,7 @@ mod tests {
     fn text_boxes_wrap_and_can_change() {
         for rotate in [0, 90] {
             let shape = Shape::new([20.0, 30.0, 100.0, 40.0]);
-            let new = New::Text { shape, text: "Several words that need more lines\nl\u{e9}t \u{20ac}5", size: 10.0, color: RED };
+            let new = New::Text { shape, text: "Several words that need more lines\nl\u{e9}t \u{20ac}5", faces: &[], size: 10.0, color: RED };
             let (page, id) = blank(rotate).annotate(0, new).unwrap();
             let page = Document::open(page.save()).unwrap();
             let added = page.annotations(0).remove(id);
@@ -1639,7 +1800,7 @@ mod tests {
     fn knows_where_characters_are() {
         let shape = Shape { angle: 30.0, ..Shape::new([20.0, 30.0, 100.0, 40.0]) };
         let text = "Several words that\n\nl\u{e9}t ";
-        let (page, id) = blank(0).annotate(0, New::Text { shape, text, size: 10.0, color: RED }).unwrap();
+        let (page, id) = blank(0).annotate(0, New::Text { shape, text, faces: &[], size: 10.0, color: RED }).unwrap();
         let rows = page.text_rows(0, id, text);
         // As many as there are lines on the page.
         let high = page.annotations(0)[id].shape.size.1;

@@ -34,7 +34,8 @@ In this order. Finished ones are ticked, and removed with the next release.
   moves what is chosen, and selects text after staying on it.
 - [x] The toolbar without the logo, with a line between the page and the zoom. A dot beside the size of the pen, as thick as the line.
 - [ ] v0.1.1 with everything above (the version is set; new screenshots are in `docs`, and have to go to the website too)
-- [ ] Text boxes: other fonts, bold and italic, also for only the selected part
+- [x] Text boxes: other fonts, bold and italic, also for only the selected part. The fonts are those that every PDF viewer has.
+- [x] The sidebar glides to the page in view. The title is edited in place. No page number or zoom without a document.
 - [ ] Huge images: read them a strip at a time and shrink them on the way, so that only what is shown is in memory (`issue19517`)
 - [ ] Signing the installers: SignPath for Windows and an Apple developer account, both of which need the owner of the project
 - [ ] Rename the local folder to `pdfrond`
@@ -178,9 +179,8 @@ See [README.md](README.md#releasing). The web version goes to GitHub Pages, whic
 ## Testing
 
 - `scripts/licences.py` writes the licences that the About panel shows. To be run when dependencies change.
+- `--profile fast` builds much quicker after small changes than `--release`, and runs nearly as fast.
 - `cargo test -p pdfrond-pdf` and `cargo test -p pdfrond-app`
-- On macOS, building needs the Metal toolchain of Xcode (`xcodebuild -downloadComponent MetalToolchain`). Without it, add
-  `--features pdfrond-app/runtime-shaders`, which compiles the shaders when the app starts.
 - `scripts/test-macos.swift` tries the app on macOS with real keys. It is made for GitHub Actions, as it types into whatever is in front.
 - `scripts/test-desktop.py` drives the desktop app in a private GNOME session (`scripts/desktop.py`).
 - `cargo run --release -p pdfrond-bench -- corpus corpus` renders the 2,031 test PDFs and compares them.
