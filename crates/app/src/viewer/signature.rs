@@ -171,12 +171,18 @@ fn remove_paper(picture: &mut image::RgbaImage) {
     }
 }
 
-fn on_pad(at: Point<Pixels>, pad: &Cell<Point<Pixels>>) -> Spot {
+/// `scale` is how large the pad is shown.
+fn on_pad(at: Point<Pixels>, pad: &Cell<Point<Pixels>>, scale: f32) -> Spot {
     let p = at - pad.get();
-    (f32::from(p.x).clamp(0.0, PAD.0), f32::from(p.y).clamp(0.0, PAD.1))
+    ((f32::from(p.x) / scale).clamp(0.0, PAD.0), (f32::from(p.y) / scale).clamp(0.0, PAD.1))
 }
 
 impl Viewer {
+    /// The pad is smaller where it does not fit, such as on a phone.
+    fn pad_scale(&self) -> f32 {
+        ((self.content.0 - 56.0) / PAD.0).clamp(0.3, 1.0)
+    }
+
     pub(super) fn sign(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.document.is_none() {
             return;
@@ -272,8 +278,9 @@ impl Viewer {
     }
 
     fn draw_signature(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let scale = self.pad_scale();
         let Some(signing) = &mut self.signing else { return };
-        let p = on_pad(e.position, &signing.pad);
+        let p = on_pad(e.position, &signing.pad, scale);
         if let Some(Signature::Drawn(strokes)) = &mut signing.new
             && let Some(stroke) = strokes.last_mut()
             && stroke.last().is_none_or(|l| (l.0 - p.0).hypot(l.1 - p.1) > 1.5)
@@ -303,7 +310,7 @@ impl Viewer {
 
     pub(super) fn signature_panel(&self, t: Theme, cx: &mut Context<Self>) -> Option<Div> {
         let signing = self.signing.as_ref()?;
-        let panel = Self::panel(t).w(px(PAD.0 + 40.0));
+        let panel = Self::panel(t).w(px(PAD.0 * self.pad_scale() + 40.0));
         let panel = match &signing.new {
             Some(new) => self.new_signature(signing, new, panel, t, cx),
             None => self.saved_signatures(signing, panel, t, cx),
@@ -412,7 +419,7 @@ impl Viewer {
     }
 
     fn new_signature(&self, signing: &Signing, new: &Signature, panel: Div, t: Theme, cx: &mut Context<Self>) -> Div {
-        let blank = new.is_blank();
+        let (blank, k) = (new.is_blank(), self.pad_scale());
         let hint = |text: &'static str| {
             div().size_full().flex().items_center().justify_center().child(div().text_color(black().opacity(0.45)).child(text)).into_any_element()
         };
@@ -425,9 +432,9 @@ impl Viewer {
             Signature::Drawn(_) if blank => hint("Draw your signature here"),
             Signature::Drawn(strokes) => {
                 let strokes = strokes.clone();
-                lines(move |at| strokes.iter().map(|s| s.iter().map(|p| at(*p)).collect()).collect(), PEN, markup::color(INK))
+                lines(move |at| strokes.iter().map(|s| s.iter().map(|p| at((p.0 * k, p.1 * k))).collect()).collect(), PEN * k, markup::color(INK))
             }
-            picture => picture.draw(PAD),
+            picture => picture.draw((PAD.0 * k, PAD.1 * k)),
         };
         let pad = signing.pad.clone();
         let draws = !signing.by_picture;
@@ -435,8 +442,8 @@ impl Viewer {
         let area = div()
             .id("signature")
             .relative()
-            .w(px(PAD.0))
-            .h(px(PAD.1))
+            .w(px(PAD.0 * k))
+            .h(px(PAD.1 * k))
             .rounded(px(6.0))
             .overflow_hidden()
             .bg(white())
@@ -446,9 +453,10 @@ impl Viewer {
             .child(canvas(move |area, _, _| pad.set(area.origin), |_, _, _, _| ()).absolute().size_full())
             .child(shown)
             .when(draws, |d| {
-                d.on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                d.child(crate::touch::handle(crate::touch::Hold::Touch, |_, _| true)).on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                    let scale = this.pad_scale();
                     let Some(signing) = &mut this.signing else { return };
-                    let p = on_pad(e.position, &signing.pad);
+                    let p = on_pad(e.position, &signing.pad, scale);
                     if let Some(Signature::Drawn(strokes)) = &mut signing.new {
                         strokes.push(vec![p]);
                         signing.drawing = true;

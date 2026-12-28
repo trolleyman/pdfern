@@ -12,6 +12,7 @@ mod ocr;
 mod platform;
 mod settings;
 mod style;
+mod touch;
 mod viewer;
 
 use gpui::*;
@@ -27,7 +28,7 @@ fn start_app(file: Option<Result<Chosen, SharedString>>, bench: bool, cx: &mut A
     let bounds = Bounds::centered(None, size(px(1400.0), px(900.0)), cx);
     let mut options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
-        window_min_size: Some(size(px(900.0), px(400.0))),
+        window_min_size: Some(size(px(360.0), px(400.0))),
         titlebar: Some(TitlebarOptions { title: Some("PDFrond".into()), ..Default::default() }),
         app_id: Some("pdfrond".into()),
         // Used where the system can draw the title bar. GNOME on Wayland can not, and `frame` does it instead.
@@ -50,6 +51,15 @@ fn start_app(file: Option<Result<Chosen, SharedString>>, bench: bool, cx: &mut A
             #[cfg(target_family = "wasm")]
             {
                 let (this, window) = (cx.entity(), window.to_async(cx));
+                platform::on_two_fingers({
+                    let (this, window) = (this.clone(), window.clone());
+                    move |x, y, dx, dy, larger| {
+                        let this = this.clone();
+                        let _ = window.clone().update(|_, cx| {
+                            this.update(cx, |v, cx| v.two_fingers(point(px(x), px(y)), point(px(dx), px(dy)), larger, cx))
+                        });
+                    }
+                });
                 platform::on_drop(move |name, data| {
                     let this = this.clone();
                     let _ = window.clone().update(|window, cx| {

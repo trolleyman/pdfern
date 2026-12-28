@@ -159,6 +159,7 @@ impl Viewer {
                 .w(px(SQUARE.0))
                 .h(px(h))
                 .cursor(CursorStyle::Crosshair)
+                .child(crate::touch::handle(crate::touch::Hold::Touch, |_, _| true))
                 .child(canvas(move |area, _, _| place.set(area.origin), |_, _, _, _| ()).absolute().size_full())
                 .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, _, cx| {
                     if let Some(picker) = &mut this.markup.picker {

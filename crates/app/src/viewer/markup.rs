@@ -22,6 +22,8 @@ const TEXT_FONT: &str = if cfg!(target_os = "macos") {
 /// How close the mouse has to be to a handle, and how far the one for turning is from the frame, in window pixels.
 const REACH: f32 = 9.0;
 const KNOB: f32 = 24.0;
+/// The largest that the dot beside the size of the pen gets.
+const DOT: f32 = 24.0;
 /// Strokes this soon after each other are one drawing.
 const PAUSE: Duration = Duration::from_millis(1200);
 
@@ -993,6 +995,39 @@ impl Viewer {
         self.handles(a).iter().find(|side| near(self.on_view(page, Self::handle_place(a, **side)))).map(|side| Some(*side))
     }
 
+    /// Whether the mouse is on a handle of what is chosen, or else on the thing itself.
+    pub(super) fn finger_on_chosen(&mut self) -> Option<bool> {
+        let (page, a) = self.chosen()?;
+        if self.held_part(page, &a).is_some() {
+            return Some(true);
+        }
+        let (on, x, y) = self.point_on_page(self.mouse);
+        (self.markup.draft.is_none() && on == page && a.contains((x, y))).then_some(false)
+    }
+
+    /// Gives up what a finger began, as a second one came to zoom.
+    pub(super) fn drop_drag(&mut self, cx: &mut Context<Self>) {
+        let was = self.drag.take();
+        if let Some(Action::Draw) = self.markup.action.take()
+            && let Some((_, strokes, changed)) = &mut self.markup.strokes
+        {
+            strokes.pop();
+            *changed += 1;
+            if strokes.is_empty() {
+                self.markup.strokes = None;
+            }
+        }
+        match was {
+            Some(Drag::Markup) => self.abandon(cx),
+            Some(Drag::Select(..)) => self.selection = None,
+            Some(Drag::Pages(..)) => {
+                self.put_pages_back(cx);
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
     /// Whether the press was for marking up rather than for selecting text or following links.
     pub(super) fn markup_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let (page, x, y) = self.point_on_page(e.position);
@@ -1753,10 +1788,17 @@ impl Viewer {
             let place = div().absolute().left(px(-20.0)).map(|d| if up { d.bottom(px(34.0)) } else { d.top(px(34.0)) });
             place.child(deferred(panel))
         });
+        // How thick the line is on the page, as it is shown now.
+        let dot = (what == Measure::Pen).then(|| {
+            let wide = px((now * self.zoom).clamp(1.0, DOT));
+            let ink = self.color_now(chosen).unwrap_or(self.markup.strong);
+            div().size(px(DOT)).mx(px(2.0)).flex_none().flex().items_center().justify_center().child(div().size(wide).rounded_full().bg(color(ink)))
+        });
         div()
             .flex()
             .items_center()
             .gap(px(2.0))
+            .children(dot)
             .child(icon_button("minus", smaller, Look::Normal, t).on_click(step(-1.0)))
             .child(div().relative().child(button).children(list))
             .child(icon_button("plus", larger, Look::Normal, t).on_click(step(1.0)))
@@ -1883,6 +1925,7 @@ impl Viewer {
             let wide = 42.0
                 + if palette.is_some() { 205.0 } else { 0.0 }
                 + if measure.is_some() { 110.0 } else { 0.0 }
+                + if measure == Some(Measure::Pen) { DOT + 6.0 } else { 0.0 }
                 + if is_cropped { 32.0 } else { 0.0 };
             let left = ((from.0 + to.0 - wide) / 2.0).min(self.view.0 - SCROLLBAR - 8.0 - wide).max(8.0);
             let lowest = self.view.1 - if self.markup.open { 64.0 } else { 0.0 };

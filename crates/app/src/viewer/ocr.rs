@@ -150,6 +150,7 @@ impl Viewer {
         let card = div()
             // As wide with every text, so that it does not jump.
             .w(px(360.0))
+            .max_w_full()
             .pl_4()
             .pr_2()
             .py_2()
@@ -165,7 +166,7 @@ impl Viewer {
             .child(div().flex_1().flex().flex_col().gap_1().child(text).child(bar))
             .child(text_button("stop-reading", "Cancel", false, t).on_click(cx.listener(|this, _, _, cx| this.stop_recognition(cx))));
         let bottom = px(if self.markup.open { 76.0 } else { 20.0 });
-        Some(div().absolute().bottom(bottom).w_full().flex().justify_center().child(card))
+        Some(div().absolute().bottom(bottom).w_full().px_2().flex().justify_center().child(card))
     }
 }
 

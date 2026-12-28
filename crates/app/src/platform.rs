@@ -384,6 +384,58 @@ mod web {
         export function set_unsaved(unsaved) {
             window.onbeforeunload = unsaved ? (event) => event.preventDefault() : null;
         }
+        // GPUI only follows one finger. With a second one down, it is told that the first is gone, and gets neither until both are.
+        export function on_two_fingers(callback) {
+            const fingers = new Map();
+            let both = false;
+            let last = null;
+            const measure = () => {
+                const [a, b] = [...fingers.values()];
+                return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, apart: Math.max(Math.hypot(a.x - b.x, a.y - b.y), 1) };
+            };
+            const listen = (name, act) => addEventListener(name, (event) => {
+                if (event.pointerType !== "touch" || event.passed_on) return;
+                if (act(event)) {
+                    event.stopImmediatePropagation();
+                    event.preventDefault();
+                }
+            }, { capture: true, passive: false });
+            listen("pointerdown", (event) => {
+                if (event.target.tagName !== "CANVAS") return false;
+                fingers.set(event.pointerId, { x: event.clientX, y: event.clientY, target: event.target });
+                if (fingers.size < 2) return both;
+                if (!both) {
+                    both = true;
+                    const [id, first] = fingers.entries().next().value;
+                    const gone = new PointerEvent("pointercancel", {
+                        pointerId: id, pointerType: "touch", clientX: first.x, clientY: first.y, bubbles: true });
+                    gone.passed_on = true;
+                    first.target.dispatchEvent(gone);
+                }
+                last = fingers.size === 2 ? measure() : null;
+                return true;
+            });
+            listen("pointermove", (event) => {
+                const finger = fingers.get(event.pointerId);
+                if (!finger) return false;
+                [finger.x, finger.y] = [event.clientX, event.clientY];
+                if (both && fingers.size === 2) {
+                    const now = measure();
+                    if (last) callback(now.x, now.y, now.x - last.x, now.y - last.y, now.apart / last.apart);
+                    last = now;
+                }
+                return both;
+            });
+            const up = (event) => {
+                fingers.delete(event.pointerId);
+                last = null;
+                const was = both;
+                if (!fingers.size) both = false;
+                return was;
+            };
+            listen("pointerup", up);
+            listen("pointercancel", up);
+        }
         export function on_file_drop(callback) {
             addEventListener("drop", async (event) => {
                 const file = event.dataTransfer?.files[0];
@@ -400,6 +452,8 @@ mod web {
         /// Whether the browser should ask before leaving the page.
         pub fn set_unsaved(unsaved: bool);
         fn on_file_drop(callback: &Closure<dyn FnMut(String, Vec<u8>)>);
+        #[wasm_bindgen(js_name = on_two_fingers)]
+        fn listen_to_two_fingers(callback: &Closure<dyn FnMut(f32, f32, f32, f32, f32)>);
     }
 
     pub fn folder(_: &Path) -> Option<PathBuf> {
@@ -447,6 +501,13 @@ mod web {
     ) -> Task<Result<Option<Saved>, SharedString>> {
         save_file(&name, &document.save());
         Task::ready(Ok(Some(Saved { name, path: None, stamp: None })))
+    }
+
+    /// Calls `f` for every movement of two fingers: where their middle is, how far it moved, and by how much they are further apart.
+    pub fn on_two_fingers(f: impl FnMut(f32, f32, f32, f32, f32) + 'static) {
+        let closure = Closure::new(f);
+        listen_to_two_fingers(&closure);
+        closure.forget();
     }
 
     /// Calls `f` for every file dropped on the page.

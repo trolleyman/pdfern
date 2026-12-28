@@ -399,6 +399,7 @@ impl Viewer {
     }
 
     /// Closes the window, or first asks what to do with changes.
+    #[cfg(target_os = "macos")]
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.unless_modified(After::Close, window, cx);
     }

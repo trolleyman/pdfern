@@ -170,7 +170,7 @@ impl Viewer {
             .on_click(cx.listener(move |this, _, window, cx| this.show_about(Some(back), window, cx)));
         let list = list.size_full().track_scroll(&self.licence_scroll);
         Self::panel(t)
-            .w(px((self.content.0 - 80.0).min(700.0)))
+            .w(px((self.content.0 - if self.is_small() { 16.0 } else { 80.0 }).min(700.0)))
             .child(div().flex().items_center().gap_2().ml(px(-6.0)).child(back).child(Self::panel_title(title)))
             .child(frame.bg(t.field).border_1().border_color(t.line).child(list).child(self.draw_scrollbar(List::Panel, t, cx)))
     }

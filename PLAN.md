@@ -28,9 +28,11 @@ In this order. Finished ones are ticked, and removed with the next release.
 - [x] Smooth scrolling with a mouse wheel, on by default on Linux, with a setting to switch it off
 - [x] macOS: opening files from the Finder, printing, asking about changes when it is quit from the Dock, a file chooser that knows what it is for, and the keys and menus of a Mac
 - [ ] macOS on GitHub: the unit tests, and `scripts/test-macos.swift`, which tries the app itself
-- [ ] Web: a loading screen with a bar while the app is fetched, rather than a blank page
-- [ ] Narrow windows and phones: the toolbar must not overlap (page number over the buttons at about 400 pixels), and what does not fit goes in the menu
-- [ ] Phones: no sidebar at first, and over the pages when opened. Touch: one finger scrolls, two zoom.
+- [x] Web: a loading screen with a bar while the app is fetched, rather than a blank page
+- [x] Narrow windows and phones: the toolbar must not overlap (page number over the buttons at about 400 pixels), and what does not fit goes in the menu
+- [x] Phones: no sidebar at first, and over the pages when opened. Touch: one finger scrolls, two zoom. A finger also draws, marks and
+  moves what is chosen, and selects text after staying on it.
+- [x] The toolbar without the logo, with a line between the page and the zoom. A dot beside the size of the pen, as thick as the line.
 - [ ] v0.1.1 with everything above (the version is set; new screenshots are in `docs`, and have to go to the website too)
 - [ ] Text boxes: other fonts, bold and italic, also for only the selected part
 - [ ] Huge images: read them a strip at a time and shrink them on the way, so that only what is shown is in memory (`issue19517`)
@@ -132,6 +134,7 @@ searching have been tried.
 - KDE and Windows. The installer for Windows builds, but nobody has started it, and printing only shows a message there.
 - On macOS, tried by hand on an Intel Mac with macOS 15: opening from the Finder, the choosers for files, saving, the print dialog,
   marking up, text boxes, forms, the menu bar and quitting. Not tried: a trackpad, dropping files, pasting pictures, the `.dmg` itself.
+- Touch was only tried with made-up events in Chrome, not on a phone. Text boxes and comments can not be typed in there yet for all we know.
 - In the browser: the print dialog (headless Chrome crashes when it prints any PDF), saving, and the warning about unsaved changes.
 - East Asian text without its own font uses the system's fonts, which the web build can not do.
 - On the web, text boxes and forms only show the letters of Western European languages, as browsers do not share their fonts.
@@ -163,15 +166,14 @@ searching have been tried.
   (`words.rs`), links and bookmarks (`links.rs`), and saving (`save.rs`).
 - `crates/sign`: certificates and their signatures, apart from PDF.
 - `crates/app`: the app. `viewer.rs` is the window, `viewer/edit.rs` undo and saving, `viewer/forms.rs` forms, `viewer/pages.rs` changing pages, `viewer/arrange.rs` moving what is on them, `viewer/float.rs` what is chosen and drawn by the app itself, `viewer/menu.rs` the menus, `viewer/certificate.rs` signing, `ocr.rs` recognising text, `field.rs` the text field, `platform.rs` files and printing, `macos.rs` what GPUI leaves out there,
-  `style.rs` colours and buttons, `frame.rs` the window's title bar and edges, `settings.rs` the settings, `bench.rs` the `--bench` option.
+  `style.rs` colours and buttons, `frame.rs` the window's title bar and edges, `touch.rs` dragging with a finger, `settings.rs` the settings, `bench.rs` the `--bench` option.
 - `crates/bench`: compares rendering with hayro and Poppler.
 - `crates/wasm` and `web`: the earlier plain web viewer, now replaced by `crates/app` and kept only for comparison.
 - `scripts/fetch-corpus.sh`: downloads the test PDFs, which are not in git.
 
 ## Releasing
 
-Push a tag like `v0.1.0`. GitHub Actions then makes the installers and a draft release, and puts the web version on GitHub Pages,
-which trolleyman.org shows at `/pdfrond/`. The draft has to be published by hand.
+See [README.md](README.md#releasing). The web version goes to GitHub Pages, which trolleyman.org shows at `/pdfrond/`.
 
 ## Testing
 

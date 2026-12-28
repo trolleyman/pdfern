@@ -295,6 +295,8 @@ impl Viewer {
                 }))
         });
         let names = panel().w(px(130.0)).children(names);
+        // On a phone they go over the names, and there are no keys.
+        let (left, small) = ((self.content.0 - 260.0).clamp(40.0, 134.0), self.is_small());
         let entries = open.menu.and_then(|m| Some((m, all.get(m)?))).map(|(menu, (_, entries))| {
             let rows = entries.iter().enumerate().map(|(i, entry)| {
                 let Some(entry) = entry else {
@@ -304,7 +306,7 @@ impl Viewer {
                 row(("entry", i), open.entry == Some(i), can)
                     .child(svg().path(entry.icon).size(px(18.0)).flex_none().text_color(t.text))
                     .child(div().flex_1().whitespace_nowrap().child(entry.name))
-                    .children(shortcut(&*entry.action, cx).map(|keys| div().pl_4().flex_none().text_color(t.faint).child(keys)))
+                    .children(shortcut(&*entry.action, cx).filter(|_| !small).map(|keys| div().pl_4().flex_none().text_color(t.faint).child(keys)))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(Some(entry)) = menus().get(menu).and_then(|m| m.1.get(i)) {
                             this.use_entry(entry, window, cx);
@@ -312,7 +314,7 @@ impl Viewer {
                     }))
                     .into_any_element()
             });
-            panel().absolute().left(px(134.0)).top(px(ROW * menu as f32)).min_w(px(230.0)).children(rows)
+            panel().absolute().left(px(left)).top(px(ROW * menu as f32)).min_w(px(230.0)).children(rows)
         });
         Some(
             div()

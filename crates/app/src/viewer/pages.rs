@@ -341,7 +341,7 @@ impl Viewer {
 
     /// Whether the Delete key is meant for the chosen pages, which the sidebar then shows.
     pub(super) fn has_picked(&self) -> bool {
-        self.picked.active && self.sidebar && !self.show_bookmarks && !self.picked.pages.is_empty()
+        self.picked.active && self.shows_sidebar() && !self.show_bookmarks && !self.picked.pages.is_empty()
     }
 
     /// Chooses pages that came back, or lets go of all.
@@ -410,7 +410,7 @@ impl Viewer {
     }
 
     pub(super) fn over_thumbs(&self) -> bool {
-        self.document.is_some() && self.sidebar && !self.show_bookmarks && self.thumb_scroll.bounds().contains(&self.mouse)
+        self.shows_sidebar() && !self.show_bookmarks && self.thumb_scroll.bounds().contains(&self.mouse)
     }
 
     /// Where a file would go that is being dragged over the sidebar.
@@ -444,6 +444,7 @@ impl Viewer {
         let Some(gap) = self.picked.gap.take() else {
             // It was only a click.
             self.picked.pages = BTreeSet::from([page]);
+            self.done_with_sidebar();
             return self.go_to(page, cx);
         };
         if !self.over_thumbs() {
