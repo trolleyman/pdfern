@@ -45,6 +45,13 @@ fn write_dict(out: &mut Vec<u8>, dict: &Dict, style: Style) {
     for (key, value) in &dict.0 {
         write_name(out, key);
         out.push(b' ');
+        if let (Object::Str(signature), "Contents", true) = (value, &**key, dict.has("ByteRange")) {
+            // Certificate signatures are never encrypted, and other programs expect them like this.
+            out.push(b'<');
+            signature.iter().for_each(|b| out.extend(format!("{b:02X}").bytes()));
+            out.push(b'>');
+            continue;
+        }
         write_value(out, value, style);
     }
     out.extend(b">>");

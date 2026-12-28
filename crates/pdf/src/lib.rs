@@ -17,6 +17,7 @@ pub mod object;
 mod parser;
 mod save;
 mod shading;
+mod sign;
 mod tables;
 mod words;
 
@@ -26,6 +27,7 @@ pub use forms::{Fill, FormField, Input};
 pub use font::{Script, SystemFont, Wanted, set_system_fonts};
 pub use layer::Word;
 pub use links::{Bookmark, Link, Target};
+pub use sign::{NewSignature, Signature};
 pub use words::PageText;
 
 use tiny_skia::{Pixmap, Transform};
@@ -93,6 +95,11 @@ impl Document {
 
     pub fn open_with_password(data: Vec<u8>, password: &str) -> Result<Document, Error> {
         Ok(Document { file: document::File::open(data, password)?, cache: Default::default(), targets: Default::default(), completed: Default::default() })
+    }
+
+    /// Opens what was made from this document, which has the same password if there is one.
+    pub fn reopen(&self, data: Vec<u8>) -> Result<Document, Error> {
+        Self::open_with_password(data, &self.file.password)
     }
 
     /// The contents of a file with this document and its changes, locked with the same password if there was one.

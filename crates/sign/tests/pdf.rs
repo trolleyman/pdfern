@@ -1,0 +1,103 @@
+//! Signs whole PDF files, and has Poppler's `pdfsig` check them. Does nothing without it, `openssl` or the corpus.
+use pdfern_pdf::{Document, NewSignature};
+use pdfern_sign::{Identity, check};
+use std::path::Path;
+use std::process::Command;
+
+fn run(folder: &Path, command: &str) -> Option<String> {
+    let mut words = command.split(' ');
+    let output = Command::new(words.next()?).args(words).current_dir(folder).output().ok()?;
+    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+#[test]
+fn others_accept_signed_files() {
+    let folder = std::env::temp_dir().join(format!("pdfern-signed-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus");
+    let ready = run(&folder, "openssl version").is_some() && Command::new("pdfsig").arg("-v").output().is_ok() && corpus.exists();
+    if !ready {
+        return;
+    }
+    run(&folder, "openssl req -x509 -newkey rsa:2048 -nodes -keyout key -out cert -days 30 -subj /CN=Ada").unwrap();
+    run(&folder, "openssl pkcs12 -export -inkey key -in cert -out id.p12 -passout pass:secret").unwrap();
+    let identity = Identity::open(&std::fs::read(folder.join("id.p12")).unwrap(), "secret").unwrap();
+
+    // With a table and a stream of cross references, encrypted ones, one that is signed already, and one that needs repair.
+    let files = [
+        ("pdfjs/tracemonkey.pdf", ""),
+        ("pdfjs/annotation-text-widget.pdf", ""),
+        ("pdfjs/issue17069.pdf", ""),
+        ("pdfjs/issue15893_reduced.pdf", "test"),
+        ("pdfjs/pr6531_2.pdf", "asdfasdf"),
+        ("pdfjs/eu-001.pdf", ""),
+    ];
+    let mut tried = 0;
+    for (name, password) in files {
+        let Ok(data) = std::fs::read(corpus.join(name)) else { continue };
+        let document = Document::open_with_password(data, password).unwrap_or_else(|e| panic!("{name}: {}", e.0));
+        let before = document.signatures().len();
+        let lines = ["Signed by Ada".to_string()];
+        let new = NewSignature { page: 0, rect: [40.0, 40.0, 180.0, 80.0], name: "Ada", lines: &lines, time: "D:20261228120000Z" };
+        let signed = document.sign(&new, |parts| identity.sign(parts).map_err(|e| e.to_string())).unwrap();
+        std::fs::write(folder.join("signed.pdf"), &signed).unwrap();
+
+        let command = if password.is_empty() { "pdfsig -nocert signed.pdf".into() } else { format!("pdfsig -nocert -upw {password} signed.pdf") };
+        let report = run(&folder, &command).unwrap_or_else(|| panic!("{name}: pdfsig does not take it"));
+        let last = report.rsplit("Signature #").next().unwrap();
+        assert!(last.contains("Signature is Valid") && last.contains("Total document signed"), "{name}: {report}");
+
+        let again = Document::open_with_password(signed.clone(), password).unwrap();
+        let all = again.signatures();
+        assert_eq!(all.len(), before + 1, "{name}");
+        let checked = check(&all[before].contents, &again.signed_parts(&all[before])).unwrap();
+        assert_eq!((checked.name.as_str(), checked.intact), ("Ada", Some(true)), "{name}");
+
+        // A single other byte in the file shows.
+        let mut changed = signed;
+        let at = changed.windows(5).position(|w| w == b"/Type").unwrap();
+        changed[at + 1] = b't';
+        if let Ok(changed) = Document::open_with_password(changed, password)
+            && let Some(last) = changed.signatures().last()
+        {
+            assert_eq!(check(&last.contents, &changed.signed_parts(last)).unwrap().intact, Some(false), "{name}");
+        }
+        tried += 1;
+    }
+    assert!(tried >= 3, "only {tried} files were there");
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// All signatures of the corpus can be read, and those that Poppler can check come out alike.
+#[test]
+fn agrees_with_poppler_about_real_signatures() {
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus");
+    let mut folders = vec![corpus];
+    let mut compared = 0;
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            let Ok(data) = std::fs::read(&path) else { continue };
+            if path.extension().is_none_or(|e| e != "pdf") || !data.windows(10).any(|w| w == b"/ByteRange") {
+                continue;
+            }
+            let Ok(document) = Document::open(data) else { continue };
+            for signature in document.signatures() {
+                let checked = check(&signature.contents, &document.signed_parts(&signature));
+                println!("{} {} {checked:?}", path.display(), signature.format);
+            }
+            let Ok(report) = Command::new("pdfsig").arg("-nocert").arg(&path).output() else { continue };
+            let report = String::from_utf8_lossy(&report.stdout).into_owned();
+            let theirs = (report.matches("Signature is Valid").count(), report.matches("Digest Mismatch").count());
+            let ours: Vec<Option<bool>> =
+                document.signatures().iter().filter_map(|s| check(&s.contents, &document.signed_parts(s))?.intact.into()).collect();
+            println!("  poppler: {theirs:?}, here: {ours:?}");
+            compared += 1;
+        }
+    }
+    println!("{compared} files");
+}

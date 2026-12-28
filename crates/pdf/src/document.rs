@@ -43,6 +43,8 @@ pub struct File {
     pub(crate) locks: Dict,
     /// The cross references were unusable, so the file can not be added to.
     pub(crate) rebuilt: bool,
+    /// To open other versions of the same file.
+    pub(crate) password: Arc<str>,
     /// New and changed objects by number, which replace those in the file.
     pub(crate) changes: BTreeMap<u32, Object>,
     /// Objects as they are in the file.
@@ -70,6 +72,7 @@ impl File {
             crypt: None,
             locks: Dict::default(),
             rebuilt: false,
+            password: password.into(),
             changes: BTreeMap::new(),
             cache: Default::default(),
             unpacked: Default::default(),
@@ -494,7 +497,12 @@ impl File {
         if matches!(self.trailer.raw("Encrypt"), Object::Ref(n, _) if *n == num) {
             return object;
         }
-        let object = crypt.strings(num, generation, object);
+        // Certificate signatures are never encrypted.
+        let signature = object.dict().filter(|d| d.has("ByteRange")).map(|d| d.raw("Contents").clone());
+        let mut object = crypt.strings(num, generation, object);
+        if let (Some(signature @ Object::Str(_)), Object::Dict(dict)) = (signature, &mut object) {
+            Arc::make_mut(dict).0.insert("Contents".into(), signature);
+        }
         let Object::Stream(s) = &object else { return object };
         let Some(data) = crypt.stream(num, generation, &s.dict, self.bytes(s)) else { return object };
         Object::Stream(Stream { dict: s.dict.clone(), data: Data::Owned(data.into()) }.into())

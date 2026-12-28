@@ -1,0 +1,296 @@
+//! Certificate signatures: finding those in a file, and adding one. Making and checking the signature itself is up to others.
+use crate::annotate::{Run, compressed, dict, draw_outline, fraction, lay_out, name, numbers, string};
+use crate::links::{decode_text, displayed};
+use crate::object::{Dict, Object};
+use crate::{Document, Error, page_transform};
+use std::fmt::Write;
+use std::sync::Arc;
+
+/// A signature in the file, as it was opened.
+pub struct Signature {
+    /// The page and place that show it, if any.
+    pub place: Option<(usize, [f32; 4])>,
+    /// The signature itself, in the format CMS.
+    pub contents: Vec<u8>,
+    /// The parts of the file that were signed.
+    ranges: Vec<std::ops::Range<usize>>,
+    /// The file goes on after what was signed.
+    pub is_followed: bool,
+    /// When, if it says so, as the file has it: `D:20261228120000Z`.
+    pub time: String,
+    pub reason: String,
+    /// The kind of the signature is not the usual one.
+    pub format: String,
+}
+
+/// What a new signature says, and where it goes.
+pub struct NewSignature<'a> {
+    pub page: usize,
+    /// On the displayed page.
+    pub rect: [f32; 4],
+    pub name: &'a str,
+    pub lines: &'a [String],
+    /// As `D:20261228120000Z`.
+    pub time: &'a str,
+}
+
+/// Room for the signature with its certificates. The file can not make more once it is signed.
+const ROOM: usize = 24 * 1024;
+
+impl Document {
+    pub fn signatures(&self) -> Vec<Signature> {
+        let root = self.file.get(&self.file.trailer, "Root");
+        let form = root.dict().map(|r| self.file.get(r, "AcroForm")).unwrap_or_default();
+        let fields = form.dict().map(|f| self.file.get(f, "Fields")).unwrap_or_default();
+        let mut found = vec![];
+        let mut queue: Vec<(Object, usize)> = fields.array().unwrap_or_default().iter().rev().map(|f| (f.clone(), 0)).collect();
+        let mut seen = 0;
+        while let Some((field, depth)) = queue.pop() {
+            seen += 1;
+            if seen > 100_000 {
+                break;
+            }
+            let object = self.file.resolve(&field);
+            let Some(dict) = object.dict() else { continue };
+            if depth < 32 {
+                queue.extend(self.file.get(dict, "Kids").array().unwrap_or_default().iter().rev().map(|k| (k.clone(), depth + 1)));
+            }
+            if self.file.get(dict, "FT").name() == Some("Sig")
+                && let Some(value) = self.file.get(dict, "V").dict()
+            {
+                found.push(self.signature(&field, value));
+            }
+        }
+        found
+    }
+
+    fn signature(&self, field: &Object, value: &Dict) -> Signature {
+        let data = &self.file.data;
+        let numbers: Vec<usize> =
+            self.file.numbers(value.raw("ByteRange")).iter().map(|v| if *v >= 0.0 { *v as usize } else { usize::MAX }).collect();
+        let ranges: Vec<_> = numbers.chunks_exact(2).map(|r| r[0]..r[0].saturating_add(r[1])).collect();
+        // The usual two parts, around the signature itself. Anything else could hide something.
+        let sound = ranges.len() == 2 && ranges[0].start == 0 && ranges[0].end < ranges[1].start && ranges[1].end <= data.len();
+        let sound = sound && {
+            let gap = data[ranges[0].end..ranges[1].start].trim_ascii();
+            gap.starts_with(b"<") && gap.ends_with(b">")
+        };
+        // Then nothing in the file is what was signed.
+        let ranges = if sound { ranges } else { vec![] };
+        let place = self.file.pages.iter().enumerate().find_map(|(i, page)| {
+            let list = self.file.get(&page.dict, "Annots");
+            let here = |a: &Object| match (a, field) {
+                (Object::Ref(a, _), Object::Ref(b, _)) => {
+                    a == b || self.file.object(*a).dict().is_some_and(|d| matches!(d.raw("Parent"), Object::Ref(p, _) if p == b))
+                }
+                _ => false,
+            };
+            let widget = list.array()?.iter().find(|a| here(a))?;
+            let rect = displayed(page, &self.file.numbers(self.file.resolve(widget).dict()?.raw("Rect")))?;
+            (rect[2] - rect[0] > 1.0 && rect[3] - rect[1] > 1.0).then_some((i, rect))
+        });
+        let text = |key: &str| decode_text(self.file.get(value, key).str().unwrap_or_default());
+        Signature {
+            place,
+            contents: self.file.get(value, "Contents").str().unwrap_or_default().to_vec(),
+            is_followed: ranges.last().is_none_or(|r| !data[r.end..].trim_ascii().is_empty()),
+            ranges,
+            time: text("M"),
+            reason: text("Reason"),
+            format: self.file.get(value, "SubFilter").name().unwrap_or_default().to_string(),
+        }
+    }
+
+    /// The parts of the file that a signature is about.
+    pub fn signed_parts(&self, signature: &Signature) -> Vec<&[u8]> {
+        signature.ranges.iter().map(|r| &self.file.data[r.clone()]).collect()
+    }
+
+    /// The contents of a file with this document and a new signature. `sign` gets the parts to sign.
+    pub fn sign(&self, new: &NewSignature, sign: impl FnOnce(&[&[u8]]) -> Result<Vec<u8>, String>) -> Result<Vec<u8>, Error> {
+        let page = self.file.pages.get(new.page).ok_or_else(|| Error("no such page".into()))?;
+        let num = page.num.ok_or_else(|| Error("this page is not an object of its own".into()))?;
+        let Object::Ref(root, _) = *self.file.trailer.raw("Root") else { return Err(Error("the file is damaged".into())) };
+        let mut catalog = self.file.object(root).dict().cloned().ok_or_else(|| Error("the file is damaged".into()))?;
+        let mut changes = vec![];
+        let mut add = |object: Object| {
+            let num = self.file.fresh_number();
+            changes.push((num, object));
+            num
+        };
+
+        // Large numbers and zeros keep the places that are filled in later.
+        let hole = Object::Int(HOLE);
+        let value = dict([
+            ("Type", name("Sig")),
+            ("Filter", name("Adobe.PPKLite")),
+            ("SubFilter", name("adbe.pkcs7.detached")),
+            ("ByteRange", Object::Array(Arc::new(vec![Object::Int(0), hole.clone(), hole.clone(), hole]))),
+            ("Contents", Object::Str(vec![0; ROOM].into())),
+            ("Name", string(new.name)),
+            ("M", string(new.time)),
+        ]);
+        let value = add(Object::Dict(value.into()));
+        let font = add(Object::Dict(
+            dict([
+                ("Type", name("Font")),
+                ("Subtype", name("Type1")),
+                ("BaseFont", name("Helvetica")),
+                ("Encoding", name("WinAnsiEncoding")),
+            ])
+            .into(),
+        ));
+        let (w, h) = (new.rect[2] - new.rect[0], new.rect[3] - new.rect[1]);
+        let sound = new.rect.iter().all(|v| v.is_finite() && v.abs() < 1e6) && w > 1.0 && h > 1.0;
+        if !sound {
+            return Err(Error("the place for the signature is too small".into()));
+        }
+        // Upright on the displayed page, also if that is turned.
+        let (sin, cos) = (page.rotate as f32).to_radians().sin_cos();
+        let form = dict([
+            ("Type", name("XObject")),
+            ("Subtype", name("Form")),
+            ("BBox", numbers([0.0, 0.0, w, h])),
+            ("Matrix", numbers([cos, sin, -sin, cos, 0.0, 0.0])),
+            (
+                "Resources",
+                Object::Dict(Arc::new(dict([("Font", Object::Dict(Arc::new(dict([("F", Object::Ref(font, 0))]))))]))),
+            ),
+        ]);
+        let form = add(compressed(form, self.signature_look(new.lines, w, h).as_bytes()));
+        let back = page_transform(page, 1.0).invert().ok_or_else(|| Error("the page has no size".into()))?;
+        let corners = [(new.rect[0], new.rect[1]), (new.rect[2], new.rect[3])].map(|p| crate::annotate::apply(back, p));
+        let [a, b] = corners;
+        let rect = [a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)];
+
+        let form_dict = self.file.get(&catalog, "AcroForm").dict().cloned().unwrap_or_default();
+        let mut fields = self.file.get(&form_dict, "Fields").array().unwrap_or_default().to_vec();
+        let names: Vec<String> = fields
+            .iter()
+            .filter_map(|f| Some(decode_text(self.file.get(self.file.resolve(f).dict()?, "T").str()?)))
+            .collect();
+        let title = (1..).map(|i| format!("Signature{i}")).find(|t| !names.contains(t)).unwrap_or_default();
+        let widget = dict([
+            ("Type", name("Annot")),
+            ("Subtype", name("Widget")),
+            ("FT", name("Sig")),
+            ("T", string(&title)),
+            // Printed, and not to be moved.
+            ("F", Object::Int(4 + 128)),
+            ("Rect", numbers(rect)),
+            ("P", Object::Ref(num, self.file.generation(num))),
+            ("V", Object::Ref(value, 0)),
+            ("AP", Object::Dict(Arc::new(dict([("N", Object::Ref(form, 0))])))),
+        ]);
+        let widget = Object::Ref(add(Object::Dict(widget.into())), 0);
+
+        let mut list = self.file.get(&page.dict, "Annots").array().unwrap_or_default().to_vec();
+        list.push(widget.clone());
+        let mut new_page = (*page.dict).clone();
+        new_page.0.insert("Annots".into(), Object::Array(list.into()));
+        changes.push((num, Object::Dict(new_page.into())));
+        fields.push(widget);
+        let mut form_dict = form_dict;
+        form_dict.0.insert("Fields".into(), Object::Array(fields.into()));
+        // There are signatures, and the file may only be added to.
+        form_dict.0.insert("SigFlags".into(), Object::Int(3));
+        match catalog.raw("AcroForm") {
+            Object::Ref(num, _) => changes.push((*num, Object::Dict(form_dict.into()))),
+            _ => {
+                catalog.0.insert("AcroForm".into(), Object::Dict(form_dict.into()));
+                changes.push((root, Object::Dict(catalog.into())));
+            }
+        }
+
+        let mut file = self.with(changes).save();
+        let damaged = || Error("the signature found no place".into());
+        // The last one, as earlier signatures are in the file too.
+        let zeros = [&b"<"[..], &vec![b'0'; 2 * ROOM], b">"].concat();
+        let start = file.windows(zeros.len()).rposition(|w| w == zeros).ok_or_else(damaged)?;
+        let end = start + zeros.len();
+        let hole = format!("[0 {HOLE} {HOLE} {HOLE}]");
+        let range = file.windows(hole.len()).rposition(|w| w == hole.as_bytes()).ok_or_else(damaged)?;
+        let filled = format!("[0 {start} {end} {}]", file.len() - end);
+        file[range..range + hole.len()].copy_from_slice(format!("{filled:<width$}", width = hole.len()).as_bytes());
+        let signature = sign(&[&file[..start], &file[end..]]).map_err(Error)?;
+        if signature.len() > ROOM {
+            return Err(Error("the certificates are too large".into()));
+        }
+        let hex = signature.iter().fold(String::with_capacity(2 * signature.len()), |mut hex, b| {
+            let _ = write!(hex, "{b:02X}");
+            hex
+        });
+        file[start + 1..start + 1 + hex.len()].copy_from_slice(hex.as_bytes());
+        Ok(file)
+    }
+
+    /// The text of a signature, as large as fits, with a line around it.
+    fn signature_look(&self, lines: &[String], w: f32, h: f32) -> String {
+        let font = dict([
+            ("Type", name("Font")),
+            ("Subtype", name("Type1")),
+            ("BaseFont", name("Helvetica")),
+            ("Encoding", name("WinAnsiEncoding")),
+        ]);
+        const EDGE: f32 = 5.0;
+        let laid = |size: f32| -> Vec<Vec<Run>> {
+            lines.iter().map(|l| lay_out(self, &font, l, size, f32::MAX).into_iter().next().unwrap_or_default()).collect()
+        };
+        let long = |lines: &[Vec<Run>]| lines.iter().map(|l| l.iter().map(Run::width).sum::<f32>()).fold(0.0, f32::max);
+        let one = long(&laid(1.0)).max(0.01);
+        let size = ((w - 2.0 * EDGE) / one).min((h - 2.0 * EDGE) / (lines.len().max(1) as f32 * 1.25)).clamp(1.0, 14.0);
+        let [r, g, b] = fraction([90, 90, 90]);
+        let mut out = format!("{r:.3} {g:.3} {b:.3} RG 0.75 w 0.375 0.375 {:.3} {:.3} re S\n0 g\n", w - 0.75, h - 0.75);
+        let mut y = (h + lines.len() as f32 * size * 1.25) / 2.0 - size;
+        for line in laid(size) {
+            let mut x = EDGE;
+            for run in line {
+                match &run {
+                    Run::Text(bytes, _) => {
+                        let hex: String = bytes.iter().map(|b| format!("{b:02X}")).collect();
+                        let _ = writeln!(out, "BT /F {size:.3} Tf {x:.3} {y:.3} Td <{hex}> Tj ET");
+                    }
+                    Run::Outline(path, _) => draw_outline(&mut out, path, size / 1000.0, x, y),
+                }
+                x += run.width();
+            }
+            y -= size * 1.25;
+        }
+        out
+    }
+}
+
+/// As many digits as a place in a file can have.
+const HOLE: i64 = 9_999_999_999;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signs_all_but_the_signature() {
+        let file = "%PDF-1.7\n1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj 2 0 obj <</Type/Pages/Count 1/Kids[3 0 R]>> endobj\n\
+             3 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 300 200]/Rotate 90>> endobj\ntrailer <</Root 1 0 R/Size 4>>";
+        let page = Document::open(file.as_bytes().to_vec()).unwrap();
+        let lines = ["Signed by Ada".to_string(), "28 December 2026".to_string()];
+        let new = NewSignature { page: 0, rect: [20.0, 30.0, 140.0, 70.0], name: "Ada", lines: &lines, time: "D:20261228120000Z" };
+        let mut seen = vec![];
+        let sign = |parts: &[&[u8]]| {
+            seen = parts.concat();
+            Ok(vec![0x30, 0xAB])
+        };
+        let signed = page.sign(&new, sign).unwrap();
+        let signed = Document::open(signed).unwrap();
+        let found = signed.signatures().remove(0);
+        assert_eq!(signed.signed_parts(&found).concat(), seen);
+        assert!(found.contents.starts_with(&[0x30, 0xAB]) && !found.is_followed && found.time == new.time);
+        let (page, rect) = found.place.unwrap();
+        assert!(page == 0 && rect.iter().zip(new.rect).all(|(a, b)| (a - b).abs() < 0.1));
+        // A second one leaves the first as it is.
+        let twice = Document::open(signed.sign(&new, |_| Ok(vec![0x30, 0xCD])).unwrap()).unwrap();
+        let all = twice.signatures();
+        assert_eq!(all.len(), 2);
+        assert_eq!(twice.signed_parts(&all[0]).concat(), seen);
+        assert!(all[0].is_followed && !all[1].is_followed);
+    }
+}
