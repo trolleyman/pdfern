@@ -2,7 +2,31 @@
 
 What is done, what comes next, and why things are the way they are. For what PDFrond is, see [README.md](README.md).
 
-**Status (28 December 2026): steps 1 to 8 of 10 are finished on Linux.** Step 9 is being worked on.
+**Status (28 December 2026): steps 1 to 9 are finished on Linux, and v0.1.0 is released.** Next is the list below.
+
+## Being worked on
+
+In this order. Finished ones are ticked, and removed with the next release.
+
+- [x] Text boxes: one way of editing, in the box itself at its angle and size, with the handles and the bar there while typing
+- [x] What is dragged and its frame move together
+- [x] The bar beside something stays still while it is used, and has a list of sizes that also takes any number
+- [x] The colour picker opens at its bar, and colours change while dragging in it, as one step to undo
+- [x] Colours and sizes show above the tools, only for tools that have them. Pen size.
+- [x] The comment tool stays on. Ctrl+Z in the signature box takes back a line.
+- [x] The message and the page controls are in the middle of the pages. The picture chooser starts with pictures only.
+- [x] About: licence below the version, back at the top left, scroll bars. A document panel for the title, file, pages and scans.
+- [x] Save as in the toolbar, and lines between groups of tools
+- [x] A burger button with File, Edit, View, Go and Help, also opened by Alt; the same as a real menu bar on macOS
+- [x] The logo at the top left, which opens About. A cog for the settings.
+- [x] Icons in the menu of a page
+- [x] Text recognition out of the toolbar, and greyed out when no page is a scan
+- [ ] A review of all of this, then v0.1.1
+- [ ] Plan, to be agreed before building: the signature box, with several signatures, and apart from signing with a certificate
+- [ ] Plan, to be agreed before building: dragging several pages, which go into the stack with a number at the mouse and are hidden until dropped
+- [ ] Text boxes: other fonts, bold and italic, also for only the selected part
+- [ ] Signing the installers: SignPath for Windows and an Apple developer account, both of which need the owner of the project
+- [ ] Rename the local folder to `pdfrond`
 
 ## Steps
 
@@ -16,8 +40,8 @@ What is done, what comes next, and why things are the way they are. For what PDF
 | 6 | OCR | Done on Linux and the web, for English |
 | 7 | Moving text and images around on a page | Done on Linux |
 | 8 | Certificate signatures | Done on Linux |
-| 9 | Installers and the web release, with GitHub Actions making the releases, and screenshots in the README | Installers build for Linux, Windows and macOS. Not released yet. |
-| 10 | A writeup for trolleyman.org/projects, with the features and screenshots, and the web version on a sub page of that site | Written, not published |
+| 9 | Installers and the web release, with GitHub Actions making the releases, and screenshots in the README | Done. The ones for Windows and macOS are not signed, and nobody has tried them. |
+| 10 | A writeup for trolleyman.org/projects, with the features and screenshots, and the web version on a sub page of that site | Published |
 
 A phone version may come later.
 
@@ -60,10 +84,10 @@ in `scripts/test-desktop.py`, the others were tried once:
 - Signing with a certificate from a `.p12` or `.pfx` file (RSA, or P-256 and P-384), and saying about signed files who signed
   them and whether they changed since. Poppler and OpenSSL accept the signatures. Whether a certificate can be trusted is not
   checked, and the message says so. There are no time stamps from a server.
-- Recognising the text of scans with the button beside the search, so that it can be selected, copied and searched. The models of
+- Recognising the text of scans with a button in the document panel, so that it can be selected, copied and searched. The models of
   `ocrs` (12 MB) are part of the app, and on the web they are fetched from the same site when they are needed. A page takes about
   a second on the desktop. Only English letters are right; Tesseract would know more languages.
-- The title of a document, which shows with its path over the file name, and can be changed by clicking that
+- The title of a document, which shows with its path over the file name, and can be changed in the document panel
 - Settings (Ctrl+,): light, dark or system appearance, the zoom on opening, whether the sidebar shows at the start,
   and whether the graphics card is used (Linux)
 - High density screens
@@ -108,7 +132,7 @@ searching have been tried.
 - `crates/pdf`: the library. Parsing, decryption, fonts, colour, rendering, and text for selecting and searching
   (`words.rs`), links and bookmarks (`links.rs`), and saving (`save.rs`).
 - `crates/sign`: certificates and their signatures, apart from PDF.
-- `crates/app`: the app. `viewer.rs` is the window, `viewer/edit.rs` undo and saving, `viewer/forms.rs` forms, `viewer/pages.rs` changing pages, `viewer/arrange.rs` moving what is on them, `viewer/certificate.rs` signing, `ocr.rs` recognising text, `field.rs` the text field, `platform.rs` files and printing,
+- `crates/app`: the app. `viewer.rs` is the window, `viewer/edit.rs` undo and saving, `viewer/forms.rs` forms, `viewer/pages.rs` changing pages, `viewer/arrange.rs` moving what is on them, `viewer/float.rs` what is chosen and drawn by the app itself, `viewer/menu.rs` the menus, `viewer/certificate.rs` signing, `ocr.rs` recognising text, `field.rs` the text field, `platform.rs` files and printing,
   `style.rs` colours and buttons, `frame.rs` the window's title bar and edges, `settings.rs` the settings, `bench.rs` the `--bench` option.
 - `crates/bench`: compares rendering with hayro and Poppler.
 - `crates/wasm` and `web`: the earlier plain web viewer, now replaced by `crates/app` and kept only for comparison.

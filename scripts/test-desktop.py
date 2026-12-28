@@ -145,7 +145,7 @@ def main():
         d.key("f6")
         w = d.window()
         # The bar with the tools is in the middle of the space beside the sidebar.
-        d.click(*at((200 + w["w"]) / 2 - 140, w["h"] - 35))
+        d.click(*at((200 + w["w"]) / 2 - 32, w["h"] - 35))
         d.click(*at(420, 300))
         d.type("needs a source")
         d.key("escape")
@@ -187,6 +187,42 @@ def main():
         check("fill in a form", b"(first)" in filled and b"(second)" in filled, True)
         d.stop_app()
 
+        # Typed, turned, typed in again, and moved, which is one step to undo and another.
+        shutil.copy(ORIGINAL, PAPER)
+        d.start(APP, PAPER)
+        time.sleep(1.5)
+        d.move(*at(600, 500))
+        time.sleep(1)
+        d.key("ctrl-t")
+        d.click(*at(700, 450))
+        d.type("turned")
+        d.drag(at(833, 414), at(960, 440))
+        d.type(" box")
+        d.key("escape")
+        d.key("ctrl-s")
+        time.sleep(1)
+        typed = open(PAPER, "rb").read()[len(original):]
+        check("type in a turned text box", b"(turned box)" in typed and b"/FreeText" in typed, True)
+        d.key("ctrl-z")
+        d.key("ctrl-s")
+        time.sleep(1)
+        check("undo a text box in one step", "turned" in page_text(PAPER, 1, 10 ** 6), False)
+        d.stop_app()
+
+        # Alt, down to Tools, and its first entry: highlight.
+        shutil.copy(ORIGINAL, PAPER)
+        d.start(APP, PAPER)
+        time.sleep(1.5)
+        d.move(*at(600, 500))
+        time.sleep(1)
+        select(1, a, b)
+        for key in ["alt"] + ["down"] * 5 + ["enter", "enter"]:
+            d.key(key)
+        d.key("ctrl-s")
+        time.sleep(1)
+        check("highlight from the menu", b"/Highlight" in open(PAPER, "rb").read()[len(original):], True)
+        d.stop_app()
+
         # The title goes into the gap above the abstract.
         shutil.copy(ORIGINAL, PAPER)
         d.start(APP, PAPER)
@@ -195,7 +231,7 @@ def main():
         time.sleep(1)
         d.key("f6")
         w = d.window()
-        d.click(*at((200 + w["w"]) / 2 + 30, w["h"] - 35))
+        d.click(*at((200 + w["w"]) / 2 + 139, w["h"] - 35))
         middle = (200 + w["w"]) / 2
         d.drag(at(middle, 165), at(middle, 473))
         d.key("ctrl-s")

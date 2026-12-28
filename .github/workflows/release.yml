@@ -91,6 +91,8 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: files
+          # Not the one for GitHub Pages.
+          pattern: "!github-pages"
           merge-multiple: true
       - run: gh release create "$TAG" files/* --draft --title "PDFrond $TAG" --generate-notes --repo "$REPOSITORY"
         env:
