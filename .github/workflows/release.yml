@@ -7,7 +7,18 @@ on:
 permissions:
   contents: read
 jobs:
+  # A tag that does not fit the version would make installers with the wrong one.
+  version:
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" crates/app/Cargo.toml
+
   desktop:
+    needs: version
+    # Without a tag there is no version to check.
+    if: ${{ !failure() && !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -45,6 +56,8 @@ jobs:
           if-no-files-found: error
 
   web:
+    needs: version
+    if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -68,7 +81,7 @@ jobs:
 
   # The web version, which trolleyman.org/pdfrond/ shows.
   pages:
-    if: startsWith(github.ref, 'refs/tags/')
+    if: ${{ startsWith(github.ref, 'refs/tags/') && !failure() && !cancelled() }}
     needs: web
     runs-on: ubuntu-24.04
     permissions:
@@ -82,19 +95,32 @@ jobs:
         uses: actions/deploy-pages@v5
 
   release:
-    if: startsWith(github.ref, 'refs/tags/')
+    if: ${{ startsWith(github.ref, 'refs/tags/') && !failure() && !cancelled() }}
     needs: [desktop, web]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      # What to write the summary from.
+      - run: |
+          before=$(git describe --tags --abbrev=0 "$GITHUB_REF_NAME^" 2>/dev/null || true)
+          {
+            echo "TODO: replace this list with a summary of what changed."
+            echo
+            git log --reverse --format='- %s' "${before:+$before..}$GITHUB_REF_NAME"
+            echo
+            cat .github/downloads.md
+          } > notes.md
       - uses: actions/download-artifact@v8
         with:
           path: files
           # Not the one for GitHub Pages.
           pattern: "!github-pages"
           merge-multiple: true
-      - run: gh release create "$TAG" files/* --draft --title "PDFrond $TAG" --generate-notes --repo "$REPOSITORY"
+      - run: gh release create "$TAG" files/* --draft --title "PDFrond $TAG" --notes-file notes.md --repo "$REPOSITORY"
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
