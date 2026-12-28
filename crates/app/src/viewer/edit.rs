@@ -156,6 +156,7 @@ impl Viewer {
     /// Shows an older or newer version, and what is different in it.
     fn go_to_version(&mut self, new: Arc<Document>, cx: &mut Context<Self>) -> Option<Arc<Document>> {
         self.arrange_release();
+        self.forget_kept();
         let old = self.show_version(new.clone(), false, cx)?;
         let came = new.pages_from(&old);
         self.pick_returned((0..came.len()).filter(|p| came[*p].is_none()).collect());
@@ -186,8 +187,11 @@ impl Viewer {
         let mut page = self.page_at(self.scroll.1);
         let mut above = (self.scroll.1 - self.top(page)) / self.zoom;
         let came = new.pages_from(&old);
+        let mut tops: Vec<f32> = vec![];
         if came.len() != old.page_count() || came.iter().enumerate().any(|(i, was)| *was != Some(i)) {
+            tops = (0..old.page_count()).map(|p| self.thumb_top(p)).collect();
             self.renumber(&came);
+            self.forget_kept();
             // The page in view stays there, or if it is gone, the next one comes.
             let now = |was: usize| came.iter().position(|c| *c == Some(was));
             let stays = now(page).or_else(|| {
@@ -243,6 +247,9 @@ impl Viewer {
         }
 
         self.lay_out(&new);
+        if !tops.is_empty() {
+            self.glide_from(&tops, &came);
+        }
         if self.fit_width {
             self.zoom = self.width_zoom();
         }

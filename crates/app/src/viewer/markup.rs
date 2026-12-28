@@ -63,6 +63,24 @@ enum Editing {
     Comment(usize, usize),
 }
 
+/// How text that is typed on a page looks, in points from the top left of the page.
+struct TextLook {
+    at: Spot,
+    wide: f32,
+    /// Only for fields of forms. Text boxes grow.
+    high: Option<f32>,
+    size: f32,
+    ink: Rgb,
+    multiline: bool,
+    align: f32,
+}
+
+/// What was just added to a page, which does not show it yet.
+enum Kept {
+    Strokes(Vec<Vec<Spot>>, f32, Rgb),
+    Text(TextLook, String),
+}
+
 /// Text that was being typed when the document was saved.
 pub(super) struct Typing {
     editing: Editing,
@@ -88,6 +106,8 @@ pub(super) struct Markup {
     /// A drawing not yet added to its page, and how many times it changed.
     strokes: Option<(usize, Vec<Vec<Spot>>, u64)>,
     field: Entity<Field>,
+    /// With the page, the number of the edit, and the frames since the page shows it.
+    kept: Vec<(usize, u64, u8, Kept)>,
     editing: Option<Editing>,
     /// The text in the field when editing started.
     was: String,
@@ -119,6 +139,7 @@ impl Markup {
             action: None,
             strokes: None,
             field,
+            kept: vec![],
             editing: None,
             was: String::new(),
             marked_word: None,
@@ -208,6 +229,7 @@ impl Viewer {
             cropping: false,
             action: None,
             strokes: None,
+            kept: vec![],
             editing: None,
             marked_word: None,
             picker: None,
@@ -483,6 +505,17 @@ impl Viewer {
 
     /// Returns what the text belongs to now, if it is still there.
     fn finish_editing(&mut self, cx: &mut Context<Self>) -> Option<Editing> {
+        let look = self.typing_look();
+        let field = self.markup.field.read(cx);
+        let shown = if field.masked { "*".repeat(field.text().chars().count()) } else { field.text().to_string() };
+        let result = self.write_typed(cx);
+        if let Some((page, look)) = look.filter(|_| !shown.trim().is_empty() && result.is_some()) {
+            self.keep_until_drawn(page, Kept::Text(look, shown));
+        }
+        result
+    }
+
+    fn write_typed(&mut self, cx: &mut Context<Self>) -> Option<Editing> {
         let editing = self.markup.editing.take()?;
         let text = self.markup.field.read(cx).text().to_string();
         let blank = text.trim().is_empty();
@@ -554,7 +587,9 @@ impl Viewer {
     fn finish_strokes(&mut self, cx: &mut Context<Self>) {
         if let Some((page, strokes, _)) = self.markup.strokes.take() {
             let (width, color) = (self.markup.pen, self.markup.strong);
-            self.add(page, New::Drawing { strokes: &strokes, width, color }, cx);
+            if self.add(page, New::Drawing { strokes: &strokes, width, color }, cx).is_some() {
+                self.keep_until_drawn(page, Kept::Strokes(strokes, width, color));
+            }
         }
     }
 
@@ -980,9 +1015,9 @@ impl Viewer {
         if let Some((on, strokes, _)) = &self.markup.strokes
             && *on == page
         {
-            let (strokes, width, ink) = (strokes.clone(), self.markup.pen * zoom, color(self.markup.strong));
-            out.push(lines(move |at| strokes.iter().map(|s| s.iter().map(|p| at((p.0 * zoom, p.1 * zoom))).collect()).collect(), width, ink));
+            out.push(draw_strokes(strokes.clone(), self.markup.pen, self.markup.strong, zoom));
         }
+        out.extend(self.draw_kept(page));
         if let Some(Editing::NewComment(on, at)) = &self.markup.editing
             && *on == page
         {
@@ -1010,70 +1045,124 @@ impl Viewer {
 
     /// The field for the text of a text box, where the text will be.
     pub(super) fn draw_typing(&mut self, t: Theme, cx: &mut Context<Self>) -> Option<Div> {
-        let mut form = None;
-        let (page, shape, size, ink) = match self.markup.editing.clone()? {
+        let (page, look) = self.typing_look()?;
+        if let Some(h) = look.high {
+            self.markup.field.update(cx, |f, _| f.tallest = Some(px((h * self.zoom).max(1.0))));
+        }
+        let (left, top) = self.on_view(page, look.at);
+        let frame = div().absolute().inset(px(if look.high.is_some() { 0.0 } else { -1.0 })).border_1().border_color(t.accent);
+        let field = self.draw_look(&look, self.markup.field.clone().into_any_element());
+        Some(field.left(px(left)).top(px(top)).occlude().cursor(CursorStyle::IBeam).child(frame))
+    }
+
+    /// How the text that is being typed looks, and on which page.
+    fn typing_look(&mut self) -> Option<(usize, TextLook)> {
+        let boxed = |shape: Shape, size: f32, ink: Rgb| TextLook {
+            at: (shape.center.0 - shape.size.0 / 2.0, shape.center.1 - shape.size.1 / 2.0),
+            wide: shape.size.0,
+            high: None,
+            size,
+            ink,
+            multiline: true,
+            align: 0.0,
+        };
+        Some(match self.markup.editing.clone()? {
             Editing::Form(page, id) => {
-                let field = self.form_field(page, id)?;
-                let shape = Shape::new(field.rect);
-                form = Some(field);
-                (page, shape, 12.0, [0; 3])
+                let form = self.form_field(page, id)?;
+                let (mut w, mut h) = (form.rect[2] - form.rect[0], form.rect[3] - form.rect[1]);
+                if form.on_side {
+                    // Upright while typing, as long as the field is.
+                    (w, h) = (h, w);
+                }
+                let multiline = matches!(form.input, pdfern_pdf::Input::Text { multiline: true, .. });
+                let size = match form.text_size {
+                    s if s > 0.0 && s < h * 1.2 => s,
+                    _ if multiline => 12.0_f32.min(h * 0.7),
+                    _ => (h * 0.7).clamp(4.0, 144.0),
+                };
+                let at = (form.rect[0], form.rect[1]);
+                (page, TextLook { at, wide: w, high: Some(h), size, ink: [0; 3], multiline, align: form.align })
             }
-            Editing::NewText(page, shape) => (page, shape, self.markup.text_size, self.markup.strong),
+            Editing::NewText(page, shape) => (page, boxed(shape, self.markup.text_size, self.markup.strong)),
             Editing::Text(page, id) => {
                 // As it was before its text was hidden.
                 let old = self.base()?.annotations(page).into_iter().find(|a| a.id == id)?;
-                (page, old.shape, old.text_size, old.color)
+                (page, boxed(old.shape, old.text_size, old.color))
             }
             _ => return None,
-        };
+        })
+    }
+
+    /// Text on a page, for a while drawn by the app itself.
+    fn draw_look(&self, look: &TextLook, text: AnyElement) -> Div {
         let zoom = self.zoom;
-        let field = div().absolute().occlude().cursor(CursorStyle::IBeam).font_family(TEXT_FONT);
-        let frame = div().absolute().inset(px(-1.0)).border_1().border_color(t.accent);
-        if let Some(form) = form {
-            let (left, top) = self.on_view(page, (form.rect[0], form.rect[1]));
-            let (mut w, mut h) = (form.rect[2] - form.rect[0], form.rect[3] - form.rect[1]);
-            if form.on_side {
-                // Upright while typing, as long as the field is.
-                (w, h) = (h, w);
-            }
-            let multiline = matches!(form.input, pdfern_pdf::Input::Text { multiline: true, .. });
-            let size = match form.text_size {
-                s if s > 0.0 && s < h * 1.2 => s,
-                _ if multiline => 12.0_f32.min(h * 0.7),
-                _ => (h * 0.7).clamp(4.0, 144.0),
-            };
-            self.markup.field.update(cx, |f, _| f.tallest = Some(px((h * zoom).max(1.0))));
-            return Some(
-                field
-                    .left(px(left))
-                    .top(px(top))
-                    .w(px(w * zoom))
-                    .h(px(h * zoom))
-                    .px(px(2.0 * zoom))
-                    .flex()
-                    .when(!multiline, |d| d.items_center())
-                    .overflow_hidden()
-                    .bg(white())
-                    .text_color(black())
-                    .text_size(px(size * zoom))
-                    .line_height(px(size * LINE * zoom))
-                    .child(div().w_full().child(self.markup.field.clone()))
-                    .child(frame.inset(px(0.0))),
-            );
+        let area = div()
+            .absolute()
+            .w(px(look.wide * zoom))
+            .font_family(TEXT_FONT)
+            .text_color(color(look.ink))
+            .text_size(px(look.size * zoom))
+            .line_height(px(look.size * LINE * zoom));
+        match look.high {
+            Some(h) => area
+                .h(px(h * zoom))
+                .px(px(2.0 * zoom))
+                .flex()
+                .when(!look.multiline, |d| d.items_center())
+                .overflow_hidden()
+                .bg(white())
+                .child(div().w_full().child(text)),
+            None => area.p(px(PADDING * zoom)).bg(white().opacity(0.9)).child(text),
         }
-        let (left, top) = self.on_view(page, (shape.center.0 - shape.size.0 / 2.0, shape.center.1 - shape.size.1 / 2.0));
-        let field = field
-            .left(px(left))
-            .top(px(top))
-            .w(px(shape.size.0 * zoom))
-            .p(px(PADDING * zoom))
-            .bg(white().opacity(0.9))
-            .text_color(color(ink))
-            .text_size(px(size * zoom))
-            .line_height(px(size * LINE * zoom))
-            .child(frame)
-            .child(self.markup.field.clone());
-        Some(field)
+    }
+
+    // From the app to the page
+
+    /// Keeps showing something until the page is drawn with it, so that it does not vanish for a moment.
+    fn keep_until_drawn(&mut self, page: usize, what: Kept) {
+        let edit = self.edit_of(page);
+        self.markup.kept.push((page, edit, 0, what));
+    }
+
+    /// Lets go of what the pages show themselves by now. Called once for each frame.
+    pub(super) fn drop_drawn(&mut self) {
+        let kept = std::mem::take(&mut self.markup.kept);
+        self.markup.kept = kept
+            .into_iter()
+            .filter_map(|(page, edit, frames, what)| {
+                let fresh = |map: &HashMap<usize, Bitmap>| map.get(&page).map(|b| b.edit >= edit);
+                let drawn = fresh(&self.pages) == Some(true) && fresh(&self.details) != Some(false);
+                let seen = self.visible().contains(&page);
+                // A new picture shows one frame after it is there.
+                (seen && frames < 2).then_some((page, edit, if drawn { frames + 1 } else { 0 }, what))
+            })
+            .collect();
+    }
+
+    pub(super) fn is_keeping(&self) -> bool {
+        !self.markup.kept.is_empty()
+    }
+
+    pub(super) fn forget_kept(&mut self) {
+        self.markup.kept.clear();
+    }
+
+    fn draw_kept(&self, page: usize) -> Vec<AnyElement> {
+        let zoom = self.zoom;
+        let draw = |what: &Kept| match what {
+            Kept::Strokes(strokes, width, ink) => draw_strokes(strokes.clone(), *width, *ink, zoom),
+            Kept::Text(look, text) => {
+                let line = div().w_full().map(|d| match look.align {
+                    a if a > 0.9 => d.text_right(),
+                    a if a > 0.1 => d.text_center(),
+                    _ => d,
+                });
+                let line = if look.multiline { line } else { line.whitespace_nowrap() };
+                let text = self.draw_look(look, line.child(text.clone()).into_any_element());
+                text.left(px(look.at.0 * zoom)).top(px(look.at.1 * zoom)).into_any_element()
+            }
+        };
+        self.markup.kept.iter().filter(|k| k.0 == page).map(|k| draw(&k.3)).collect()
     }
 
     pub(super) fn draw_frame(&self, a: &Annotation, t: Theme) -> Vec<AnyElement> {
@@ -1342,6 +1431,13 @@ pub(super) fn turned_to(shape: &Shape, p: Spot) -> f32 {
     let angle = (p.1 - shape.center.1).atan2(p.0 - shape.center.0).to_degrees() + 90.0;
     let straight = (angle / 90.0).round() * 90.0;
     if (angle - straight).abs() < 4.0 { straight } else { angle }.rem_euclid(360.0)
+}
+
+fn draw_strokes(strokes: Vec<Vec<Spot>>, width: f32, ink: Rgb, zoom: f32) -> AnyElement {
+    let points = move |at: &dyn Fn(Spot) -> Point<Pixels>| {
+        strokes.iter().map(|s| s.iter().map(|p| at((p.0 * zoom, p.1 * zoom))).collect()).collect()
+    };
+    lines(points, width * zoom, color(ink))
 }
 
 fn bounds(points: [Spot; 4]) -> [f32; 4] {

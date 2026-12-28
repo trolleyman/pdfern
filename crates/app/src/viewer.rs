@@ -240,6 +240,7 @@ pub struct Viewer {
     /// The field, by page and number, whose choices are shown.
     form_menu: Option<(usize, usize)>,
     picked: pages::Picked,
+    glide: pages::Glide,
     arrange: arrange::Arrange,
     certifying: Option<certificate::Certifying>,
     /// The certificate signatures of the document.
@@ -368,6 +369,7 @@ impl Viewer {
             fields: HashMap::new(),
             form_menu: None,
             picked: Default::default(),
+            glide: Default::default(),
             arrange: Default::default(),
             certifying: None,
             signed: vec![],
@@ -538,6 +540,7 @@ impl Viewer {
         self.fields.clear();
         self.form_menu = None;
         self.picked = Default::default();
+        self.glide = Default::default();
         self.arrange.leave();
         self.certifying = None;
         if let Some(summary) = certificate::summary(&signed) {
@@ -1224,6 +1227,13 @@ impl Viewer {
 
     /// Scrolls while text is being dragged past the top or bottom.
     fn autoscroll(&mut self, window: &mut Window) {
+        self.drop_drawn();
+        if self.is_keeping() {
+            window.request_animation_frame();
+        }
+        if self.sidebar && !self.show_bookmarks && self.document.is_some() && self.glide() {
+            window.request_animation_frame();
+        }
         if matches!(self.drag, Some(Drag::Pages(..))) {
             let now = Instant::now();
             let seconds = self.autoscrolled.replace(now).map_or(0.0, |last| (now - last).as_secs_f32().min(0.1));
@@ -1647,7 +1657,7 @@ impl Viewer {
         let picked = self.picked.pages.clone();
         let several = picked.len() > 1;
         let active = self.has_picked();
-        let extra = [Some(self.draw_add(t, cx)), self.draw_gap(t)];
+        let extra = [Some(self.draw_add(t, cx)), self.draw_gap(t), self.draw_held(t)];
         let row = |page: usize| {
             let scale = self.thumb_scale(page) / self.pixels;
             let (w, h) = (self.sizes[page].0 * scale, self.sizes[page].1 * scale);
@@ -1659,7 +1669,8 @@ impl Viewer {
             div()
                 .id(page)
                 .absolute()
-                .top(px(self.thumb_top(page)))
+                .top(px(self.thumb_top(page) + self.glide_of(page)))
+                .when(self.is_held(page), |d| d.opacity(0.35))
                 .left_0()
                 .w_full()
                 .pt_3()
