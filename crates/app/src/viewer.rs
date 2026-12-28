@@ -2619,6 +2619,8 @@ impl Render for Viewer {
         let certifying = self.certificate_panel(t, cx);
         let about = self.about_panel(t, cx);
         let asking = self.versions.asking.is_some().then(|| self.save_panel(t, cx));
+        #[cfg(target_os = "macos")]
+        crate::macos::set_unsaved(self.is_modified(cx));
         if self.unsaved != self.is_modified(cx) {
             self.unsaved = !self.unsaved;
             window.set_window_edited(self.unsaved);

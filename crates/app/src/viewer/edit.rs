@@ -193,6 +193,9 @@ impl Viewer {
     /// Shows another version of the same document, and returns the one shown before. `going_on` if more are to follow soon.
     fn show_version(&mut self, new: Arc<Document>, going_on: bool, cx: &mut Context<Self>) -> Option<Arc<Document>> {
         let old = self.document.replace(new.clone())?;
+        // Until the next frame, which knows better, in case the app is quit before that.
+        #[cfg(target_os = "macos")]
+        crate::macos::set_unsaved(true);
         let changed = changed_pages(&new, &old);
         let mut page = self.page_at(self.scroll.1);
         let mut above = (self.scroll.1 - self.top(page)) / self.zoom;
@@ -387,7 +390,8 @@ impl Viewer {
         match after {
             After::Close => {
                 // Whatever was not saved is given up by now.
-                platform::set_unsaved(false);
+                #[cfg(target_os = "macos")]
+                crate::macos::set_unsaved(false);
                 window.remove_window()
             }
             After::Open(file) => {

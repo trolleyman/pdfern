@@ -211,11 +211,8 @@ mod desktop {
         })
     }
 
-    /// The desktop asks when the window closes. Only macOS can quit without closing it.
-    pub fn set_unsaved(_unsaved: bool) {
-        #[cfg(target_os = "macos")]
-        crate::macos::set_unsaved(_unsaved);
-    }
+    /// The desktop asks when the window closes, so there is nothing to do. For quitting on macOS, see `macos.rs`.
+    pub fn set_unsaved(_: bool) {}
 
     /// Finds a font of the system for East Asian text whose document lacks one.
     pub fn system_font(wanted: Wanted) -> Option<SystemFont> {

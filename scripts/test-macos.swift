@@ -118,13 +118,13 @@ let saved = wait { contents().count > original.count && contents().range(of: Dat
 check("highlights and saves", saved)
 check("only adds to the file", contents().starts(with: original))
 
-// Quitting as the Dock does.
-key("escape")
+// Quitting as the Dock does, right after a change.
+key("escape", [])
 key("]")
 app()?.terminate()
 pause(2)
 check("asks before quitting with changes", hasWindow())
-key("escape")
+key("escape", [])
 key("z")
 app()?.terminate()
 check("quits without changes", wait { app() == nil })
