@@ -1,4 +1,5 @@
-//! Compares with OpenSSL, whose certificates are made anew each time. Does nothing without the `openssl` command.
+//! Compares with OpenSSL, whose certificates are made anew each time. Does nothing without the `openssl` command,
+//! or if it is LibreSSL as macOS has it, which lacks some of this.
 use pdfrond_sign::{Error, Identity, Verdict, check};
 use std::path::Path;
 use std::process::Command;
@@ -11,7 +12,8 @@ fn openssl(folder: &Path, arguments: &str) -> bool {
 fn signatures_agree_with_openssl() {
     let folder = std::env::temp_dir().join(format!("pdfrond-sign-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
-    if !openssl(&folder, "version") {
+    let version = Command::new("openssl").arg("version").output();
+    if !version.is_ok_and(|v| v.stdout.starts_with(b"OpenSSL")) {
         return;
     }
     let read = |name: &str| std::fs::read(folder.join(name)).unwrap();
