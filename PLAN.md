@@ -23,8 +23,8 @@ In this order. Finished ones are ticked, and removed with the next release.
 - [x] Text recognition out of the toolbar, and greyed out when no page is a scan
 - [x] The title after the name of the file, and a click on it to change it. The tools are always there; F6 hides them.
 - [x] A review of all of this
-- [ ] Dragging several pages, as [planned](#plan-dragging-several-pages)
-- [ ] The signature box, as [planned](#plan-signatures)
+- [x] Dragging several pages, as [planned](#plan-dragging-several-pages)
+- [x] The signature box, as [planned](#plan-signatures)
 - [ ] Smooth scrolling with a mouse wheel, on by default on Linux, with a setting to switch it off
 - [ ] v0.1.1 with everything above
 - [ ] Text boxes: other fonts, bold and italic, also for only the selected part

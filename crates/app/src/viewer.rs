@@ -35,7 +35,7 @@ actions!(
         Open, Print, Find, FindNext, FindPrevious, CopyText, SelectAll, ZoomIn, ZoomOut, ActualSize, FitWidth, ToggleSidebar,
         LineUp, LineDown, ScrollLeft, ScrollRight, PageUp, PageDown, FirstPage, LastPage, Dismiss, Close, Back, ShowSettings,
         Highlight, Underline, TextBox, Markup, PastePicture, Remove, Save, SaveAs, Undo, Redo, RotateRight, RotateLeft, Confirm,
-        ShowAbout, ShowLicences, ShowSource, ShowDocument, Recognize, AddSignature
+        ShowAbout, ShowLicences, ShowSource, ShowDocument, Recognize, AddSignature, SignWithCertificate
     ]
 );
 
@@ -2438,6 +2438,7 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &ShowDocument, window, cx| this.show_document(window, cx)))
             .on_action(cx.listener(|this, _: &Recognize, window, cx| this.recognize(window, cx)))
             .on_action(cx.listener(|this, _: &AddSignature, window, cx| this.sign(window, cx)))
+            .on_action(cx.listener(|this, _: &SignWithCertificate, window, cx| this.sign_with_certificate(window, cx)))
             .on_action(cx.listener(|this, _: &Close, window, cx| this.unless_modified(edit::After::Close, window, cx)))
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save(false, None, window, cx)))
             .on_action(cx.listener(|this, _: &SaveAs, window, cx| this.save(true, None, window, cx)))
@@ -2490,6 +2491,9 @@ impl Render for Viewer {
                 }
                 if this.signing.is_some() {
                     return this.close_signing(cx);
+                }
+                if this.is_choosing_certificate() {
+                    return this.stop_certifying(window, cx);
                 }
                 if this.about.is_some() {
                     return this.show_about(None, window, cx);

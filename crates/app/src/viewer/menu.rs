@@ -76,6 +76,7 @@ fn menus() -> Menus {
         e("underline", "Underline", Document, Underline),
         e("text", "Text box", Document, TextBox),
         e("sign", "Signature...", Document, AddSignature),
+        e("certificate", "Sign with a certificate...", Document, SignWithCertificate),
         None,
         e("rotate", "Rotate page right", Document, RotateRight),
         e("rotate-left", "Rotate page left", Document, RotateLeft),

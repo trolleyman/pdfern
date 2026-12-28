@@ -1381,25 +1381,30 @@ impl Document {
 
 impl Edit<'_> {
     fn add_picture(&mut self, picture: &Picture) -> Object {
-        let mut dict = picture.dict.clone();
-        if let Some(mask) = &picture.mask {
-            let mut about = Picture::base(picture.width, picture.height, "DeviceGray");
-            about.0.insert("Filter".into(), name("FlateDecode"));
-            about.0.insert("DecodeParms".into(), Picture::predictor(picture.width, 1));
-            let mask = self.add(stream(about, mask.clone()));
-            dict.0.insert("SMask".into(), mask);
-        }
-        let image = self.add(stream(dict, picture.data.clone()));
-        let Some(m) = picture.turn else { return image };
-        let objects = Object::Dict(Arc::new(self::dict([("I", image)])));
-        let form = self::dict([
-            ("Type", name("XObject")),
-            ("Subtype", name("Form")),
-            ("BBox", numbers([0.0, 0.0, 1.0, 1.0])),
-            ("Resources", Object::Dict(Arc::new(self::dict([("XObject", objects)])))),
-        ]);
-        self.add(stream(form, format!("q {} {} {} {} {} {} cm /I Do Q", m[0], m[1], m[2], m[3], m[4], m[5]).into_bytes()))
+        picture_object(picture, &mut |object| self.add(object))
     }
+}
+
+/// Puts a picture in a file with `add`, which returns a reference to what it gets.
+pub(crate) fn picture_object(picture: &Picture, add: &mut dyn FnMut(Object) -> Object) -> Object {
+    let mut dict = picture.dict.clone();
+    if let Some(mask) = &picture.mask {
+        let mut about = Picture::base(picture.width, picture.height, "DeviceGray");
+        about.0.insert("Filter".into(), name("FlateDecode"));
+        about.0.insert("DecodeParms".into(), Picture::predictor(picture.width, 1));
+        let mask = add(stream(about, mask.clone()));
+        dict.0.insert("SMask".into(), mask);
+    }
+    let image = add(stream(dict, picture.data.clone()));
+    let Some(m) = picture.turn else { return image };
+    let objects = Object::Dict(Arc::new(self::dict([("I", image)])));
+    let form = self::dict([
+        ("Type", name("XObject")),
+        ("Subtype", name("Form")),
+        ("BBox", numbers([0.0, 0.0, 1.0, 1.0])),
+        ("Resources", Object::Dict(Arc::new(self::dict([("XObject", objects)])))),
+    ]);
+    add(stream(form, format!("q {} {} {} {} {} {} cm /I Do Q", m[0], m[1], m[2], m[3], m[4], m[5]).into_bytes()))
 }
 
 #[cfg(test)]

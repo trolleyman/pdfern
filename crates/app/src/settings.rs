@@ -159,22 +159,61 @@ mod store {
     }
 }
 
-/// The signature, kept apart from the settings.
+/// The signatures, kept apart from the settings.
+pub mod signatures {
+    use super::signature_files as files;
+
+    /// Each after its length.
+    fn pack(all: &[Vec<u8>]) -> Vec<u8> {
+        all.iter().flat_map(|s| [&(s.len() as u32).to_be_bytes()[..], s].concat()).collect()
+    }
+
+    fn unpack(mut data: &[u8]) -> Vec<Vec<u8>> {
+        let mut all = vec![];
+        while let Some((length, rest)) = data.split_first_chunk::<4>() {
+            let Some((one, rest)) = rest.split_at_checked(u32::from_be_bytes(*length) as usize) else { break };
+            all.push(one.to_vec());
+            data = rest;
+        }
+        all
+    }
+
+    pub fn load() -> Vec<Vec<u8>> {
+        // Up to version 0.1.0 there was only one.
+        files::load("signatures").map(|d| unpack(&d)).unwrap_or_else(|| files::load("signature").into_iter().collect())
+    }
+
+    pub fn save(all: &[Vec<u8>]) -> Result<(), String> {
+        files::save("signatures", &pack(all)).map_err(|e| e.to_string())?;
+        files::remove("signature").map_err(|e| e.to_string())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn keeps_several() {
+            let all = vec![b"one".to_vec(), vec![], vec![0; 300]];
+            assert_eq!(super::unpack(&super::pack(&all)), all);
+            assert_eq!(super::unpack(b"\0\0\0\x09half"), Vec::<Vec<u8>>::new());
+        }
+    }
+}
+
 #[cfg(not(target_family = "wasm"))]
-pub mod signature {
+mod signature_files {
     use std::io::{Error, ErrorKind, Result, Write};
     use std::path::PathBuf;
 
-    fn path() -> Option<PathBuf> {
-        Some(super::store::path()?.with_file_name("signature"))
+    fn path(name: &str) -> Option<PathBuf> {
+        Some(super::store::path()?.with_file_name(name))
     }
 
-    pub fn load() -> Option<Vec<u8>> {
-        std::fs::read(path()?).ok()
+    pub fn load(name: &str) -> Option<Vec<u8>> {
+        std::fs::read(path(name)?).ok()
     }
 
-    pub fn save(data: &[u8]) -> Result<()> {
-        let path = path().ok_or_else(|| Error::new(ErrorKind::NotFound, "no home folder"))?;
+    pub fn save(name: &str, data: &[u8]) -> Result<()> {
+        let path = path(name).ok_or_else(|| Error::new(ErrorKind::NotFound, "no home folder"))?;
         std::fs::create_dir_all(path.parent().expect("a file in a folder"))?;
         let new = path.with_extension("new");
         let _ = std::fs::remove_file(&new);
@@ -187,8 +226,8 @@ pub mod signature {
         std::fs::rename(new, path)
     }
 
-    pub fn remove() -> Result<()> {
-        match path().map(std::fs::remove_file) {
+    pub fn remove(name: &str) -> Result<()> {
+        match path(name).map(std::fs::remove_file) {
             Some(Err(e)) if e.kind() != ErrorKind::NotFound => Err(e),
             _ => Ok(()),
         }
@@ -196,24 +235,24 @@ pub mod signature {
 }
 
 #[cfg(target_family = "wasm")]
-pub mod signature {
+mod signature_files {
     fn storage() -> Option<web_sys::Storage> {
         web_sys::window()?.local_storage().ok()?
     }
 
-    pub fn load() -> Option<Vec<u8>> {
+    pub fn load(name: &str) -> Option<Vec<u8>> {
         // Two digits for each byte, as only text can be stored.
-        let text = storage()?.get_item("signature").ok()??;
+        let text = storage()?.get_item(name).ok()??;
         text.as_bytes().chunks(2).map(|b| u8::from_str_radix(std::str::from_utf8(b).ok()?, 16).ok()).collect()
     }
 
-    pub fn save(data: &[u8]) -> Result<(), &'static str> {
+    pub fn save(name: &str, data: &[u8]) -> Result<(), &'static str> {
         let text: String = data.iter().map(|b| format!("{b:02x}")).collect();
-        storage().and_then(|s| s.set_item("signature", &text).ok()).ok_or("the browser does not allow it")
+        storage().and_then(|s| s.set_item(name, &text).ok()).ok_or("the browser does not allow it")
     }
 
-    pub fn remove() -> Result<(), &'static str> {
-        storage().and_then(|s| s.remove_item("signature").ok()).ok_or("the browser does not allow it")
+    pub fn remove(name: &str) -> Result<(), &'static str> {
+        storage().and_then(|s| s.remove_item(name).ok()).ok_or("the browser does not allow it")
     }
 }
 

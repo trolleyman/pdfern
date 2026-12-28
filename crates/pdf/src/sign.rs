@@ -31,8 +31,17 @@ pub struct NewSignature<'a> {
     pub rect: [f32; 4],
     pub name: &'a str,
     pub lines: &'a [String],
+    /// Beside the text.
+    pub mark: Option<SignatureMark<'a>>,
     /// As `D:20261228120000Z`.
     pub time: &'a str,
+}
+
+/// A signature by hand.
+pub enum SignatureMark<'a> {
+    /// Lines, and how wide they are.
+    Strokes(&'a [Vec<(f32, f32)>], f32),
+    Picture(&'a crate::Picture),
 }
 
 /// Room for the signature with its certificates. The file can not make more once it is signed.
@@ -162,6 +171,11 @@ impl Document {
         if !sound {
             return Err(Error("the place for the signature is too small".into()));
         }
+        let mut resources = dict([("Font", Object::Dict(Arc::new(dict([("F", Object::Ref(font, 0))]))))]);
+        if let Some(SignatureMark::Picture(picture)) = &new.mark {
+            let picture = crate::annotate::picture_object(picture, &mut |object| Object::Ref(add(object), 0));
+            resources.0.insert("XObject".into(), Object::Dict(Arc::new(dict([("X", picture)]))));
+        }
         // Upright on the displayed page, also if that is turned.
         let (sin, cos) = (page.rotate as f32).to_radians().sin_cos();
         let form = dict([
@@ -169,12 +183,9 @@ impl Document {
             ("Subtype", name("Form")),
             ("BBox", numbers([0.0, 0.0, w, h])),
             ("Matrix", numbers([cos, sin, -sin, cos, 0.0, 0.0])),
-            (
-                "Resources",
-                Object::Dict(Arc::new(dict([("Font", Object::Dict(Arc::new(dict([("F", Object::Ref(font, 0))]))))]))),
-            ),
+            ("Resources", Object::Dict(resources.into())),
         ]);
-        let form = add(compressed(form, self.signature_look(new.lines, w, h).as_bytes()));
+        let form = add(compressed(form, self.signature_look(new.lines, &new.mark, w, h).as_bytes()));
         let back = page_transform(page, 1.0).invert().ok_or_else(|| Error("the page has no size".into()))?;
         let corners = [(new.rect[0], new.rect[1]), (new.rect[2], new.rect[3])].map(|p| crate::annotate::apply(back, p));
         let [a, b] = corners;
@@ -242,7 +253,7 @@ impl Document {
     }
 
     /// The text of a signature, as large as fits, with a line around it.
-    fn signature_look(&self, lines: &[String], w: f32, h: f32) -> String {
+    fn signature_look(&self, lines: &[String], mark: &Option<SignatureMark>, w: f32, h: f32) -> String {
         let font = dict([
             ("Type", name("Font")),
             ("Subtype", name("Type1")),
@@ -255,12 +266,47 @@ impl Document {
         };
         let long = |lines: &[Vec<Run>]| lines.iter().map(|l| l.iter().map(Run::width).sum::<f32>()).fold(0.0, f32::max);
         let one = long(&laid(1.0)).max(0.01);
-        let size = ((w - 2.0 * EDGE) / one).min((h - 2.0 * EDGE) / (lines.len().max(1) as f32 * 1.25)).clamp(1.0, 14.0);
+        // The mark gets the left part.
+        let left = if mark.is_some() { w * 0.45 } else { 0.0 };
+        let size = ((w - left - 2.0 * EDGE) / one).min((h - 2.0 * EDGE) / (lines.len().max(1) as f32 * 1.25)).clamp(1.0, 14.0);
         let [r, g, b] = fraction([90, 90, 90]);
         let mut out = format!("{r:.3} {g:.3} {b:.3} RG 0.75 w 0.375 0.375 {:.3} {:.3} re S\n0 g\n", w - 0.75, h - 0.75);
+        if let Some(mark) = mark {
+            let (area, high) = ((left - EDGE).max(1.0), (h - 2.0 * EDGE).max(1.0));
+            // Scales to the area, and moves to its middle.
+            let fit = |mw: f32, mh: f32| {
+                let k = (area / mw.max(0.01)).min(high / mh.max(0.01));
+                (k, EDGE + (area - mw * k) / 2.0, (h - mh * k) / 2.0)
+            };
+            match mark {
+                SignatureMark::Picture(p) => {
+                    let (pw, ph) = (p.width as f32, p.height as f32);
+                    let (k, x, y) = fit(pw, ph);
+                    let _ = writeln!(out, "q {:.3} 0 0 {:.3} {x:.3} {y:.3} cm /X Do Q", pw * k, ph * k);
+                }
+                SignatureMark::Strokes(strokes, width) => {
+                    let points = || strokes.iter().flatten();
+                    let edges = points().fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |e, p| [e[0].min(p.0), e[1].min(p.1), e[2].max(p.0), e[3].max(p.1)]);
+                    if edges[2] >= edges[0] {
+                        let (k, x, y) = fit(edges[2] - edges[0] + width, edges[3] - edges[1] + width);
+                        let _ = writeln!(out, "q 0.1 G {:.3} w 1 J 1 j", width * k);
+                        for stroke in strokes.iter() {
+                            for (i, p) in stroke.iter().chain(stroke.first().filter(|_| stroke.len() == 1)).enumerate() {
+                                let (px, py) = (x + (p.0 - edges[0] + width / 2.0) * k, y + (edges[3] - p.1 + width / 2.0) * k);
+                                // Not every program draws lines without length.
+                                let nudge = if stroke.len() == 1 { i as f32 * 0.05 } else { 0.0 };
+                                let _ = writeln!(out, "{:.3} {py:.3} {}", px + nudge, if i == 0 { "m" } else { "l" });
+                            }
+                            out.push_str("S\n");
+                        }
+                        out.push_str("Q\n");
+                    }
+                }
+            }
+        }
         let mut y = (h + lines.len() as f32 * size * 1.25) / 2.0 - size;
         for line in laid(size) {
-            let mut x = EDGE;
+            let mut x = left + EDGE;
             for run in line {
                 match &run {
                     Run::Text(bytes, _) => {
@@ -293,7 +339,7 @@ mod tests {
              3 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 300 200]/Rotate 90>> endobj\ntrailer <</Root 1 0 R/Size 4>>";
         let page = Document::open(file.as_bytes().to_vec()).unwrap();
         let lines = ["Signed by Ada".to_string(), "28 December 2026".to_string()];
-        let new = NewSignature { page: 0, rect: [20.0, 30.0, 140.0, 70.0], name: "Ada", lines: &lines, time: "D:20261228120000Z" };
+        let new = NewSignature { page: 0, rect: [20.0, 30.0, 140.0, 70.0], name: "Ada", lines: &lines, mark: None, time: "D:20261228120000Z" };
         let mut seen = vec![];
         let sign = |parts: &[&[u8]]| {
             seen = parts.concat();

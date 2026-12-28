@@ -1,14 +1,15 @@
 //! Signing with a certificate, and saying what the certificate signatures of a document are worth.
 use super::markup::{Spot, Tool, lines};
+use super::signature::Signature;
 use super::*;
 use crate::field::FieldEvent;
 use pdfrond_pdf::NewSignature;
 use pdfrond_sign::{Error, Identity, Verdict, check};
 
-/// Signing, from the password of the certificate to the place on the page.
+/// Signing, from the choice of a certificate to the place on the page.
 pub(super) enum Certifying {
-    Password { name: String, data: Arc<Vec<u8>>, wrong: bool },
-    Placing { identity: Arc<Identity>, from: Option<(usize, Spot)> },
+    Choosing { file: Option<(String, Arc<Vec<u8>>)>, wrong: bool, saved: Vec<Signature>, look: Option<usize> },
+    Placing { identity: Arc<Identity>, look: Option<Signature>, from: Option<(usize, Spot)> },
 }
 
 /// What a certificate signature of the document is worth, in words.
@@ -87,25 +88,43 @@ pub(super) fn summary(signed: &[Signed]) -> Option<String> {
 }
 
 impl Viewer {
-    pub(super) fn choose_certificate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_signing(cx);
+    pub(super) fn sign_with_certificate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.document.is_none() {
+            return;
+        }
+        self.pick(None, cx);
+        self.certifying = Some(Certifying::Choosing { file: None, wrong: false, saved: Signature::saved(), look: None });
+        self.certificate_field.update(cx, |f, cx| f.set_text("", cx));
+        // So that Escape closes it.
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn choose_certificate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let chosen = platform::choose(platform::Files::Certificates, window, cx);
         cx.spawn_in(window, async move |this, cx| {
             let chosen = chosen.await;
-            let _ = this.update_in(cx, |this, window, cx| match chosen {
-                Ok(Some(file)) => {
-                    this.certifying = Some(Certifying::Password { name: file.name, data: file.data.into(), wrong: false });
+            let _ = this.update_in(cx, |this, window, cx| match (chosen, &mut this.certifying) {
+                (Ok(Some(chosen)), Some(Certifying::Choosing { file, wrong, .. })) => {
+                    (*file, *wrong) = (Some((chosen.name, chosen.data.into())), false);
                     this.certificate_field.update(cx, |f, cx| {
                         f.set_text("", cx);
                         f.take_focus(window, cx);
                     });
                     cx.notify();
                 }
-                Ok(None) => {}
-                Err(e) => this.say(e, cx),
+                (Err(e), _) => this.say(e, cx),
+                _ => {}
             });
         })
         .detach();
+    }
+
+    pub(super) fn choose_look(&mut self, new: Option<usize>, cx: &mut Context<Self>) {
+        if let Some(Certifying::Choosing { look, .. }) = &mut self.certifying {
+            *look = new;
+            cx.notify();
+        }
     }
 
     pub(super) fn certificate_event(&mut self, _: &Entity<Field>, event: &FieldEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -117,7 +136,8 @@ impl Viewer {
     }
 
     fn open_certificate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Certifying::Password { data, wrong, .. }) = &mut self.certifying else { return };
+        let Some(Certifying::Choosing { file: Some((_, data)), wrong, saved, look }) = &mut self.certifying else { return };
+        let look = look.and_then(|i| saved.get(i).cloned());
         let password = self.certificate_field.read(cx).text().to_string();
         match Identity::open(data, &password) {
             Ok(identity) => {
@@ -129,7 +149,7 @@ impl Viewer {
                 self.pick(None, cx);
                 self.markup.open = true;
                 self.markup.set_tool(Tool::Certify);
-                self.certifying = Some(Certifying::Placing { identity: Arc::new(identity), from: None });
+                self.certifying = Some(Certifying::Placing { identity: Arc::new(identity), look, from: None });
                 self.focus.focus(window, cx);
                 let name = match &self.certifying {
                     Some(Certifying::Placing { identity, .. }) => identity.name.clone(),
@@ -144,7 +164,7 @@ impl Viewer {
             }
         }
         // It is not needed any more.
-        if !matches!(self.certifying, Some(Certifying::Password { .. })) {
+        if !matches!(self.certifying, Some(Certifying::Choosing { .. })) {
             self.certificate_field.update(cx, |f, cx| f.set_text("", cx));
         }
         cx.notify();
@@ -179,13 +199,13 @@ impl Viewer {
 
     pub(super) fn certify_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let place = self.certified_place();
-        let Some(Certifying::Placing { identity, from }) = &mut self.certifying else { return };
+        let Some(Certifying::Placing { identity, look, from }) = &mut self.certifying else { return };
         *from = None;
-        let (Some((page, mut rect)), identity) = (place, identity.clone()) else { return };
+        let (Some((page, mut rect)), identity, look) = (place, identity.clone(), look.clone()) else { return };
         if (rect[2] - rect[0]) * self.zoom < 20.0 {
             // Only a click: a box of the usual size, on the page.
             let (w, h) = self.sizes[page];
-            let (wide, high) = (180.0_f32.min(w), 44.0_f32.min(h));
+            let (wide, high) = (if look.is_some() { 250.0_f32 } else { 180.0 }.min(w), 44.0_f32.min(h));
             let (x, y) = (rect[0].min(w - wide), rect[1].min(h - high));
             rect = [x, y, x + wide, y + high];
         }
@@ -204,7 +224,6 @@ impl Viewer {
         let stem = std::path::Path::new(&self.name.to_string()).file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let file = self.versions.file();
         let work = cx.background_executor().spawn(async move {
-            let new = NewSignature { page, rect, name: &identity.name, lines: &words, time: &stamp };
             let sign = |parts: &[&[u8]]| {
                 let signature = identity.sign(parts).map_err(|e| e.to_string())?;
                 // Better not signed than signed wrongly.
@@ -213,7 +232,14 @@ impl Viewer {
                     _ => Err("the certificate and its key do not work together".into()),
                 }
             };
-            let data = document.sign(&new, sign).map_err(|e| e.0)?;
+            let make = |mark: Option<pdfrond_pdf::SignatureMark>| {
+                document.sign(&NewSignature { page, rect, name: &identity.name, lines: &words, mark, time: &stamp }, sign)
+            };
+            let data = match &look {
+                Some(look) => look.with_mark(make),
+                None => make(None),
+            }
+            .map_err(|e| e.0)?;
             // Once to save, and once to show.
             let open = |data| document.reopen(data).map_err(|e| e.0);
             Ok::<_, String>((open(data.clone())?, open(data)?))
@@ -285,13 +311,34 @@ impl Viewer {
         Some(lines(move |at| vec![[(l, top), (r, top), (r, b), (l, b), (l, top)].map(at).to_vec()], 1.5, t.accent))
     }
 
+    pub(super) fn is_choosing_certificate(&self) -> bool {
+        matches!(self.certifying, Some(Certifying::Choosing { .. }))
+    }
+
     pub(super) fn certificate_panel(&self, t: Theme, cx: &mut Context<Self>) -> Option<Div> {
-        let Some(Certifying::Password { name, wrong, .. }) = &self.certifying else { return None };
-        let hint = if *wrong { "Wrong password".to_string() } else { format!("Password for {name}") };
+        let Some(Certifying::Choosing { file, wrong, saved, look }) = &self.certifying else { return None };
+        let label = |text: &'static str| div().text_color(t.faint).child(text);
+        let name = file.as_ref().map(|f| SharedString::from(f.0.clone()));
+        let choose = text_button("certificate-file", if name.is_some() { "Change..." } else { "Choose a file..." }, name.is_none(), t)
+            .on_click(cx.listener(|this, _, window, cx| this.choose_certificate(window, cx)));
         let panel = Self::panel(t)
+            .w(px(460.0))
             .child(Self::panel_title("Sign with a certificate"))
-            .child(div().text_color(t.faint).child(hint))
-            .child(boxed(&self.certificate_field, t))
+            .child(label("Shows who signed the file, and whether it was changed since."))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(choose)
+                    .child(div().flex_1().min_w_0().truncate().when(name.is_none(), |d| d.text_color(t.faint)).child(name.unwrap_or("A .p12 or .pfx file".into()))),
+            )
+            .when(file.is_some(), |d| {
+                d.child(label(if *wrong { "Wrong password" } else { "Password of the file" }))
+                    .child(boxed(&self.certificate_field, t))
+                    .child(label("How it looks"))
+                    .child(Self::signature_choices(saved, *look, t, cx))
+            })
             .child(
                 div()
                     .flex()
@@ -301,10 +348,12 @@ impl Viewer {
                         text_button("certificate-cancel", "Cancel", false, t)
                             .on_click(cx.listener(|this, _, window, cx| this.stop_certifying(window, cx))),
                     )
-                    .child(
-                        text_button("certificate-open", "Next", true, t)
-                            .on_click(cx.listener(|this, _, window, cx| this.open_certificate(window, cx))),
-                    ),
+                    .when(file.is_some(), |d| {
+                        d.child(
+                            text_button("certificate-open", "Next", true, t)
+                                .on_click(cx.listener(|this, _, window, cx| this.open_certificate(window, cx))),
+                        )
+                    }),
             );
         Some(Self::over_pages().child(panel))
     }
