@@ -77,7 +77,7 @@ mod desktop {
                 end.chars().map(|c| if c.is_alphabetic() { format!("[{c}{}]", c.to_uppercase()) } else { c.into() }).collect()
             };
             let pictures = |name: &str| {
-                PICTURES.iter().fold(FileFilter::new(name), |f, end| f.glob(&format!("*.{}", any_case(end))))
+                PICTURES.iter().fold(FileFilter::new(name), |f, end| f.glob(&format!("*.{}", any_case(end)))).mimetype("image/*")
             };
             let filters = match files {
                 Files::Documents => vec![
@@ -97,6 +97,8 @@ mod desktop {
                     .title("Open")
                     .accept_label("Open")
                     .current_folder::<PathBuf>(folder)?
+                    // Some file choosers start with all files otherwise.
+                    .current_filter(filters.first().cloned())
                     .filters(filters);
                 request.send().await?.response()
             };

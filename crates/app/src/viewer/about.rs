@@ -10,8 +10,8 @@ pub(super) enum About {
     Licences,
     /// One of them, by its place in the list.
     Licence(usize),
-    /// Changing the title of the document.
-    Title,
+    /// The file and its title.
+    Document,
 }
 
 /// Something that PDFrond contains.
@@ -41,19 +41,34 @@ static LICENCES: LazyLock<Vec<Licence>> = LazyLock::new(|| {
     };
     list.lines().filter_map(read).collect()
 });
-static LOGO: LazyLock<Arc<Image>> =
+pub(super) static LOGO: LazyLock<Arc<Image>> =
     LazyLock::new(|| Arc::new(Image::from_bytes(ImageFormat::Png, include_bytes!("../../assets/app/pdfrond-256.png").to_vec())));
 
 /// The height of a row in the list of licences.
 const ROW: f32 = 28.0;
 
+pub(super) const SOURCE: &str = "https://github.com/trolleyman/pdfrond";
+
 impl Viewer {
+    pub(super) fn show_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.document.is_some() {
+            self.show_about(Some(About::Document), window, cx);
+        }
+    }
+
     pub(super) fn show_about(&mut self, what: Option<About>, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_open = false;
+        if matches!(what, Some(About::Licence(_))) {
+            // The list of all of them stays where it is.
+            self.licences_at = std::mem::take(&mut self.licence_scroll);
+        } else if matches!(self.about, Some(About::Licence(_))) {
+            self.licence_scroll = std::mem::take(&mut self.licences_at);
+        }
         self.about = what;
         self.focus.focus(window, cx);
-        if what == Some(About::Title) {
+        if what == Some(About::Document) {
             self.finish_markup(cx);
+            self.count_scans(cx);
             let title = self.document.as_ref().and_then(|d| d.title()).unwrap_or_default();
             self.title_field.update(cx, |f, cx| {
                 f.set_text(title, cx);
@@ -100,7 +115,9 @@ impl Viewer {
                 .id(i)
                 .w_full()
                 .h(px(ROW))
-                .px_2()
+                .pl_2()
+                // Beside the scroll bar.
+                .pr(px(SCROLLBAR + 6.0))
                 .flex()
                 .items_center()
                 .gap_3()
@@ -121,19 +138,36 @@ impl Viewer {
     }
 
     /// A panel with a list, as high as there is room.
-    fn list_panel(&self, title: &'static str, list: UniformList, back: Stateful<Div>, t: Theme) -> Div {
-        let frame = div().h(px((self.content.1 - 260.0).clamp(120.0, 560.0))).overflow_hidden().p_2().rounded(px(5.0));
+    fn list_panel(&self, title: &'static str, list: UniformList, back: About, t: Theme, cx: &mut Context<Self>) -> Div {
+        let frame = div().relative().h(px((self.content.1 - 200.0).clamp(120.0, 600.0))).overflow_hidden().py_2().pl_2().rounded(px(5.0));
+        let back = icon_button("left", "Back", Look::Normal, t)
+            .on_click(cx.listener(move |this, _, window, cx| this.show_about(Some(back), window, cx)));
+        let list = list.size_full().track_scroll(&self.licence_scroll);
         Self::panel(t)
             .w(px((self.content.0 - 80.0).min(700.0)))
-            .child(Self::panel_title(title))
-            .child(frame.bg(t.field).border_1().border_color(t.line).child(list.size_full()))
-            .child(div().flex().justify_end().child(back))
+            .child(div().flex().items_center().gap_2().ml(px(-6.0)).child(back).child(Self::panel_title(title)))
+            .child(frame.bg(t.field).border_1().border_color(t.line).child(list).child(self.draw_scrollbar(List::Panel, t, cx)))
     }
 
     pub(super) fn about_panel(&self, t: Theme, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let close = |id: &'static str, label: &'static str, strong: bool, to: Option<About>| {
             text_button(id, label, strong, t).on_click(cx.listener(move |this, _, window, cx| this.show_about(to, window, cx)))
         };
+        let label = |name: &'static str| div().w(px(56.0)).flex_none().text_color(t.faint).child(name);
+        let path = self.path.as_ref().map(|p| std::path::absolute(p).unwrap_or(p.clone()));
+        let folder = path.as_ref().and_then(|p| p.parent()).map(|p| SharedString::from(p.to_string_lossy().into_owned()));
+        let pages = SharedString::from(self.sizes.len().to_string());
+        let scans = self.scan_count();
+        let scanned = SharedString::from(match scans {
+            None => "...".to_string(),
+            Some(0) => "None".into(),
+            Some(1) => "1 page".into(),
+            Some(n) => format!("{n} pages"),
+        });
+        let facts = [("File", Some(self.name.clone())), ("Folder", folder), ("Pages", Some(pages)), ("Scans", Some(scanned))];
+        let facts = div().flex().flex_col().gap_1().children(
+            facts.into_iter().filter_map(|(name, v)| Some(div().flex().gap_3().child(label(name)).child(div().flex_1().min_w_0().child(v?)))),
+        );
         let panel = match self.about? {
             About::App => Self::panel(t)
                 .child(
@@ -145,10 +179,11 @@ impl Viewer {
                         .child(
                             div()
                                 .child(div().text_size(px(20.0)).font_weight(FontWeight::SEMIBOLD).child("PDFrond"))
-                                .child(div().text_color(t.faint).child(concat!("Version ", env!("CARGO_PKG_VERSION")))),
+                                .child(div().text_color(t.faint).child(concat!("Version ", env!("CARGO_PKG_VERSION"))))
+                                .child(div().text_color(t.faint).child("MIT licence")),
                         ),
                 )
-                .child(div().child("Fast, open source, local-first PDF editor for desktop and web").child(div().text_color(t.faint).child("MIT licence")))
+                .child("Fast, open source, local-first PDF editor for desktop and web")
                 .child(
                     div()
                         .flex()
@@ -156,30 +191,37 @@ impl Viewer {
                         .child(close("licences", "Licences", false, Some(About::Licences)))
                         .child(
                             text_button("source", "Source code", false, t)
-                                .on_click(|_, _, cx| cx.open_url("https://github.com/trolleyman/pdfrond")),
+                                .on_click(|_, _, cx| cx.open_url(SOURCE)),
                         )
                         .child(div().flex_1())
                         .child(close("about-close", "Close", true, None)),
                 ),
             About::Licences => {
-                let list = uniform_list("licences", LICENCES.len() + 2, cx.processor(Self::draw_licences)).track_scroll(&self.licence_scroll);
-                self.list_panel("Licences", list, close("licences-back", "Back", true, Some(About::App)), t)
+                let list = uniform_list("licences", LICENCES.len() + 2, cx.processor(Self::draw_licences));
+                self.list_panel("Licences", list, About::App, t, cx)
             }
             About::Licence(at) => {
                 let licence = &LICENCES[at];
                 let list = uniform_list(("licence", at), licence.lines.len(), cx.processor(Self::draw_licence)).text_size(px(12.0));
-                self.list_panel(licence.name, list, close("licence-back", "Back", true, Some(About::Licences)), t)
+                self.list_panel(licence.name, list, About::Licences, t, cx)
             }
-            About::Title => Self::panel(t)
-                .child(Self::panel_title("Document title"))
-                .child(boxed(&self.title_field, t))
+            About::Document => Self::panel(t)
+                .child(Self::panel_title("Document"))
+                .child(facts)
+                .child(div().flex().items_center().gap_3().child(label("Title")).child(div().flex_1().child(boxed(&self.title_field, t))))
                 .child(
                     div()
                         .flex()
-                        .justify_end()
                         .gap_2()
+                        .when(scans.is_some_and(|n| n > 0) && self.recognition.is_none(), |d| {
+                            d.child(text_button("recognise", "Recognise text", false, t).on_click(cx.listener(|this, _, window, cx| {
+                                this.show_about(None, window, cx);
+                                this.recognize(window, cx);
+                            })))
+                        })
+                        .child(div().flex_1())
                         .child(close("title-cancel", "Cancel", false, None))
-                        .child(text_button("title-change", "Change", true, t).on_click(cx.listener(|this, _, window, cx| this.change_title(window, cx)))),
+                        .child(text_button("title-change", "Save title", true, t).on_click(cx.listener(|this, _, window, cx| this.change_title(window, cx)))),
                 ),
         };
         Some(Self::over_pages().id("about").child(panel))

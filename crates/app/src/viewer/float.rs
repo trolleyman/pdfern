@@ -1,0 +1,164 @@
+//! What is chosen on a page, drawn by the app itself, so that it follows the mouse and the keyboard at once.
+//! The page is drawn without it, and gets it back once it is no longer chosen.
+use super::*;
+use pdfrond_pdf::{Annotation, Kind, Show};
+
+/// Something larger, in pixels, takes too long to draw for each movement of the mouse.
+const LARGEST: f32 = 6.0e6;
+
+pub(super) struct Float {
+    page: usize,
+    /// Which one the page leaves out. A text box that is still being typed is on no page yet.
+    id: Option<usize>,
+    /// Not if there is nothing to see.
+    image: Option<Arc<RenderImage>>,
+    /// The part of the page, in pixels at `scale`: x, y, width, height.
+    area: [u32; 4],
+    scale: f32,
+    /// How far it was moved since it was drawn, in points.
+    by: markup::Spot,
+    /// Whether an edge of the page cuts it off.
+    cut: bool,
+    shown: Annotation,
+    version: Arc<Document>,
+}
+
+impl Float {
+    pub(super) fn draw(&self, zoom: f32, pixels: f32) -> Option<impl IntoElement + use<>> {
+        let image = self.image.clone()?;
+        let size = |v: u32| if self.scale == zoom * pixels { px(v as f32 / pixels) } else { px(v as f32 / self.scale * zoom) };
+        let [x, y, w, h] = self.area;
+        let (left, top) = (size(x) + px(self.by.0 * zoom), size(y) + px(self.by.1 * zoom));
+        Some(img(image).absolute().left(left).top(top).w(size(w)).h(size(h)).object_fit(ObjectFit::Fill))
+    }
+
+    pub(super) fn into_image(self) -> Option<Arc<RenderImage>> {
+        self.image
+    }
+}
+
+/// Whether two states of something differ in nothing but their place.
+fn looks_same(a: &Annotation, b: &Annotation) -> bool {
+    let near = |a: f32, b: f32| (a - b).abs() < 0.02;
+    let size = |r: [f32; 4]| (r[2] - r[0], r[3] - r[1]);
+    let (p, q) = (size(a.rect), size(b.rect));
+    a.kind == b.kind
+        && (a.color, a.text_size, a.width, a.shape.crop) == (b.color, b.text_size, b.width, b.shape.crop)
+        && near(a.shape.angle, b.shape.angle)
+        && near(p.0, q.0)
+        && near(p.1, q.1)
+        && (a.kind != Kind::Text || a.text == b.text)
+}
+
+/// The part of a page that something covers, in pixels, and whether an edge of the page cuts it off.
+fn area_of(rect: [f32; 4], page: (f32, f32), scale: f32) -> ([u32; 4], bool) {
+    let side = |from: f32, to: f32, whole: f32| {
+        let whole = (whole * scale).round();
+        let (a, b) = ((from * scale).floor() - 1.0, (to * scale).ceil() + 1.0);
+        (a.clamp(0.0, whole), b.clamp(0.0, whole), a < 0.0 || b > whole)
+    };
+    let (x, y) = (side(rect[0], rect[2], page.0), side(rect[1], rect[3], page.1));
+    ([x.0 as u32, y.0 as u32, (x.1 - x.0) as u32, (y.1 - y.0) as u32], x.2 || y.2)
+}
+
+impl Viewer {
+    /// The one that a page has to leave out.
+    pub(super) fn left_out(&self, page: usize) -> Option<usize> {
+        self.float.as_ref().filter(|f| f.page == page)?.id
+    }
+
+    pub(super) fn floats_on(&self, page: usize) -> bool {
+        self.float.as_ref().is_some_and(|f| f.page == page)
+    }
+
+    /// A page has to be drawn again.
+    pub(super) fn redraw_page(&mut self, page: usize) {
+        self.edits += 1;
+        self.edited.insert(page, self.edits);
+    }
+
+    /// Follows what is chosen. Called before each frame.
+    pub(super) fn update_float(&mut self) {
+        let scale = self.zoom * self.pixels;
+        let wanted = self.to_float().filter(|(page, _, a, _)| {
+            let [w, h] = [a.rect[2] - a.rect[0], a.rect[3] - a.rect[1]].map(|v| v * scale);
+            w * h < LARGEST && w.max(h) < 8000.0 && self.visible().contains(page)
+        });
+        if self.float.as_ref().map(|f| (f.page, f.id)) != wanted.as_ref().map(|w| (w.0, w.1)) {
+            self.land();
+        }
+        let Some((page, id, now, version)) = wanted else { return };
+        let begins = self.float.is_none();
+        if let Some(float) = &mut self.float
+            && float.scale == scale
+        {
+            let still = !self.markup.is_dragging();
+            if Arc::ptr_eq(&float.version, &version) && (still && float.by == (0.0, 0.0) || !still) {
+                return;
+            }
+            if !still && !float.cut && looks_same(&float.shown, &now) {
+                float.by = (now.rect[0] - float.shown.rect[0], now.rect[1] - float.shown.rect[1]);
+                float.version = version;
+                return;
+            }
+        }
+        let (area, cut) = area_of(now.rect, version.page_size(page), scale);
+        let draw = || {
+            if area[2] == 0 || area[3] == 0 || self.markup.is_blank() {
+                return None;
+            }
+            let mut r = version.render_some(page, scale, area, Show::Only(now.id)).ok()?;
+            // GPUI wants BGRA.
+            r.rgba.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
+            Some(Arc::new(RenderImage::new([image::Frame::new(image::RgbaImage::from_raw(r.width, r.height, r.rgba)?)])))
+        };
+        let image = draw();
+        let new = Float { page, id, image, area, scale, by: (0.0, 0.0), cut, shown: now, version };
+        let old = self.float.replace(new);
+        self.retired.extend(old.and_then(Float::into_image));
+        if begins && id.is_some() {
+            self.redraw_page(page);
+        }
+    }
+
+    /// Gives what floats back to its page.
+    fn land(&mut self) {
+        let Some(float) = self.float.take() else { return };
+        let there = float.id.is_some_and(|id| self.has_annotation(float.page, id));
+        if float.id.is_some() {
+            self.redraw_page(float.page);
+        }
+        if there && float.image.is_some() {
+            self.keep_until_drawn(float.page, markup::Kept::Float(float));
+        } else {
+            self.retired.extend(float.into_image());
+        }
+    }
+
+    /// Lets go of it at once, as when pages get other places.
+    pub(super) fn drop_float(&mut self) {
+        if let Some(float) = self.float.take() {
+            self.redraw_page(float.page);
+            self.retired.extend(float.into_image());
+        }
+    }
+
+    /// What was a new text box is on its page now.
+    pub(super) fn float_has_id(&mut self, id: usize) {
+        if let Some(float) = &mut self.float {
+            float.id = Some(id);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::area_of;
+
+    #[test]
+    fn areas_stay_on_the_page() {
+        assert_eq!(area_of([10.0, 20.0, 30.0, 40.0], (100.0, 100.0), 2.0), ([19, 39, 42, 42], false));
+        assert_eq!(area_of([-10.0, 90.0, 30.0, 140.0], (100.0, 100.0), 1.0), ([0, 89, 31, 11], true));
+        assert_eq!(area_of([-50.0, 0.0, -10.0, 10.0], (100.0, 100.0), 1.0).0[2], 0);
+    }
+}

@@ -1,7 +1,7 @@
 //! Marking up pages: the tools, and choosing, moving, resizing, turning and cropping what is on a page.
 use super::*;
 use std::time::Duration;
-use pdfrond_pdf::{Annotation, Change, Kind, LINE, Mark, New, PADDING, Picture, Rgb, Shape};
+use pdfrond_pdf::{Annotation, Change, Kind, LINE, Mark, New, PADDING, Picture, Rgb, Shape, TextRow};
 
 /// Colours to choose from, in the order of the rainbow. As many of each kind, so that the bar keeps its width.
 type Palette = [Rgb; 7];
@@ -51,34 +51,118 @@ enum Action {
     Mark(Mark),
     /// Dragging out a new text box.
     Text(usize, Spot),
+    /// Selecting in the text box that is being typed in.
+    Select,
 }
 
 #[derive(Clone, PartialEq)]
 enum Editing {
     /// What a field of a form says.
     Form(usize, usize),
-    NewText(usize, Shape),
+    /// The rest is in `Markup::draft`.
+    NewText(usize),
     Text(usize, usize),
     NewComment(usize, Spot),
     Comment(usize, usize),
 }
 
-/// How text that is typed on a page looks, in points from the top left of the page.
-struct TextLook {
+/// A text box that is being typed in. The document does not have it like this yet.
+#[derive(Clone)]
+struct Draft {
+    page: usize,
+    /// As it is in the document, unless it is new.
+    old: Option<Annotation>,
+    /// Where it was put, if it was moved. Its height follows from its text.
+    place: Option<Shape>,
+    size: f32,
+    color: Rgb,
+    /// Whether it says nothing. Then a letter stands in for the text, to know how high it is.
+    blank: bool,
+    now: Annotation,
+    /// A version of the document that has it like this.
+    version: Option<Arc<Document>>,
+    rows: Vec<TextRow>,
+}
+
+impl Draft {
+    /// A version of a document with it, and which annotation it is there.
+    fn put(&self, document: &Document, text: &str) -> Result<(Document, usize), pdfrond_pdf::Error> {
+        let (page, size, color) = (self.page, self.size, self.color);
+        let Some(old) = &self.old else {
+            return document.annotate(page, New::Text { shape: self.place.unwrap_or(self.now.shape), text, size, color });
+        };
+        let mut new = document.change_annotation(page, old.id, Change::Text(text))?;
+        if size != old.text_size {
+            new = new.change_annotation(page, old.id, Change::TextSize(size))?;
+        }
+        if color != old.color {
+            new = new.change_annotation(page, old.id, Change::Color(color))?;
+        }
+        if let Some(shape) = self.place {
+            new = new.change_annotation(page, old.id, Change::Shape(shape))?;
+        }
+        Ok((new, old.id))
+    }
+
+    fn differs(&self, text: &str) -> bool {
+        match &self.old {
+            None => !text.trim().is_empty(),
+            Some(old) => old.text != text || self.place.is_some_and(|p| p != old.shape) || (self.size, self.color) != (old.text_size, old.color),
+        }
+    }
+}
+
+/// What a number in one of the bars is for.
+#[derive(Clone, Copy, PartialEq)]
+enum Measure {
+    Text,
+    Pen,
+}
+
+impl Measure {
+    fn choices(self) -> &'static [f32] {
+        match self {
+            Measure::Text => &[8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 24.0, 32.0, 48.0, 72.0, 96.0],
+            Measure::Pen => &[0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 24.0],
+        }
+    }
+
+    fn limits(self) -> (f32, f32) {
+        match self {
+            Measure::Text => (1.0, 400.0),
+            Measure::Pen => (0.25, 100.0),
+        }
+    }
+}
+
+/// Without decimals that say nothing.
+fn short(v: f32) -> String {
+    format!("{}", (v * 100.0).round() / 100.0)
+}
+
+/// Where the bar beside something is, and for what, so that it stays under the mouse.
+struct CardPlace {
+    of: (usize, usize),
+    at: Spot,
+    scroll: (f32, f32),
+    zoom: f32,
+}
+
+/// How text that is typed in a field of a form looks, in points from the top left of the page.
+pub(super) struct TextLook {
     at: Spot,
     wide: f32,
-    /// Only for fields of forms. Text boxes grow.
-    high: Option<f32>,
+    high: f32,
     size: f32,
-    ink: Rgb,
     multiline: bool,
     align: f32,
 }
 
 /// What was just added to a page, which does not show it yet.
-enum Kept {
+pub(super) enum Kept {
     Strokes(Vec<Vec<Spot>>, f32, Rgb),
     Text(TextLook, String),
+    Float(float::Float),
 }
 
 /// Text that was being typed when the document was saved.
@@ -86,6 +170,7 @@ pub(super) struct Typing {
     editing: Editing,
     text: String,
     selection: std::ops::Range<usize>,
+    draft: Option<Draft>,
 }
 
 pub(super) struct Markup {
@@ -94,8 +179,6 @@ pub(super) struct Markup {
     pub(super) tool: Option<Tool>,
     light: Rgb,
     strong: Rgb,
-    /// Whether the last tool was one with light colours.
-    lately_light: bool,
     pub(super) picker: Option<super::color::Picker>,
     text_size: f32,
     pen: f32,
@@ -109,6 +192,15 @@ pub(super) struct Markup {
     /// With the page, the number of the edit, and the frames since the page shows it.
     kept: Vec<(usize, u64, u8, Kept)>,
     editing: Option<Editing>,
+    /// Goes with editing a text box.
+    draft: Option<Draft>,
+    /// The open list of sizes, and whether it is for what is chosen.
+    sizes: Option<(Measure, bool)>,
+    over_sizes: bool,
+    card: Option<CardPlace>,
+    over_card: bool,
+    /// Whether what was pressed was chosen before.
+    was_chosen: bool,
     /// The text in the field when editing started.
     was: String,
     /// The version that a double click with a marking tool made. A third click marks the line instead.
@@ -130,7 +222,6 @@ impl Markup {
             tool: None,
             light: LIGHT[2],
             strong: STRONG[1],
-            lately_light: true,
             picker: None,
             text_size: 12.0,
             pen: 2.0,
@@ -141,6 +232,12 @@ impl Markup {
             field,
             kept: vec![],
             editing: None,
+            draft: None,
+            sizes: None,
+            over_sizes: false,
+            card: None,
+            over_card: false,
+            was_chosen: false,
             was: String::new(),
             marked_word: None,
             clicks: 0,
@@ -173,6 +270,17 @@ impl Markup {
     /// Drops what is being typed.
     pub(super) fn stop_typing(&mut self) {
         self.editing = None;
+        self.draft = None;
+    }
+
+    /// Whether something chosen is being moved, turned or resized.
+    pub(super) fn is_dragging(&self) -> bool {
+        matches!(self.action, Some(Action::Move(..) | Action::Resize(..) | Action::Turn(_)))
+    }
+
+    /// Whether it is a text box that says nothing yet.
+    pub(super) fn is_blank(&self) -> bool {
+        self.draft.as_ref().is_some_and(|d| d.blank)
     }
 
     fn color(&self, tool: Tool) -> Rgb {
@@ -183,14 +291,9 @@ impl Markup {
         matches!(tool, Tool::Mark(Mark::Highlight) | Tool::Comment)
     }
 
-    /// Whether the bar has the light colours: those of what is being made, or else of the last tool.
+    /// Whether what is made next has one of the light colours.
     fn shows_light(&self) -> bool {
-        match (&self.editing, self.tool) {
-            (Some(Editing::NewText(..) | Editing::Text(..)), _) => false,
-            (Some(Editing::NewComment(..)), _) => true,
-            (_, Some(tool)) => Self::is_light(tool),
-            _ => self.lately_light,
-        }
+        self.tool.is_some_and(Self::is_light)
     }
 }
 
@@ -222,6 +325,8 @@ pub(super) fn read_picture(data: &[u8]) -> Option<Picture> {
 
 impl Viewer {
     pub(super) fn reset_markup(&mut self, cx: &mut Context<Self>) {
+        self.forget_kept();
+        self.drop_float();
         let old = std::mem::replace(&mut self.markup, Markup::new(cx));
         self.markup = Markup {
             known: HashMap::new(),
@@ -231,6 +336,9 @@ impl Viewer {
             strokes: None,
             kept: vec![],
             editing: None,
+            draft: None,
+            sizes: None,
+            card: None,
             marked_word: None,
             picker: None,
             ..old
@@ -246,7 +354,24 @@ impl Viewer {
         self.annotations(page).iter().find(|a| a.id == id).cloned()
     }
 
+    pub(super) fn has_annotation(&mut self, page: usize, id: usize) -> bool {
+        self.annotation((page, id)).is_some()
+    }
+
+    /// What floats above its page: which one the page has to leave out, how it is now, and a version that has it like that.
+    pub(super) fn to_float(&mut self) -> Option<(usize, Option<usize>, Annotation, Arc<Document>)> {
+        if let Some(d) = &self.markup.draft {
+            return Some((d.page, d.old.as_ref().map(|a| a.id), d.now.clone(), d.version.clone()?));
+        }
+        let (page, a) = self.chosen()?;
+        let moves = matches!(a.kind, Kind::Text | Kind::Picture | Kind::Drawing | Kind::Comment) && !a.locked;
+        Some((page, Some(a.id), a, self.document.clone()?)).filter(|_| moves)
+    }
+
     fn chosen(&mut self) -> Option<(usize, Annotation)> {
+        if let Some(d) = &self.markup.draft {
+            return Some((d.page, d.now.clone()));
+        }
         let place = self.markup.chosen?;
         Some((place.0, self.annotation(place)?))
     }
@@ -290,9 +415,6 @@ impl Viewer {
             return;
         }
         self.finish_markup(cx);
-        if let Some(tool) = tool {
-            self.markup.lately_light = Markup::is_light(tool);
-        }
         // Text that is already selected is marked right away.
         if let Some(Tool::Mark(mark)) = tool
             && self.selected().is_some()
@@ -313,6 +435,7 @@ impl Viewer {
         let (Some((from, to)), Some(document)) = (self.selected(), self.document.clone()) else { return };
         let color = self.markup.color(Tool::Mark(mark));
         let mut new: Option<Document> = None;
+        let mut last_one = None;
         // One for each page, but a single step to undo.
         for page in from.0..=to.0 {
             let text = self.texts.get(&page).cloned().unwrap_or_else(|| document.page_text(page).into());
@@ -322,12 +445,19 @@ impl Viewer {
             }
             let last = new.as_ref().unwrap_or(&document);
             match last.annotate(page, New::Mark { mark, parts: &parts, turn: text.turn(), color }) {
-                Ok((marked, _)) => new = Some(marked),
+                Ok((marked, id)) => {
+                    new = Some(marked);
+                    last_one = Some((page, id));
+                }
                 Err(e) => return self.say(failed(e), cx),
             }
         }
         if let Some(new) = new {
             self.edit(new, cx);
+            if self.markup.tool.is_none() {
+                // Its bar has the colours.
+                self.markup.chosen = last_one;
+            }
         }
         self.selection = None;
         cx.notify();
@@ -339,6 +469,7 @@ impl Viewer {
         self.markup.chosen = None;
         self.markup.cropping = false;
         self.markup.picker = None;
+        self.markup.sizes = None;
         self.form_menu = None;
     }
 
@@ -352,6 +483,9 @@ impl Viewer {
 
     /// Whether something is being typed or drawn that is not in the document yet.
     pub(super) fn has_unfinished(&self, cx: &App) -> bool {
+        if let Some(draft) = &self.markup.draft {
+            return draft.differs(self.markup.field.read(cx).text());
+        }
         self.markup.strokes.is_some()
             || self.markup.editing.is_some() && self.markup.field.read(cx).text().trim_end() != self.markup.was.trim_end()
     }
@@ -360,7 +494,7 @@ impl Viewer {
     pub(super) fn pause_typing(&mut self, cx: &mut Context<Self>) -> Option<Typing> {
         let field = self.markup.field.read(cx);
         let (text, selection) = (field.text().to_string(), field.selection());
-        let before = self.markup.editing.clone();
+        let (before, draft) = (self.markup.editing.clone(), self.markup.draft.clone());
         self.markup.action = None;
         self.finish_strokes(cx);
         let written = self.finish_editing(cx);
@@ -370,11 +504,11 @@ impl Viewer {
             new @ (Editing::NewText(..) | Editing::NewComment(..)) if text.trim().is_empty() => new,
             _ => written?,
         };
-        Some(Typing { editing, text, selection })
+        Some(Typing { editing, text, selection, draft })
     }
 
     pub(super) fn resume_typing(&mut self, typing: Option<Typing>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Typing { editing, text, selection }) = typing else { return };
+        let Some(Typing { editing, text, selection, draft }) = typing else { return };
         if let Editing::Form(page, id) = editing {
             let Some(field) = self.form_field(page, id) else { return };
             self.type_in(page, &field, window, cx);
@@ -383,12 +517,39 @@ impl Viewer {
             self.markup.chosen = Some((page, id));
             if a.kind == Kind::Text { self.edit_text(page, &a, window, cx) } else { self.start_comment(page, &a, window, cx) }
         } else {
+            if matches!(editing, Editing::NewText(_)) {
+                self.markup.draft = draft;
+            }
             self.start_editing(editing, String::new(), window, cx);
         }
         self.markup.field.update(cx, |f, cx| {
             f.set_text(text, cx);
             f.select(selection, cx);
         });
+        self.redraft(cx);
+    }
+
+    /// Gives the focus back to the text box being typed in, or else to the pages.
+    pub(super) fn refocus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = if self.markup.draft.is_some() { self.markup.field.focus_handle(cx) } else { self.focus.clone() };
+        focus.focus(window, cx);
+    }
+
+    /// Puts a text box that is being dragged while typing back.
+    fn put_back(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.markup.is_dragging() {
+            return false;
+        }
+        let (Some(draft), Some(Action::Move(_, a) | Action::Resize(_, a) | Action::Turn(a))) =
+            (&mut self.markup.draft, &self.markup.action)
+        else {
+            return false;
+        };
+        draft.place = Some(a.shape);
+        self.markup.action = None;
+        self.drag = None;
+        self.redraft(cx);
+        true
     }
 
     /// Gives the focus back to the pages when nothing is being typed.
@@ -413,10 +574,19 @@ impl Viewer {
             cx.notify();
             return true;
         }
+        if self.markup.sizes.is_some() {
+            self.close_sizes(window, cx);
+            return true;
+        }
+        if self.close_picker(cx) {
+            self.refocus(window, cx);
+            return true;
+        }
+        if self.put_back(cx) {
+            return true;
+        }
         let m = &mut self.markup;
-        if m.picker.is_some() {
-            m.picker = None;
-        } else if m.action.is_some() {
+        if m.action.is_some() {
             m.action = None;
             self.drag = None;
             self.abandon(cx);
@@ -460,6 +630,19 @@ impl Viewer {
         }
     }
 
+    /// The button for it, also while it is being typed in.
+    fn delete_chosen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
+        cx.notify();
+        if let Some(draft) = self.markup.draft.take() {
+            self.markup.editing = None;
+            self.markup.chosen = draft.old.map(|a| (draft.page, a.id));
+        }
+        if self.markup.chosen.is_some() {
+            self.remove_chosen(cx);
+        }
+    }
+
     // Typing
 
     fn start_editing(&mut self, editing: Editing, text: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -467,7 +650,7 @@ impl Viewer {
         self.markup.was = text.clone();
         self.markup.field.update(cx, |f, cx| {
             (f.multiline, f.masked) = (true, false);
-            (f.longest, f.tallest, f.align) = (None, None, 0.0);
+            (f.longest, f.tallest, f.align, f.guide) = (None, None, 0.0, None);
             f.set_text("", cx);
             f.take_focus(window, cx);
             f.set_text(text, cx);
@@ -493,14 +676,80 @@ impl Viewer {
         });
     }
 
+    /// Starts typing in a text box: one that is there, or a new one.
     fn edit_text(&mut self, page: usize, a: &Annotation, window: &mut Window, cx: &mut Context<Self>) {
-        // Out of sight while its text is in the field.
-        if let Some(document) = &self.document
-            && let Ok(hidden) = document.change_annotation(page, a.id, Change::Text(""))
-        {
-            self.preview(hidden, cx);
+        self.start_draft(page, Some(a.clone()), a.clone(), window, cx);
+    }
+
+    fn start_draft(&mut self, page: usize, old: Option<Annotation>, now: Annotation, window: &mut Window, cx: &mut Context<Self>) {
+        let editing = old.as_ref().map_or(Editing::NewText(page), |a| Editing::Text(page, a.id));
+        let (size, color, text) = (now.text_size, now.color, now.text.clone());
+        self.markup.draft = Some(Draft { page, old, place: None, size, color, blank: false, now, version: None, rows: vec![] });
+        self.start_editing(editing, text, window, cx);
+        self.redraft(cx);
+        if self.markup.draft.as_ref().is_some_and(|d| d.version.is_none()) {
+            // It can not be changed, and why was said.
+            self.markup.stop_typing();
+            self.focus.focus(window, cx);
         }
-        self.start_editing(Editing::Text(page, a.id), a.text.clone(), window, cx);
+    }
+
+    /// Works out how the text box that is being typed in looks now.
+    fn redraft(&mut self, cx: &mut Context<Self>) {
+        let (Some(draft), Some(document)) = (&mut self.markup.draft, &self.document) else { return };
+        let text = self.markup.field.read(cx).text().to_string();
+        draft.blank = text.trim().is_empty();
+        let made = draft.put(document, if draft.blank { "x" } else { &text }).map(|(new, id)| {
+            let now = new.annotations(draft.page).into_iter().find(|a| a.id == id);
+            (new.text_rows(draft.page, id, &text), now, new)
+        });
+        match made {
+            Ok((rows, Some(now), new)) => {
+                draft.now = Annotation { text_size: draft.size, color: draft.color, ..now };
+                draft.rows = rows;
+                draft.version = Some(new.into());
+                self.guide_typing(cx);
+            }
+            Ok(_) => {}
+            Err(e) => self.say(failed(e), cx),
+        }
+        cx.notify();
+    }
+
+    /// Tells the field where the text is.
+    fn guide_typing(&mut self, cx: &mut Context<Self>) {
+        let Some(draft) = &self.markup.draft else { return };
+        let zoom = self.zoom;
+        let rows = draft.rows.iter().map(|r| r.places.iter().map(|(i, x)| (*i, px(x * zoom))).collect()).collect();
+        let guide = Some(Arc::new(Placed { rows, row: px(draft.size * LINE * zoom) }));
+        self.markup.field.update(cx, |f, _| {
+            if f.guide != guide {
+                f.guide = guide;
+            }
+        });
+    }
+
+    /// Where the mouse is in the text that is being typed, from its top left in window pixels.
+    fn mouse_in_text(&self) -> Option<Point<Pixels>> {
+        let d = self.markup.draft.as_ref()?;
+        let (shape, (x, y)) = (d.now.shape, d.now.shape.to_local(self.mouse_on(d.page)));
+        Some(point(px((x + shape.size.0 / 2.0 - PADDING) * self.zoom), px((y + shape.size.1 / 2.0 - PADDING) * self.zoom)))
+    }
+
+    /// Whether the mouse is on the text box being typed in: on its text, or else on its edge.
+    fn on_draft(&self) -> Option<bool> {
+        let d = self.markup.draft.as_ref()?;
+        let shape = d.now.shape;
+        let (x, y) = shape.to_local(self.mouse_on(d.page));
+        // How far outside.
+        let out = (x.abs() - shape.size.0 / 2.0).max(y.abs() - shape.size.1 / 2.0) * self.zoom;
+        (out <= REACH).then_some(out < -(PADDING * self.zoom).min(4.0))
+    }
+
+    fn press_text(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(at) = self.mouse_in_text() {
+            self.markup.field.update(cx, |f, cx| f.press(at, e.modifiers.shift, e.click_count, window, cx));
+        }
     }
 
     /// Returns what the text belongs to now, if it is still there.
@@ -517,6 +766,7 @@ impl Viewer {
 
     fn write_typed(&mut self, cx: &mut Context<Self>) -> Option<Editing> {
         let editing = self.markup.editing.take()?;
+        let draft = self.markup.draft.take();
         let text = self.markup.field.read(cx).text().to_string();
         let blank = text.trim().is_empty();
         cx.notify();
@@ -527,28 +777,34 @@ impl Viewer {
                 }
                 Some(editing)
             }
-            Editing::NewText(page, shape) if !blank => {
-                let (size, color) = (self.markup.text_size, self.markup.strong);
-                let id = self.add(page, New::Text { shape, text: &text, size, color }, cx);
-                self.markup.chosen = id.map(|id| (page, id));
-                Some(Editing::Text(page, id?))
+            Editing::NewText(_) | Editing::Text(..) => {
+                let draft = draft?;
+                let page = draft.page;
+                if blank {
+                    self.markup.chosen = Some((page, draft.old?.id));
+                    self.remove_chosen(cx);
+                    return None;
+                }
+                if !draft.differs(&text) {
+                    return Some(editing);
+                }
+                match draft.put(self.document.as_ref()?, &text) {
+                    Ok((new, id)) => {
+                        self.edit(new, cx);
+                        self.markup.chosen = Some((page, id));
+                        self.float_has_id(id);
+                        Some(Editing::Text(page, id))
+                    }
+                    Err(e) => {
+                        self.say(failed(e), cx);
+                        None
+                    }
+                }
             }
             Editing::NewComment(page, at) if !blank => {
                 let color = self.markup.light;
                 let id = self.add(page, New::Comment { at, text: text.trim_end(), color }, cx)?;
                 Some(Editing::Comment(page, id))
-            }
-            Editing::Text(page, id) => {
-                self.abandon(cx);
-                let old = self.annotation((page, id))?;
-                if blank {
-                    self.markup.chosen = Some((page, id));
-                    self.remove_chosen(cx);
-                    return None;
-                } else if old.text != text {
-                    self.change(page, id, Change::Text(&text), cx);
-                }
-                Some(editing)
             }
             Editing::Comment(page, id) => {
                 let text = text.trim_end();
@@ -563,7 +819,12 @@ impl Viewer {
 
     pub(super) fn markup_event(&mut self, _: &Entity<Field>, event: &FieldEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            FieldEvent::Changed => cx.notify(),
+            FieldEvent::Changed => {
+                // The bar goes out of the way of the text.
+                self.markup.over_card = false;
+                self.redraft(cx);
+                cx.notify();
+            }
             FieldEvent::Tab { back } => {
                 if let Some(Editing::Form(page, id)) = self.markup.editing {
                     self.finish_editing(cx);
@@ -572,6 +833,9 @@ impl Viewer {
                 }
             }
             FieldEvent::Enter { .. } | FieldEvent::Escape => {
+                if self.put_back(cx) {
+                    return;
+                }
                 self.form_menu = None;
                 self.finish_editing(cx);
                 if !matches!(self.chosen(), Some((_, Annotation { kind: Kind::Text, .. }))) {
@@ -723,7 +987,7 @@ impl Viewer {
         let near = |p: Spot| (p.0 - at.0).hypot(p.1 - at.1) <= REACH;
 
         // The handles of what is chosen come first.
-        if self.markup.editing.is_none()
+        if (self.markup.editing.is_none() || self.markup.draft.is_some())
             && let Some((on, a)) = self.chosen()
         {
             let action = if self.can_turn(&a) && near(self.on_view(on, self.knob_place(&a))) {
@@ -735,8 +999,22 @@ impl Viewer {
             if action.is_some() {
                 self.markup.action = action;
                 self.drag = Some(Drag::Markup);
+                self.refocus(window, cx);
                 return true;
             }
+        }
+        if let Some(on_text) = self.on_draft()
+            && let Some((page, a)) = self.chosen()
+        {
+            self.drag = Some(Drag::Markup);
+            if on_text {
+                self.press_text(e, window, cx);
+                self.markup.action = Some(Action::Select);
+            } else {
+                self.markup.action = Some(Action::Move(self.mouse_on(page), a));
+                self.refocus(window, cx);
+            }
+            return true;
         }
         self.form_menu = None;
         let was_editing = self.markup.editing.is_some();
@@ -749,6 +1027,7 @@ impl Viewer {
 
         let (w, h) = self.sizes[page];
         let inside = (0.0..=w).contains(&x) && (0.0..=h).contains(&y);
+        let on_comment = self.annotations(page).iter().any(|a| a.kind == Kind::Comment && a.contains((x, y)));
         match self.markup.tool {
             Some(Tool::Mark(mark)) => {
                 self.markup.chosen = None;
@@ -761,10 +1040,10 @@ impl Viewer {
                 self.markup.action = Some(Action::Mark(mark));
                 return false;
             }
-            Some(Tool::Comment) if inside => {
+            // One that is there already is opened below.
+            Some(Tool::Comment) if inside && !on_comment => {
                 // The tip of the bubble goes to the mouse.
                 let at = ((x - 5.0).clamp(0.0, (w - 20.0).max(0.0)), (y - 18.0).clamp(0.0, (h - 20.0).max(0.0)));
-                self.markup.tool = None;
                 self.markup.chosen = None;
                 self.start_editing(Editing::NewComment(page, at), String::new(), window, cx);
                 return true;
@@ -795,6 +1074,7 @@ impl Viewer {
                 cx.notify();
                 return true;
             }
+            Some(Tool::Comment) if inside => {}
             Some(_) => return true,
             None => {}
         }
@@ -814,6 +1094,7 @@ impl Viewer {
         });
         let found = framed.map(|(_, a)| a).or_else(|| self.annotations(page).iter().rev().find(|a| a.contains((x, y))).cloned());
         let old = self.markup.chosen;
+        self.markup.was_chosen = found.as_ref().map(|a| (page, a.id)) == old && old.is_some();
         self.markup.chosen = found.as_ref().map(|a| (page, a.id));
         if self.markup.chosen != old {
             self.markup.cropping = false;
@@ -822,6 +1103,9 @@ impl Viewer {
         let Some(a) = found else { return was_editing };
         if a.kind == Kind::Text && e.click_count == 2 && !a.locked {
             self.edit_text(page, &a, window, cx);
+            self.press_text(e, window, cx);
+            self.markup.action = Some(Action::Select);
+            self.drag = Some(Drag::Markup);
             return true;
         }
         match a.kind {
@@ -863,7 +1147,7 @@ impl Viewer {
         ((at.0 - left) / self.zoom, (at.1 - top) / self.zoom)
     }
 
-    pub(super) fn markup_move(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn markup_move(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_arranging() {
             return self.arrange_move(cx);
         }
@@ -889,16 +1173,34 @@ impl Viewer {
             Some(Action::Mark(_)) => return,
             _ => {}
         }
+        if matches!(self.markup.action, Some(Action::Select)) {
+            if let Some(at) = self.mouse_in_text() {
+                self.markup.field.update(cx, |f, cx| f.drag(at, window, cx));
+            }
+            return cx.notify();
+        }
+        if let Some(on) = self.markup.draft.as_ref().map(|d| d.page) {
+            let p = self.mouse_on(on);
+            let place = match &self.markup.action {
+                Some(Action::Move(from, a)) => {
+                    let by = self.distance(on, a, *from, p);
+                    Shape { center: (a.shape.center.0 + by.0, a.shape.center.1 + by.1), ..a.shape }
+                }
+                Some(Action::Turn(a)) => Shape { angle: turned_to(&a.shape, p), ..a.shape },
+                Some(Action::Resize(side, a)) => resize(&a.shape, *side, p, false, 8.0 / self.zoom),
+                _ => return,
+            };
+            if let Some(draft) = &mut self.markup.draft {
+                draft.place = Some(place);
+            }
+            return self.redraft(cx);
+        }
         let Some((on, id)) = self.markup.chosen else { return };
         let p = self.mouse_on(on);
         let Some(base) = self.base() else { return };
         let change = match &self.markup.action {
             Some(Action::Move(from, a)) => {
-                let (w, h) = self.sizes[on];
-                // Its middle stays on the page.
-                let middle = ((a.rect[0] + a.rect[2]) / 2.0, (a.rect[1] + a.rect[3]) / 2.0);
-                let to = ((middle.0 + p.0 - from.0).clamp(0.0, w), (middle.1 + p.1 - from.1).clamp(0.0, h));
-                let by = (to.0 - middle.0, to.1 - middle.1);
+                let by = self.distance(on, a, *from, p);
                 if by.0.hypot(by.1) * self.zoom < 3.0 && Arc::ptr_eq(&base, self.document.as_ref().unwrap_or(&base)) {
                     return;
                 }
@@ -915,6 +1217,14 @@ impl Viewer {
             Ok(new) => self.preview(new, cx),
             Err(e) => self.say(failed(e), cx),
         }
+    }
+
+    /// How far something goes if it is dragged from one point to another. Its middle stays on the page.
+    fn distance(&self, page: usize, a: &Annotation, from: Spot, to: Spot) -> Spot {
+        let (w, h) = self.sizes[page];
+        let middle = ((a.rect[0] + a.rect[2]) / 2.0, (a.rect[1] + a.rect[3]) / 2.0);
+        let to = ((middle.0 + to.0 - from.0).clamp(0.0, w), (middle.1 + to.1 - from.1).clamp(0.0, h));
+        (to.0 - middle.0, to.1 - middle.1)
     }
 
     pub(super) fn markup_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -941,8 +1251,33 @@ impl Viewer {
                 let top = (if dragged * self.zoom > 20.0 { from.1.min(y) } else { from.1 - height / 2.0 }).clamp(0.0, (h - height).max(0.0));
                 self.markup.tool = None;
                 let shape = Shape::new([left, top, left + width, top + height]);
-                self.start_editing(Editing::NewText(page, shape), String::new(), window, cx);
+                let now = Annotation {
+                    id: usize::MAX,
+                    kind: Kind::Text,
+                    rect: [left, top, left + width, top + height],
+                    parts: vec![],
+                    shape,
+                    text: String::new(),
+                    author: String::new(),
+                    color: self.markup.strong,
+                    text_size: self.markup.text_size,
+                    width: 0.0,
+                    locked: false,
+                    fixed_text: false,
+                };
+                self.start_draft(page, None, now, window, cx);
             }
+            // One more click on a text box, without moving it.
+            Some(Action::Move(_, a))
+                if a.kind == Kind::Text && !a.locked && self.markup.was_chosen && self.markup.draft.is_none() && !self.is_changing() =>
+            {
+                let Some((page, _)) = self.markup.chosen else { return };
+                self.edit_text(page, &a, window, cx);
+                if let Some(at) = self.mouse_in_text() {
+                    self.markup.field.update(cx, |f, cx| f.press(at, false, 1, window, cx));
+                }
+            }
+            Some(_) if self.markup.draft.is_some() => {}
             Some(Action::Draw) => {
                 // Added once there is a pause, so that a word or signature is one drawing.
                 let Some((_, _, changed)) = self.markup.strokes else { return };
@@ -976,7 +1311,7 @@ impl Viewer {
         }
         let at = self.local(self.mouse);
         let near = |p: Spot| (p.0 - at.0).hypot(p.1 - at.1) <= REACH;
-        if let Some((page, a)) = self.chosen().filter(|_| self.markup.editing.is_none()) {
+        if let Some((page, a)) = self.chosen().filter(|_| self.markup.editing.is_none() || self.markup.draft.is_some()) {
             if self.can_turn(&a) && near(self.on_view(page, self.knob_place(&a))) {
                 return Some(CursorStyle::PointingHand);
             }
@@ -990,6 +1325,9 @@ impl Viewer {
                     _ => CursorStyle::ResizeUpRightDownLeft,
                 });
             }
+        }
+        if let Some(on_text) = self.on_draft() {
+            return Some(if on_text { CursorStyle::IBeam } else { CursorStyle::OpenHand });
         }
         let (page, x, y) = self.point_on_page(self.mouse);
         let list = self.annotations(page);
@@ -1036,90 +1374,89 @@ impl Viewer {
         }
         if let Some((on, a)) = self.chosen()
             && on == page
-            && !matches!(self.markup.editing, Some(Editing::Text(..)))
         {
             out.extend(self.draw_frame(&a, t));
         }
         out
     }
 
-    /// The field for the text of a text box, where the text will be.
+    /// The field for what is typed on a page. For a text box, only its cursor and what is selected show.
     pub(super) fn draw_typing(&mut self, t: Theme, cx: &mut Context<Self>) -> Option<Div> {
-        let (page, look) = self.typing_look()?;
-        if let Some(h) = look.high {
-            self.markup.field.update(cx, |f, _| f.tallest = Some(px((h * self.zoom).max(1.0))));
+        if let Some((page, a)) = self.chosen().filter(|_| self.markup.draft.is_some()) {
+            // The zoom may be different.
+            self.guide_typing(cx);
+            let (zoom, shape) = (self.zoom, a.shape);
+            let (left, top) = self.place(page);
+            let at = move |p: Point<Pixels>| {
+                let p = (f32::from(p.x) / zoom + PADDING - shape.size.0 / 2.0, f32::from(p.y) / zoom + PADDING - shape.size.1 / 2.0);
+                let (x, y) = shape.to_page(p);
+                (x * zoom, y * zoom)
+            };
+            let corners = |b: &Bounds<Pixels>| [b.origin, b.top_right(), b.bottom_right(), b.bottom_left()].map(at);
+            let (cursor, selected) = self.markup.field.read(cx).marks();
+            let selected: Vec<_> = selected.iter().map(corners).collect();
+            let cursor = cursor.map(|c| lines(move |to| vec![vec![to(at(c.origin)), to(at(c.bottom_left()))]], 1.5, color(a.color)));
+            let origin = (shape.center.0 - shape.size.0 / 2.0 + PADDING, shape.center.1 - shape.size.1 / 2.0 + PADDING);
+            let field = div()
+                .absolute()
+                .left(px(origin.0 * zoom))
+                .top(px(origin.1 * zoom))
+                .w(px((shape.size.0 - 2.0 * PADDING).max(1.0) * zoom))
+                .child(self.markup.field.clone());
+            let (w, h) = self.sizes[page];
+            let area = div().absolute().left(px(left)).top(px(top)).w(px(w * zoom)).h(px(h * zoom));
+            return Some(area.child(field).child(areas(selected, rgba(0x2a7fff50).into())).children(cursor));
         }
+        let (page, look) = self.typing_look()?;
+        self.markup.field.update(cx, |f, _| f.tallest = Some(px((look.high * self.zoom).max(1.0))));
         let (left, top) = self.on_view(page, look.at);
-        let frame = div().absolute().inset(px(if look.high.is_some() { 0.0 } else { -1.0 })).border_1().border_color(t.accent);
+        let frame = div().absolute().inset_0().border_1().border_color(t.accent);
         let field = self.draw_look(&look, self.markup.field.clone().into_any_element());
         Some(field.left(px(left)).top(px(top)).occlude().cursor(CursorStyle::IBeam).child(frame))
     }
 
-    /// How the text that is being typed looks, and on which page.
+    /// How the text that is being typed in a form looks, and on which page.
     fn typing_look(&mut self) -> Option<(usize, TextLook)> {
-        let boxed = |shape: Shape, size: f32, ink: Rgb| TextLook {
-            at: (shape.center.0 - shape.size.0 / 2.0, shape.center.1 - shape.size.1 / 2.0),
-            wide: shape.size.0,
-            high: None,
-            size,
-            ink,
-            multiline: true,
-            align: 0.0,
+        let Editing::Form(page, id) = self.markup.editing.clone()? else { return None };
+        let form = self.form_field(page, id)?;
+        let (mut w, mut h) = (form.rect[2] - form.rect[0], form.rect[3] - form.rect[1]);
+        if form.on_side {
+            // Upright while typing, as long as the field is.
+            (w, h) = (h, w);
+        }
+        let multiline = matches!(form.input, pdfrond_pdf::Input::Text { multiline: true, .. });
+        let size = match form.text_size {
+            s if s > 0.0 && s < h * 1.2 => s,
+            _ if multiline => 12.0_f32.min(h * 0.7),
+            _ => (h * 0.7).clamp(4.0, 144.0),
         };
-        Some(match self.markup.editing.clone()? {
-            Editing::Form(page, id) => {
-                let form = self.form_field(page, id)?;
-                let (mut w, mut h) = (form.rect[2] - form.rect[0], form.rect[3] - form.rect[1]);
-                if form.on_side {
-                    // Upright while typing, as long as the field is.
-                    (w, h) = (h, w);
-                }
-                let multiline = matches!(form.input, pdfrond_pdf::Input::Text { multiline: true, .. });
-                let size = match form.text_size {
-                    s if s > 0.0 && s < h * 1.2 => s,
-                    _ if multiline => 12.0_f32.min(h * 0.7),
-                    _ => (h * 0.7).clamp(4.0, 144.0),
-                };
-                let at = (form.rect[0], form.rect[1]);
-                (page, TextLook { at, wide: w, high: Some(h), size, ink: [0; 3], multiline, align: form.align })
-            }
-            Editing::NewText(page, shape) => (page, boxed(shape, self.markup.text_size, self.markup.strong)),
-            Editing::Text(page, id) => {
-                // As it was before its text was hidden.
-                let old = self.base()?.annotations(page).into_iter().find(|a| a.id == id)?;
-                (page, boxed(old.shape, old.text_size, old.color))
-            }
-            _ => return None,
-        })
+        let at = (form.rect[0], form.rect[1]);
+        Some((page, TextLook { at, wide: w, high: h, size, multiline, align: form.align }))
     }
 
-    /// Text on a page, for a while drawn by the app itself.
+    /// Text in a field of a form, for a while drawn by the app itself.
     fn draw_look(&self, look: &TextLook, text: AnyElement) -> Div {
         let zoom = self.zoom;
-        let area = div()
+        div()
             .absolute()
             .w(px(look.wide * zoom))
+            .h(px(look.high * zoom))
+            .px(px(2.0 * zoom))
+            .flex()
+            .when(!look.multiline, |d| d.items_center())
+            .overflow_hidden()
+            .bg(white())
             .font_family(TEXT_FONT)
-            .text_color(color(look.ink))
+            .text_color(black())
             .text_size(px(look.size * zoom))
-            .line_height(px(look.size * LINE * zoom));
-        match look.high {
-            Some(h) => area
-                .h(px(h * zoom))
-                .px(px(2.0 * zoom))
-                .flex()
-                .when(!look.multiline, |d| d.items_center())
-                .overflow_hidden()
-                .bg(white())
-                .child(div().w_full().child(text)),
-            None => area.p(px(PADDING * zoom)).bg(white().opacity(0.9)).child(text),
-        }
+            .line_height(px(look.size * LINE * zoom))
+            .child(div().w_full().child(text))
     }
 
     // From the app to the page
 
     /// Keeps showing something until the page is drawn with it, so that it does not vanish for a moment.
-    fn keep_until_drawn(&mut self, page: usize, what: Kept) {
+    pub(super) fn keep_until_drawn(&mut self, page: usize, what: Kept) {
         let edit = self.edit_of(page);
         self.markup.kept.push((page, edit, 0, what));
     }
@@ -1127,16 +1464,22 @@ impl Viewer {
     /// Lets go of what the pages show themselves by now. Called once for each frame.
     pub(super) fn drop_drawn(&mut self) {
         let kept = std::mem::take(&mut self.markup.kept);
-        self.markup.kept = kept
+        let (shown, gone): (Vec<_>, Vec<_>) = kept
             .into_iter()
-            .filter_map(|(page, edit, frames, what)| {
+            .map(|(page, edit, frames, what)| {
                 let fresh = |map: &HashMap<usize, Bitmap>| map.get(&page).map(|b| b.edit >= edit);
                 let drawn = fresh(&self.pages) == Some(true) && fresh(&self.details) != Some(false);
                 let seen = self.visible().contains(&page);
                 // A new picture shows one frame after it is there.
-                (seen && frames < 2).then_some((page, edit, if drawn { frames + 1 } else { 0 }, what))
+                (page, edit, if !seen { 3 } else if drawn { frames + 1 } else { 0 }, what)
             })
-            .collect();
+            .partition(|k| k.2 < 3);
+        self.markup.kept = shown;
+        self.retire_kept(gone);
+    }
+
+    fn retire_kept(&mut self, gone: Vec<(usize, u64, u8, Kept)>) {
+        self.retired.extend(gone.into_iter().filter_map(|k| if let Kept::Float(f) = k.3 { f.into_image() } else { None }));
     }
 
     pub(super) fn is_keeping(&self) -> bool {
@@ -1144,13 +1487,15 @@ impl Viewer {
     }
 
     pub(super) fn forget_kept(&mut self) {
-        self.markup.kept.clear();
+        let gone = std::mem::take(&mut self.markup.kept);
+        self.retire_kept(gone);
     }
 
     fn draw_kept(&self, page: usize) -> Vec<AnyElement> {
         let zoom = self.zoom;
         let draw = |what: &Kept| match what {
             Kept::Strokes(strokes, width, ink) => draw_strokes(strokes.clone(), *width, *ink, zoom),
+            Kept::Float(float) => div().absolute().size_full().overflow_hidden().children(float.draw(zoom, self.pixels)).into_any_element(),
             Kept::Text(look, text) => {
                 let line = div().w_full().map(|d| match look.align {
                     a if a > 0.9 => d.text_right(),
@@ -1210,26 +1555,45 @@ impl Viewer {
 
     /// Uses a colour for what is chosen, or for what is made from now on.
     pub(super) fn use_color(&mut self, chosen: bool, c: Rgb, cx: &mut Context<Self>) {
+        self.set_color(chosen, c, false, cx);
+    }
+
+    /// The same while it is still being picked.
+    pub(super) fn try_color(&mut self, chosen: bool, c: Rgb, cx: &mut Context<Self>) {
+        self.set_color(chosen, c, true, cx);
+    }
+
+    fn set_color(&mut self, chosen: bool, c: Rgb, trying: bool, cx: &mut Context<Self>) {
+        cx.notify();
         if !chosen {
             // What is already drawn keeps its colour.
             self.finish_strokes(cx);
             let light = self.markup.shows_light();
             *(if light { &mut self.markup.light } else { &mut self.markup.strong }) = c;
+            return;
         }
-        let retypes = matches!(self.markup.editing, Some(Editing::Text(..)));
-        if retypes {
-            self.complete_markup(cx);
+        if let Some(draft) = &mut self.markup.draft {
+            draft.color = c;
+            return self.redraft(cx);
         }
-        if (chosen || retypes)
-            && let Some((page, a)) = self.chosen()
-            && a.color != c
-        {
-            self.change(page, a.id, Change::Color(c), cx);
+        let Some((page, a)) = self.chosen() else { return };
+        if let Kind::Mark(mark) = a.kind {
+            // The next one gets it too.
+            *(if mark == Mark::Highlight { &mut self.markup.light } else { &mut self.markup.strong }) = c;
         }
-        cx.notify();
+        if !trying {
+            if a.color != c {
+                self.change(page, a.id, Change::Color(c), cx);
+            }
+        } else if let Some(base) = self.base() {
+            match base.change_annotation(page, a.id, Change::Color(c)) {
+                Ok(new) => self.preview(new, cx),
+                Err(e) => self.say(failed(e), cx),
+            }
+        }
     }
 
-    /// The colour that the bar or the card of what is chosen shows.
+    /// The colour that a bar shows.
     pub(super) fn color_now(&mut self, chosen: bool) -> Option<Rgb> {
         if chosen {
             return self.chosen().map(|(_, a)| a.color);
@@ -1237,8 +1601,156 @@ impl Viewer {
         Some(if self.markup.shows_light() { self.markup.light } else { self.markup.strong })
     }
 
+    // Sizes
+
+    fn size_now(&mut self, what: Measure, chosen: bool) -> f32 {
+        let chosen = if chosen { self.chosen() } else { None };
+        match (what, chosen) {
+            (Measure::Text, Some((_, a))) => a.text_size,
+            (Measure::Pen, Some((_, a))) => a.width,
+            (Measure::Text, None) => self.markup.text_size,
+            (Measure::Pen, None) => self.markup.pen,
+        }
+    }
+
+    fn use_size(&mut self, what: Measure, chosen: bool, size: f32, cx: &mut Context<Self>) {
+        let (least, most) = what.limits();
+        let size = size.clamp(least, most);
+        cx.notify();
+        if !chosen {
+            self.finish_strokes(cx);
+        }
+        match what {
+            Measure::Text => self.markup.text_size = size,
+            Measure::Pen if !chosen => self.markup.pen = size,
+            Measure::Pen => {}
+        }
+        if !chosen {
+            return;
+        }
+        if let Some(draft) = &mut self.markup.draft {
+            draft.size = size;
+            return self.redraft(cx);
+        }
+        if let Some((page, a)) = self.chosen() {
+            let change = if what == Measure::Text { Change::TextSize(size) } else { Change::Width(size) };
+            self.change(page, a.id, change, cx);
+        }
+    }
+
+    pub(super) fn size_event(&mut self, _: &Entity<Field>, event: &FieldEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            FieldEvent::Enter { .. } => {
+                let text = self.size_field.read(cx).text().trim().trim_end_matches("pt").trim_end().replace(',', ".");
+                if let (Ok(size), Some((what, chosen))) = (text.parse::<f32>(), self.markup.sizes)
+                    && size.is_finite()
+                    && size > 0.0
+                {
+                    self.use_size(what, chosen, size, cx);
+                    self.close_sizes(window, cx);
+                }
+            }
+            FieldEvent::Escape => self.close_sizes(window, cx),
+            FieldEvent::Tab { .. } | FieldEvent::Changed => {}
+        }
+    }
+
+    fn close_sizes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.markup.sizes = None;
+        self.refocus(window, cx);
+        cx.notify();
+    }
+
+    /// A size with buttons to change it, and a list to choose from. The list has at most `room` above or below.
+    fn size_control(&mut self, what: Measure, chosen: bool, (up, room): (bool, f32), t: Theme, cx: &mut Context<Self>) -> Div {
+        let now = self.size_now(what, chosen);
+        let open = self.markup.sizes == Some((what, chosen));
+        let step = |by: f32| {
+            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                let now = this.size_now(what, chosen);
+                // Whole numbers, and below them a half.
+                let next = if by > 0.0 { (now + 1.0).floor() } else { (now - 1.0).ceil() };
+                this.use_size(what, chosen, if next < 1.0 { 0.5 } else { next }, cx);
+            })
+        };
+        let (smaller, larger) = match what {
+            Measure::Text => ("Smaller text", "Larger text"),
+            Measure::Pen => ("Thinner line", "Thicker line"),
+        };
+        let button = div()
+            .id("size")
+            .w(px(44.0))
+            .py(px(5.0))
+            .text_center()
+            .rounded(px(6.0))
+            .map(|d| if open { d.bg(t.pressed) } else { d.hover(|s| s.bg(t.hover)).active(|s| s.bg(t.pressed)) })
+            .child(short(now))
+            .on_hover(cx.listener(|this, over: &bool, _, _| this.markup.over_sizes = *over))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if this.markup.sizes == Some((what, chosen)) {
+                    return this.close_sizes(window, cx);
+                }
+                this.close_picker(cx);
+                this.markup.sizes = Some((what, chosen));
+                let now = short(this.size_now(what, chosen));
+                this.size_field.update(cx, |f, cx| {
+                    f.set_text(now, cx);
+                    f.take_focus(window, cx);
+                });
+                cx.notify();
+            }));
+        let list = open.then(|| {
+            let rows = what.choices().iter().enumerate().map(|(i, size)| {
+                div()
+                    .id(("size", i))
+                    .flex_none()
+                    .px_2()
+                    .py(px(3.0))
+                    .rounded(px(5.0))
+                    .map(|d| if *size == now { d.bg(t.pressed) } else { d.hover(|s| s.bg(t.hover)) })
+                    .child(short(*size))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.use_size(what, chosen, *size, cx);
+                        this.close_sizes(window, cx);
+                    }))
+            });
+            let panel = div()
+                .id("sizes")
+                .w(px(84.0))
+                .max_h(px(room.max(120.0)))
+                .overflow_y_scroll()
+                .p(px(5.0))
+                .flex()
+                .flex_col()
+                .rounded(px(8.0))
+                .bg(t.panel)
+                .border_1()
+                .border_color(t.line)
+                .shadow_lg()
+                .occlude()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                    // A click on the button closes it too, by itself.
+                    if !this.markup.over_sizes {
+                        this.close_sizes(window, cx);
+                    }
+                }))
+                .child(boxed(&self.size_field, t).flex_none().mb(px(5.0)))
+                .children(rows);
+            let place = div().absolute().left(px(-20.0)).map(|d| if up { d.bottom(px(34.0)) } else { d.top(px(34.0)) });
+            place.child(deferred(panel))
+        });
+        div()
+            .flex()
+            .items_center()
+            .gap(px(2.0))
+            .child(icon_button("minus", smaller, Look::Normal, t).on_click(step(-1.0)))
+            .child(div().relative().child(button).children(list))
+            .child(icon_button("plus", larger, Look::Normal, t).on_click(step(1.0)))
+    }
+
     /// A row of colours to choose from, the last of which can be any.
-    fn colors(all: Palette, now: Rgb, chosen: bool, t: Theme, cx: &mut Context<Self>) -> Div {
+    fn colors(&self, all: Palette, now: Rgb, chosen: bool, up: bool, t: Theme, cx: &mut Context<Self>) -> Div {
         let own = !all.contains(&now);
         let any = div()
             .id("any-color")
@@ -1255,6 +1767,7 @@ impl Viewer {
             })
             .tooltip(|_, cx| cx.new(|_| crate::style::Tip("Another colour".into())).into())
             .on_click(cx.listener(move |this, _, window, cx| this.toggle_picker(chosen, window, cx)));
+        let any = div().relative().child(any).children(self.color_picker(chosen, up, t, cx));
         let row = div().flex().items_center().gap(px(5.0)).px(px(4.0));
         row.children(all.into_iter().enumerate().map(|(i, c)| {
             div()
@@ -1273,25 +1786,28 @@ impl Viewer {
         .child(any)
     }
 
-    /// The bar of tools at the bottom of the pages. Always the same size.
-    pub(super) fn tools(&self, t: Theme, cx: &mut Context<Self>) -> Div {
+    /// The bar of tools at the bottom of the pages, and above it what goes with the one in use.
+    pub(super) fn tools(&mut self, t: Theme, cx: &mut Context<Self>) -> Div {
+        let room = self.view.1 - 120.0;
+        let options = match self.markup.tool {
+            Some(tool @ (Tool::Mark(_) | Tool::Comment | Tool::Text | Tool::Draw)) => {
+                let (all, now) = if Markup::is_light(tool) { (LIGHT, self.markup.light) } else { (STRONG, self.markup.strong) };
+                let size = match tool {
+                    Tool::Text => Some(Measure::Text),
+                    Tool::Draw => Some(Measure::Pen),
+                    _ => None,
+                };
+                let size = size.map(|what| self.size_control(what, false, (true, room), t, cx));
+                Some(bar(t).child(self.colors(all, now, false, true, t, cx)).children(size))
+            }
+            _ => None,
+        };
         let tool = |icon: &'static str, tip: &'static str, tool: Tool, cx: &mut Context<Self>| {
             let look = if self.markup.tool == Some(tool) { Look::On } else { Look::Normal };
             icon_button(icon, tip, look, t).on_click(cx.listener(move |this, _, _, cx| this.pick(Some(tool), cx)))
         };
-        let (all, now) = if self.markup.shows_light() { (LIGHT, self.markup.light) } else { (STRONG, self.markup.strong) };
         let line = || div().w(px(1.0)).h(px(20.0)).mx_1().bg(t.line);
-        let bar = div()
-            .p(px(5.0))
-            .flex()
-            .items_center()
-            .gap(px(2.0))
-            .rounded(px(10.0))
-            .bg(t.panel)
-            .border_1()
-            .border_color(t.line)
-            .shadow_lg()
-            .occlude()
+        let tools = bar(t)
             .child(tool("highlight", "Highlight text (Ctrl+H)", Tool::Mark(Mark::Highlight), cx))
             .child(tool("underline", "Underline text (Ctrl+U)", Tool::Mark(Mark::Underline), cx))
             .child(tool("strike", "Strike out text", Tool::Mark(Mark::StrikeOut), cx))
@@ -1308,29 +1824,27 @@ impl Viewer {
                     .on_click(cx.listener(|this, _, window, cx| this.sign(window, cx))),
             )
             .child(line())
-            .child(tool("arrange", "Move text and pictures", Tool::Arrange, cx))
-            .child(line())
-            .child(Self::colors(all, now, false, t, cx));
-        div().absolute().bottom(px(16.0)).w_full().flex().justify_center().child(bar)
+            .child(tool("arrange", "Move text and pictures", Tool::Arrange, cx));
+        div().absolute().bottom(px(16.0)).w_full().flex().flex_col().items_center().gap(px(8.0)).children(options).child(tools)
     }
 
     /// Beside what is chosen: its comment, colours and other things to do with it.
-    pub(super) fn card(&mut self, t: Theme, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn card(&mut self, t: Theme, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let (rect, page, comment, a) = match self.markup.editing.clone() {
             Some(Editing::NewComment(page, (x, y))) => ([x, y, x + 20.0, y + 20.0], page, true, None),
-            Some(Editing::NewText(..) | Editing::Text(..) | Editing::Form(..)) => return None,
+            Some(Editing::Form(..)) => return self.no_card(),
             editing => {
-                let (page, a) = self.chosen()?;
+                let Some((page, a)) = self.chosen() else { return self.no_card() };
                 let shape = if self.can_turn(&a) { bounds(a.shape.corners()) } else { a.rect };
                 (shape, page, matches!(editing, Some(Editing::Comment(..))), Some(a))
             }
         };
-        if matches!(self.markup.action, Some(Action::Move(..) | Action::Resize(..) | Action::Turn(_))) && self.is_changing() {
-            return None;
+        if self.markup.is_dragging() && (self.is_changing() || self.markup.draft.is_some()) {
+            return self.no_card();
         }
         let (from, to) = (self.on_view(page, (rect[0], rect[1])), self.on_view(page, (rect[2], rect[3])));
         if to.1 < 0.0 || from.1 > self.view.1 {
-            return None;
+            return self.no_card();
         }
         let small = icon_button;
         let locked = a.as_ref().is_some_and(|a| a.locked);
@@ -1340,23 +1854,47 @@ impl Viewer {
             Some(Kind::Mark(_) | Kind::Text | Kind::Drawing) => Some(STRONG),
             _ => None,
         };
+        let measure = match kind {
+            Some(Kind::Text) if !locked => Some(Measure::Text),
+            Some(Kind::Drawing) if !locked => Some(Measure::Pen),
+            _ => None,
+        };
+        let is_cropped = kind == Some(Kind::Picture);
+        let at = if comment {
+            const WIDTH: f32 = 264.0;
+            // Beside it, or below if there is no room.
+            let below = to.0 + 10.0 + WIDTH >= self.view.0 - SCROLLBAR;
+            let left = if below { (self.view.0 - SCROLLBAR - WIDTH - 8.0).max(8.0) } else { to.0 + 10.0 };
+            (left, if below { to.1 + 8.0 } else { from.1 }.clamp(8.0, (self.view.1 - 190.0).max(8.0)))
+        } else {
+            let wide = 42.0
+                + if palette.is_some() { 205.0 } else { 0.0 }
+                + if measure.is_some() { 110.0 } else { 0.0 }
+                + if is_cropped { 32.0 } else { 0.0 };
+            let left = ((from.0 + to.0 - wide) / 2.0).min(self.view.0 - SCROLLBAR - 8.0 - wide).max(8.0);
+            let lowest = self.view.1 - if self.markup.open { 64.0 } else { 0.0 };
+            (left, if to.1 + 12.0 + 42.0 < lowest { to.1 + 12.0 } else { (from.1 - 90.0).max(8.0) })
+        };
+        // Under the mouse it stays where it is, also when what it is for gets larger.
+        let id = a.as_ref().filter(|_| self.markup.editing != Some(Editing::NewText(page))).map_or(usize::MAX, |a| a.id);
+        let place = CardPlace { of: (page, id), at, scroll: self.scroll, zoom: self.zoom };
+        let held = self.markup.over_card || self.markup.sizes.is_some_and(|s| s.1) || self.is_picking(true);
+        let at = match &self.markup.card {
+            Some(old) if held && !comment && (old.of, old.scroll, old.zoom) == (place.of, place.scroll, place.zoom) => old.at,
+            _ => {
+                self.markup.card = Some(place);
+                at
+            }
+        };
+        // Which side has more room for a list or for the colours.
+        let row_at = at.1 + if comment { 120.0 } else { 0.0 };
+        let up = row_at > self.view.1 - row_at - 42.0;
+        let room = if up { row_at } else { self.view.1 - row_at - 42.0 } - 16.0;
+        let colors = palette.zip(a.as_ref()).filter(|_| !locked).map(|(all, a)| self.colors(all, a.color, true, up, t, cx));
+        let size = measure.map(|what| self.size_control(what, true, (up, room), t, cx));
         let row = div().flex().items_center().gap(px(2.0)).when(!locked, |d| {
-            d.children(palette.zip(a.as_ref()).map(|(all, a)| Self::colors(all, a.color, true, t, cx)))
-                .when(kind == Some(Kind::Text), |d| {
-                    let step = |by: f32| {
-                        cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            if let Some((page, a)) = this.chosen() {
-                                let size = (a.text_size + by).round().clamp(4.0, 144.0);
-                                this.markup.text_size = size;
-                                this.change(page, a.id, Change::TextSize(size), cx);
-                            }
-                        })
-                    };
-                    let size = a.as_ref().map_or(0.0, |a| a.text_size.round());
-                    d.child(small("minus", "Smaller text", Look::Normal, t).on_click(step(-1.0)))
-                        .child(div().w(px(24.0)).text_center().child(size.to_string()))
-                        .child(small("plus", "Larger text", Look::Normal, t).on_click(step(1.0)))
-                })
+            d.children(colors)
+                .children(size)
                 .when(kind == Some(Kind::Picture), |d| {
                     let look = if self.markup.cropping { Look::On } else { Look::Normal };
                     d.child(small("crop", "Crop", look, t).on_click(cx.listener(|this, _, _, cx| {
@@ -1367,8 +1905,7 @@ impl Viewer {
                 .child(div().flex_1())
                 .when(a.is_some(), |d| {
                     d.child(small("delete", "Delete (Del)", Look::Normal, t).on_click(cx.listener(|this, _, window, cx| {
-                        this.remove_chosen(cx);
-                        this.focus.focus(window, cx);
+                        this.delete_chosen(window, cx);
                     })))
                 })
         });
@@ -1376,7 +1913,11 @@ impl Viewer {
         let is_fixed = fixed.is_some();
         let author = a.as_ref().map(|a| a.author.clone()).filter(|a| !a.is_empty());
         let card = div()
+            .id("card")
             .absolute()
+            .left(px(at.0))
+            .top(px(at.1))
+            .on_hover(cx.listener(|this, over: &bool, _, _| this.markup.over_card = *over))
             .p(px(if comment { 8.0 } else { 4.0 }))
             .flex()
             .flex_col()
@@ -1389,14 +1930,7 @@ impl Viewer {
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         Some(if comment {
-            const WIDTH: f32 = 264.0;
-            // Beside it, or below if there is no room.
-            let left = if to.0 + 10.0 + WIDTH < self.view.0 - SCROLLBAR { to.0 + 10.0 } else { (self.view.0 - SCROLLBAR - WIDTH - 8.0).max(8.0) };
-            let below = to.0 + 10.0 + WIDTH >= self.view.0 - SCROLLBAR;
-            let top = if below { to.1 + 8.0 } else { from.1 }.clamp(8.0, (self.view.1 - 190.0).max(8.0));
-            card.left(px(left))
-                .top(px(top))
-                .w(px(WIDTH))
+            card.w(px(264.0))
                 .children(author.map(|a| div().text_color(t.faint).text_size(px(12.0)).truncate().child(a)))
                 .child(
                     div()
@@ -1419,11 +1953,22 @@ impl Viewer {
                 )
                 .child(row)
         } else {
-            let left = ((from.0 + to.0) / 2.0 - 90.0).clamp(8.0, (self.view.0 - SCROLLBAR - 240.0).max(8.0));
-            let top = if to.1 + 12.0 + 42.0 < self.view.1 { to.1 + 12.0 } else { (from.1 - 90.0).max(8.0) };
-            card.left(px(left)).top(px(top)).child(row)
+            card.child(row)
         })
     }
+
+    /// There is no bar, so the mouse is not on it either.
+    fn no_card(&mut self) -> Option<Stateful<Div>> {
+        self.markup.over_card = false;
+        self.markup.card = None;
+        None
+    }
+}
+
+/// What tools and their options are on.
+fn bar(t: Theme) -> Div {
+    let bar = div().p(px(5.0)).flex().items_center().gap(px(2.0)).rounded(px(10.0));
+    bar.bg(t.panel).border_1().border_color(t.line).shadow_lg().occlude()
 }
 
 /// The angle at which the knob above something is at a point. It snaps to quarter turns.
@@ -1505,6 +2050,28 @@ fn crop(shape: &Shape, (sx, sy): Spot, to: Spot) -> Shape {
     let middle = |a: f32, b: f32, old: (f32, f32), full: f32| ((a + b) - (old.0 + old.1)) / 2.0 * full;
     let center = shape.to_page((middle(new[0], new[2], (l, r), full.0), middle(new[1], new[3], (t, b), full.1)));
     Shape { center, size: ((new[2] - new[0]) * full.0, (new[3] - new[1]) * full.1), crop: new, ..*shape }
+}
+
+/// Areas with four corners over a page.
+fn areas(corners: Vec<[Spot; 4]>, color: Hsla) -> AnyElement {
+    canvas(
+        |_, _, _| (),
+        move |area, _, window, _| {
+            for corners in corners {
+                let [a, b, c, d] = corners.map(|p| area.origin + point(px(p.0), px(p.1)));
+                let mut path = PathBuilder::fill();
+                path.move_to(a);
+                [b, c, d].into_iter().for_each(|p| path.line_to(p));
+                path.close();
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, color);
+                }
+            }
+        },
+    )
+    .absolute()
+    .size_full()
+    .into_any_element()
 }
 
 #[cfg(test)]

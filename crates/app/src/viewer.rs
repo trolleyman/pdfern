@@ -4,14 +4,16 @@ mod arrange;
 mod certificate;
 mod color;
 mod edit;
+mod float;
 mod forms;
 mod markup;
+pub mod menu;
 mod ocr;
 mod pages;
 mod signature;
 
 use crate::bench::Bench;
-use crate::field::{Field, FieldEvent};
+use crate::field::{Field, FieldEvent, Placed};
 use crate::frame;
 use crate::platform::{self, Chosen};
 use crate::settings::{Acceleration, Appearance, SIDEBAR_WIDTH, SIDEBAR_WIDTHS, Settings, Sidebar, Zoom};
@@ -32,7 +34,8 @@ actions!(
     [
         Open, Print, Find, FindNext, FindPrevious, CopyText, SelectAll, ZoomIn, ZoomOut, ActualSize, FitWidth, ToggleSidebar,
         LineUp, LineDown, ScrollLeft, ScrollRight, PageUp, PageDown, FirstPage, LastPage, Dismiss, Close, Back, ShowSettings,
-        Highlight, Underline, TextBox, Markup, PastePicture, Remove, Save, SaveAs, Undo, Redo, RotateRight, RotateLeft, Confirm
+        Highlight, Underline, TextBox, Markup, PastePicture, Remove, Save, SaveAs, Undo, Redo, RotateRight, RotateLeft, Confirm,
+        ShowAbout, ShowLicences, ShowSource, ShowDocument, Recognize, AddSignature
     ]
 );
 
@@ -167,13 +170,20 @@ enum Unit {
 }
 
 #[derive(Clone, Copy, PartialEq)]
+enum List {
+    Sidebar,
+    /// In a panel over the pages.
+    Panel,
+}
+
+#[derive(Clone, Copy, PartialEq)]
 enum Drag {
     /// Selecting text in whole units, starting with this one.
     Select(Unit, (Place, Place)),
     /// Dragging the scroll bar, holding it this far below its top.
     Scrollbar(f32),
     /// The same for the sidebar's.
-    SidebarScrollbar(f32),
+    ListScrollbar(List, f32),
     /// Changing the width of the sidebar, holding it this far left of its edge.
     SidebarEdge(f32),
     /// Moving, drawing or changing something on a page.
@@ -187,6 +197,9 @@ pub struct Viewer {
     document: Option<Arc<Document>>,
     versions: edit::Versions,
     markup: markup::Markup,
+    float: Option<float::Float>,
+    /// For the size of text and pens.
+    size_field: Entity<Field>,
     /// The shape of the mouse over something that can be changed.
     cursor: Option<CursorStyle>,
     /// What the browser was last told about unsaved changes.
@@ -200,7 +213,11 @@ pub struct Viewer {
     certificate_field: Entity<Field>,
     title_field: Entity<Field>,
     about: Option<about::About>,
+    /// How many pages of a version of the document are scans.
+    scans: Option<(Arc<Document>, usize)>,
     licence_scroll: UniformListScrollHandle,
+    /// The one of all licences while a single one is shown.
+    licences_at: UniformListScrollHandle,
     /// Page sizes in points, and the top of each page without gaps.
     sizes: Vec<(f32, f32)>,
     tops: Vec<f32>,
@@ -271,6 +288,10 @@ pub struct Viewer {
     zoom_menu: bool,
     /// The mouse is over the button of the zoom menu.
     over_zoom: bool,
+    menu: Option<menu::OpenMenus>,
+    menu_focus: FocusHandle,
+    /// When Alt was pressed, if nothing else was since.
+    alt_since: Option<Instant>,
     zoom_field: Entity<Field>,
     search_field: Entity<Field>,
     search: Search,
@@ -296,6 +317,7 @@ impl Viewer {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let page_field = cx.new(|cx| Field::new("", cx));
         let color_field = cx.new(|cx| Field::new("", cx));
+        let size_field = cx.new(|cx| Field::new("Size", cx));
         let title_field = cx.new(|cx| Field::new("No title", cx));
         let certificate_field = cx.new(|cx| {
             let mut field = Field::new("Password", cx);
@@ -319,6 +341,7 @@ impl Viewer {
         let subscriptions = vec![
             cx.subscribe_in(markup.field(), window, Self::markup_event),
             cx.subscribe_in(&color_field, window, Self::color_event),
+            cx.subscribe_in(&size_field, window, Self::size_event),
             cx.subscribe_in(&certificate_field, window, Self::certificate_event),
             cx.subscribe_in(&title_field, window, Self::title_event),
             cx.subscribe_in(&page_field, window, Self::page_field_event),
@@ -338,10 +361,14 @@ impl Viewer {
             password: None,
             password_field,
             color_field,
+            size_field,
+            float: None,
             certificate_field,
             title_field,
             about: None,
+            scans: None,
             licence_scroll: UniformListScrollHandle::new(),
+            licences_at: UniformListScrollHandle::new(),
             sizes: vec![],
             tops: vec![],
             thumb_tops: vec![0.0],
@@ -392,6 +419,9 @@ impl Viewer {
             page_field,
             zoom_menu: false,
             over_zoom: false,
+            menu: None,
+            menu_focus: cx.focus_handle(),
+            alt_since: None,
             zoom_field,
             search_field,
             search: Search::default(),
@@ -918,13 +948,17 @@ impl Viewer {
             };
             let (Job::Page(page) | Job::Thumb(page) | Job::Detail(page) | Job::Text(page)) = job;
             let edit = self.edit_of(page);
+            let show = match (job, self.left_out(page)) {
+                (Job::Page(_) | Job::Detail(_), Some(id)) => pdfrond_pdf::Show::Without(id),
+                _ => pdfrond_pdf::Show::All,
+            };
             let task = cx.background_executor().spawn(async move {
                 if let Job::Text(page) = job {
                     return Done::Text(document.page_text(page), document.links(page), edit);
                 }
                 let render = || {
                     let (page, scale, area) = bitmap?;
-                    let mut r = document.render_area(page, scale, area).ok()?;
+                    let mut r = document.render_some(page, scale, area, show).ok()?;
                     // GPUI wants BGRA.
                     r.rgba.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
                     let frame = image::Frame::new(image::RgbaImage::from_raw(r.width, r.height, r.rgba)?);
@@ -1100,7 +1134,7 @@ impl Viewer {
             self.end_drag(window, cx);
         }
         match self.drag {
-            Some(Drag::Markup) => self.markup_move(cx),
+            Some(Drag::Markup) => self.markup_move(window, cx),
             Some(_) => {
                 if let Some((_, start)) = &self.pressed_link {
                     // A slight movement still counts as a click.
@@ -1211,8 +1245,8 @@ impl Viewer {
                 }
             }
             Some(Drag::Scrollbar(grip)) => self.drag_scrollbar(self.local(self.mouse).1 - grip),
-            Some(Drag::SidebarScrollbar(grip)) => {
-                let list = self.sidebar_scroll();
+            Some(Drag::ListScrollbar(which, grip)) => {
+                let list = self.scroll_of(which);
                 if let Some(bar) = scrollbar_of(&list) {
                     let (area, most) = (list.bounds(), list.max_offset().y);
                     let part = (self.mouse.y - px(grip) - area.top()) / (area.size.height - bar.size.height);
@@ -1301,7 +1335,10 @@ impl Viewer {
         }
     }
 
-    fn sidebar_scroll(&self) -> ScrollHandle {
+    fn scroll_of(&self, list: List) -> ScrollHandle {
+        if list == List::Panel {
+            return self.licence_scroll.0.borrow().base_handle.clone();
+        }
         if self.show_bookmarks { self.bookmark_scroll.0.borrow().base_handle.clone() } else { self.thumb_scroll.clone() }
     }
 
@@ -1338,9 +1375,9 @@ impl Viewer {
             )
     }
 
-    fn draw_sidebar_scrollbar(&self, t: Theme, cx: &mut Context<Self>) -> Div {
-        let list = self.sidebar_scroll();
-        let color = scrollbar_color(matches!(self.drag, Some(Drag::SidebarScrollbar(_))), t);
+    fn draw_scrollbar(&self, which: List, t: Theme, cx: &mut Context<Self>) -> Div {
+        let list = self.scroll_of(which);
+        let color = scrollbar_color(matches!(self.drag, Some(Drag::ListScrollbar(w, _)) if w == which), t);
         // Painted after the list, whose size is only known by then.
         let paint = move |_: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
             if let Some(bar) = scrollbar_of(&list) {
@@ -1356,13 +1393,13 @@ impl Viewer {
             .child(canvas(|_, _, _| (), paint).size_full())
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, e: &MouseDownEvent, _, cx| {
-                    let Some(bar) = scrollbar_of(&this.sidebar_scroll()) else { return };
+                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    let Some(bar) = scrollbar_of(&this.scroll_of(which)) else { return };
                     cx.stop_propagation();
                     this.mouse = e.position;
                     let on_it = (bar.top()..bar.bottom()).contains(&e.position.y);
                     let grip = if on_it { e.position.y - bar.top() } else { bar.size.height / 2.0 };
-                    this.drag = Some(Drag::SidebarScrollbar(grip.into()));
+                    this.drag = Some(Drag::ListScrollbar(which, grip.into()));
                     this.update_drag();
                     cx.notify();
                 }),
@@ -1631,6 +1668,7 @@ impl Viewer {
         let whole = self.pages.get_mut(&page).map(bitmap);
         // One of an older version may only cover a part.
         let detail = self.details.get_mut(&page).map(bitmap);
+        let float = self.float.as_ref().filter(|_| self.floats_on(page)).and_then(|f| f.draw(zoom, pixels));
         let mut markup = self.draw_markup(page, t);
         markup.extend(self.draw_arranging(page, t));
         markup.extend(self.draw_certifying(page, t));
@@ -1643,7 +1681,7 @@ impl Viewer {
             .h(px(h))
             .bg(white())
             .shadow_md()
-            .child(div().absolute().size_full().overflow_hidden().children(below).children(whole).children(detail).children(fields).children(marks))
+            .child(div().absolute().size_full().overflow_hidden().children(below).children(whole).children(detail).children(float).children(fields).children(marks))
             .children(markup)
     }
 
@@ -1823,22 +1861,16 @@ impl Viewer {
             .border_r_1()
             .border_color(t.line)
             .children(tabs)
-            .child(div().relative().flex_1().min_h_0().child(list).child(self.draw_sidebar_scrollbar(t, cx)))
+            .child(div().relative().flex_1().min_h_0().child(list).child(self.draw_scrollbar(List::Sidebar, t, cx)))
     }
 
     /// The name of the file. Where it is and its title show when the mouse is over it.
-    fn file_name(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn file_name(&self) -> Stateful<Div> {
         let path = self.path.as_ref().map(|p| std::path::absolute(p).unwrap_or(p.clone()).to_string_lossy().into_owned());
         let title = self.document.as_ref().and_then(|d| d.title());
-        let about: Vec<String> = title.into_iter().chain(path).chain(["Click to edit the title".to_string()]).collect();
+        let about: Vec<String> = title.into_iter().chain(path).collect();
         let name = div().id("file-name").pl_2().min_w_0().truncate().child(self.name.clone());
-        if self.document.is_none() {
-            return name;
-        }
-        name.tooltip(tip(about.join("\n")))
-            // The toolbar can also be the title bar, which moves the window.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|this, _, window, cx| this.show_about(Some(about::About::Title), window, cx)))
+        if about.is_empty() { name } else { name.tooltip(tip(about.join("\n"))) }
     }
 
     fn toolbar(&mut self, window: &Window, t: Theme, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1849,6 +1881,7 @@ impl Viewer {
             (true, true) => Look::On,
             (true, false) => Look::Normal,
         };
+        let between = || div().w(px(1.0)).h(px(18.0)).mx(px(3.0)).bg(t.line);
         let able = |on: bool| if on { Look::Normal } else { Look::Disabled };
         let this = cx.weak_entity();
         let close = move |window: &mut Window, cx: &mut App| {
@@ -1866,8 +1899,28 @@ impl Viewer {
             .child(
                 group()
                     .flex_1()
+                    // The middle is that of the pages, not of the window.
+                    .flex_basis(px(self.sidebar_width()))
                     .min_w_0()
                     .children(frame::buttons(true, window, t, cx, close.clone()))
+                    .child(
+                        div()
+                            .id("logo")
+                            .flex_none()
+                            .size(px(30.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(6.0))
+                            .hover(|s| s.bg(t.hover))
+                            .active(|s| s.bg(t.pressed))
+                            .child(img(about::LOGO.clone()).size(px(22.0)))
+                            .tooltip(tip("About PDFrond".into()))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(|this, _, window, cx| this.show_about(Some(about::About::App), window, cx))),
+                    )
+                    // macOS has them in its menu bar.
+                    .when(!cfg!(target_os = "macos"), |d| d.child(self.menu_button(t, cx)))
                     .child(
                         icon_button("sidebar", "Sidebar (F4)", look(self.sidebar), t)
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
@@ -1880,7 +1933,14 @@ impl Viewer {
                         icon_button("save", "Save (Ctrl+S)", able(self.can_save(cx)), t)
                             .on_click(cx.listener(|this, _, window, cx| this.save(false, None, window, cx))),
                     )
-                    .child(self.file_name(cx))
+                    .child(
+                        icon_button("save-as", "Save as (Ctrl+Shift+S)", look(false), t).on_click(cx.listener(|this, _, window, cx| {
+                            if this.document.is_some() {
+                                this.save(true, None, window, cx);
+                            }
+                        })),
+                    )
+                    .child(self.file_name())
                     .when(self.is_modified(cx), |d| d.child(div().pl_1().flex_none().text_color(t.faint).child("Edited"))),
             )
             .child(
@@ -1918,6 +1978,7 @@ impl Viewer {
                         icon_button("redo", "Redo (Ctrl+Shift+Z)", able(self.can_redo()), t)
                             .on_click(cx.listener(|this, _, _, cx| this.redo(cx))),
                     )
+                    .child(between())
                     .child(
                         icon_button("markup", "Mark up (F6)", look(self.markup.open), t)
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_markup(cx))),
@@ -1926,10 +1987,7 @@ impl Viewer {
                         icon_button("rotate", "Rotate this page (Ctrl+])", look(false), t)
                             .on_click(cx.listener(|this, _, _, cx| this.rotate(1, cx))),
                     )
-                    .child(
-                        icon_button("scan", "Recognise text in scans", look(self.recognition.is_some()), t)
-                            .on_click(cx.listener(|this, _, window, cx| this.recognize(window, cx))),
-                    )
+                    .child(between())
                     .child(
                         icon_button("search", "Find (Ctrl+F)", look(self.search.open), t)
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -1939,6 +1997,7 @@ impl Viewer {
                     .child(
                         icon_button("print", "Print (Ctrl+P)", look(false), t).on_click(cx.listener(|this, _, _, cx| this.print(cx))),
                     )
+                    .child(between())
                     .child(
                         icon_button("settings", "Settings (Ctrl+,)", if self.settings_open { Look::On } else { Look::Normal }, t)
                             .on_click(cx.listener(|this, _, window, cx| this.toggle_settings(window, cx))),
@@ -2161,7 +2220,7 @@ impl Viewer {
                 _ => d,
             })
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
-            .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
+            .on_scroll(cx.listener(|this, e: &ScrollEvent, window, cx| {
                 let d = e.delta.pixel_delta(px(40.0));
                 if e.modifiers.secondary(cx) {
                     let (x, y) = this.local(e.position);
@@ -2172,7 +2231,7 @@ impl Viewer {
                 }
                 this.update_drag();
                 if this.drag == Some(Drag::Markup) {
-                    this.markup_move(cx);
+                    this.markup_move(window, cx);
                 }
                 cx.notify();
             }))
@@ -2212,7 +2271,6 @@ impl Viewer {
         let typing = self.draw_typing(t, cx);
         let form_menu = self.draw_form_menu(t, cx);
         let card = self.card(t, cx);
-        let picker = self.color_picker(t, cx);
         let tools = (self.markup.open && self.document.is_some()).then(|| self.tools(t, cx));
         div()
             .relative()
@@ -2226,7 +2284,6 @@ impl Viewer {
             .children(form_menu)
             .children(card)
             .children(tools)
-            .children(picker)
             .when(self.search.open, |d| d.child(self.search_panel(t, cx)))
     }
 }
@@ -2275,6 +2332,7 @@ impl Render for Viewer {
             self.scroll_by(0.0, 0.0);
         }
         self.autoscroll(window);
+        self.update_float();
         self.request(cx);
         self.evict(window);
         Bench::tick(self, window, cx);
@@ -2290,12 +2348,19 @@ impl Render for Viewer {
         }
 
         let sidebar = sidebar.then(|| self.draw_sidebar(t, cx));
+        // In the middle of the pages, like the tools.
+        let beside = self.sidebar_width();
         let message = self.message.clone().map(|m| {
             div()
                 .absolute()
                 // Above the tools.
-                .bottom(px(if self.markup.open { 76.0 } else { 20.0 }))
-                .w_full()
+                .bottom(px(match () {
+                    _ if !self.markup.open => 20.0,
+                    _ if self.markup.tool.is_none() => 68.0,
+                    _ => 118.0,
+                }))
+                .left(px(beside))
+                .right_0()
                 .flex()
                 .justify_center()
                 .child(
@@ -2345,6 +2410,12 @@ impl Render for Viewer {
             .line_height(px(20.0))
             .text_color(t.text)
             .on_action(cx.listener(|this, _: &Open, window, cx| this.choose(window, cx)))
+            .on_action(cx.listener(|this, _: &ShowAbout, window, cx| this.show_about(Some(about::About::App), window, cx)))
+            .on_action(cx.listener(|this, _: &ShowLicences, window, cx| this.show_about(Some(about::About::Licences), window, cx)))
+            .on_action(cx.listener(|_, _: &ShowSource, _, cx| cx.open_url(about::SOURCE)))
+            .on_action(cx.listener(|this, _: &ShowDocument, window, cx| this.show_document(window, cx)))
+            .on_action(cx.listener(|this, _: &Recognize, window, cx| this.recognize(window, cx)))
+            .on_action(cx.listener(|this, _: &AddSignature, window, cx| this.sign(window, cx)))
             .on_action(cx.listener(|this, _: &Close, window, cx| this.unless_modified(edit::After::Close, window, cx)))
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save(false, None, window, cx)))
             .on_action(cx.listener(|this, _: &SaveAs, window, cx| this.save(true, None, window, cx)))
@@ -2413,6 +2484,9 @@ impl Render for Viewer {
                 }
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.title_held = false))
+            .capture_key_down(cx.listener(|this, _, _, _| this.alt_since = None))
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.alt_since = None))
+            .when(!cfg!(any(target_os = "macos", target_family = "wasm")), |d| d.on_modifiers_changed(cx.listener(Self::alt_tapped)))
             .on_drag_move(cx.listener(|this, e: &DragMoveEvent<ExternalPaths>, _, cx| {
                 this.dropping = e.drag(cx).paths().first().cloned();
                 this.mouse = e.event.position;
@@ -2440,6 +2514,7 @@ impl Render for Viewer {
             .children(about)
             .children(recognition)
             .children(asking)
+            .children(self.menu_backdrop(cx))
             .when(self.drag.is_some(), |d| d.child(Self::follow_drag(cx)))
             .when(cx.has_active_drag(), |d| d.child(Self::catch_drop(cx)));
         frame::around(content, window, t)

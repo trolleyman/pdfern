@@ -90,12 +90,11 @@ impl Viewer {
                 if let Some(picker) = self.markup.picker.take() {
                     self.use_color(picker.chosen, c, cx);
                 }
-                self.focus.focus(window, cx);
+                self.refocus(window, cx);
             }
             FieldEvent::Escape => {
-                self.markup.picker = None;
-                self.focus.focus(window, cx);
-                cx.notify();
+                self.close_picker(cx);
+                self.refocus(window, cx);
             }
         }
     }
@@ -114,26 +113,35 @@ impl Viewer {
             Some(Part::Strip) => picker.hue = share(&picker.strip).0,
             None => return,
         }
-        let now = number(to_rgb(picker.hue, picker.strength, picker.light));
-        self.color_field.update(cx, |f, cx| f.set_text(now, cx));
-        cx.notify();
+        let (chosen, now) = (picker.chosen, to_rgb(picker.hue, picker.strength, picker.light));
+        self.color_field.update(cx, |f, cx| f.set_text(number(now), cx));
+        self.try_color(chosen, now, cx);
     }
 
-    /// Only now, so that it is a single step to undo.
+    /// All of the dragging is a single step to undo.
     fn picked(&mut self, cx: &mut Context<Self>) {
-        let Some(picker) = &mut self.markup.picker else { return };
-        if picker.held.take().is_some() {
-            let (chosen, c) = (picker.chosen, to_rgb(picker.hue, picker.strength, picker.light));
-            self.use_color(chosen, c, cx);
+        if self.markup.picker.as_mut().is_some_and(|p| p.held.take().is_some()) {
+            self.settle(cx);
         }
     }
 
-    pub(super) fn color_picker(&mut self, t: Theme, cx: &mut Context<Self>) -> Option<Div> {
-        let picker = self.markup.picker.as_ref()?;
-        if picker.chosen {
-            self.color_now(true)?;
+    /// A colour that is still being dragged does not count.
+    pub(super) fn close_picker(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(picker) = self.markup.picker.take() else { return false };
+        if picker.held.is_some() {
+            self.abandon(cx);
         }
-        let picker = self.markup.picker.as_ref()?;
+        cx.notify();
+        true
+    }
+
+    pub(super) fn is_picking(&self, chosen: bool) -> bool {
+        self.markup.picker.as_ref().is_some_and(|p| p.chosen == chosen)
+    }
+
+    /// Above or below the button that opened it.
+    pub(super) fn color_picker(&self, chosen: bool, up: bool, t: Theme, cx: &mut Context<Self>) -> Option<Div> {
+        let picker = self.markup.picker.as_ref().filter(|p| p.chosen == chosen)?;
         let (hue, strength, light, held) = (picker.hue, picker.strength, picker.light, picker.held);
         let area = |part: Part, h: f32, place: Rc<Cell<Point<Pixels>>>, cx: &mut Context<Self>| {
             div()
@@ -178,11 +186,14 @@ impl Viewer {
             .border_color(t.line)
             .shadow_lg()
             .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(square)
             .child(strip)
             .child(div().flex().items_center().gap_2().child(swatch).child(div().flex_1().child(boxed(&self.color_field, t))));
-        let place = div().absolute().bottom(px(68.0)).w_full().flex().justify_center().child(panel);
-        Some(place.when(held.is_some(), |d| d.child(follow(cx, |this, e, cx| this.pick_at(e.position, cx), Self::picked))))
+        let panel = panel.when(held.is_some(), |d| d.child(follow(cx, |this, e, cx| this.pick_at(e.position, cx), Self::picked)));
+        let corner = if up { Anchor::BottomLeft } else { Anchor::TopLeft };
+        let place = div().absolute().left(px(-100.0)).map(|d| if up { d.bottom(px(30.0)) } else { d.top(px(30.0)) });
+        Some(place.child(deferred(anchored().anchor(corner).snap_to_window_with_margin(px(8.0)).child(panel))))
     }
 }
 

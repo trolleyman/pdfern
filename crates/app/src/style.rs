@@ -71,8 +71,13 @@ macro_rules! icons {
     };
 }
 icons![
-    "sidebar", "open", "search", "scan", "arrange", "print", "plus", "minus", "up", "down", "right", "close", "width", "minimize", "maximize", "restore", "settings", "save",
+    "sidebar", "open", "search", "scan", "arrange", "print", "plus", "minus", "up", "down", "menu", "copy", "select-all", "page", "licence", "source", "page-before", "page-after", "rotate-left", "left", "right", "info", "close", "width", "minimize", "maximize", "restore", "settings", "save", "save-as",
     "undo", "redo", "rotate", "markup", "highlight", "underline", "strike", "comment", "text", "pen", "picture", "sign", "crop", "delete"];
+
+#[cfg(test)]
+pub fn has_icon(name: &str) -> bool {
+    Assets.load(name).is_ok_and(|i| i.is_some())
+}
 
 pub struct Tip(pub SharedString);
 

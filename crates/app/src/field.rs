@@ -7,6 +7,7 @@ use gpui::{
     UnderlineStyle, Window, actions, fill, point, prelude::*, px, relative, rgba, size,
 };
 use std::ops::Range;
+use std::sync::Arc;
 use unicode_segmentation::*;
 
 actions!(
@@ -49,8 +50,68 @@ pub struct Field {
     pub tallest: Option<Pixels>,
     /// Where text on a single line goes: 0 for left, 1 for right.
     pub align: f32,
+    /// Where characters are if something else draws the text, the selection and the cursor. The field then only takes keys.
+    pub guide: Option<Arc<Placed>>,
     /// How far it is scrolled to show the cursor.
     scroll: Point<Pixels>,
+}
+
+/// Text laid out elsewhere.
+#[derive(Default, PartialEq)]
+pub struct Placed {
+    /// Where characters start, and how far from the left. The last of each row is its end.
+    pub rows: Vec<Vec<(usize, Pixels)>>,
+    /// The height of each.
+    pub row: Pixels,
+}
+
+impl Placed {
+    /// The row that a character is on, and how far from the left.
+    fn find(&self, index: usize) -> (usize, Pixels) {
+        let row = self.rows.iter().rposition(|r| r.first().is_some_and(|p| p.0 <= index)).unwrap_or(0);
+        let place = self.rows.get(row).and_then(|r| r.iter().rfind(|p| p.0 <= index));
+        (row, place.map_or(px(0.0), |p| p.1))
+    }
+
+    fn position(&self, index: usize) -> Point<Pixels> {
+        let (row, x) = self.find(index);
+        point(x, self.row * row as f32)
+    }
+
+    fn index(&self, at: Point<Pixels>) -> usize {
+        let row = ((at.y / self.row).max(0.0) as usize).min(self.rows.len().saturating_sub(1));
+        let Some(places) = self.rows.get(row) else { return 0 };
+        // The end of a row that goes on below is already on the next one.
+        let goes_on = self.rows.get(row + 1).and_then(|r| r.first()).map(|p| p.0) == places.last().map(|p| p.0);
+        let places = &places[..places.len() - if goes_on && places.len() > 1 { 1 } else { 0 }];
+        places.iter().min_by(|a, b| f32::from(a.1 - at.x).abs().total_cmp(&f32::from(b.1 - at.x).abs())).map_or(0, |p| p.0)
+    }
+
+    fn rects(&self, range: Range<usize>) -> Vec<Bounds<Pixels>> {
+        let mut out = vec![];
+        for (i, places) in self.rows.iter().enumerate() {
+            let inside = places.iter().filter(|p| (range.start..=range.end).contains(&p.0)).map(|p| p.1);
+            let (from, to) = inside.fold((px(f32::MAX), px(f32::MIN)), |(a, b), x| (a.min(x), b.max(x)));
+            if to > from {
+                let top = self.row * i as f32;
+                out.push(Bounds::from_corners(point(from, top), point(to, top + self.row)));
+            }
+        }
+        out
+    }
+}
+
+/// How text looks where a field is. Only known while the elements around it are laid out.
+#[derive(Clone, Copy)]
+struct Looks {
+    size: Pixels,
+    row: Pixels,
+}
+
+impl Looks {
+    fn of(window: &Window) -> Looks {
+        Looks { size: window.text_style().font_size.to_pixels(window.rem_size()), row: window.line_height() }
+    }
 }
 
 /// The lines as drawn. Each starts after a line break in the text and may wrap into several rows.
@@ -58,19 +119,19 @@ struct Layout {
     /// With where they start in the text.
     lines: Vec<(usize, WrappedLine)>,
     row: Pixels,
+    guide: Option<Arc<Placed>>,
 }
 
 impl Layout {
-    fn new(text: SharedString, runs: &[TextRun], width: Option<Pixels>, window: &Window) -> Layout {
-        let size = window.text_style().font_size.to_pixels(window.rem_size());
-        let shaped = window.text_system().shape_text(text, size, runs, width, None).unwrap_or_default();
+    fn new(text: SharedString, runs: &[TextRun], width: Option<Pixels>, looks: Looks, window: &Window) -> Layout {
+        let shaped = window.text_system().shape_text(text, looks.size, runs, width, None).unwrap_or_default();
         let mut start = 0;
         let lines = shaped.into_iter().map(|line| {
             let at = start;
             start += line.len() + 1;
             (at, line)
         });
-        Layout { lines: lines.collect(), row: window.line_height() }
+        Layout { lines: lines.collect(), row: looks.row, guide: None }
     }
 
     /// The top of a line, from that of the field.
@@ -83,11 +144,17 @@ impl Layout {
     }
 
     fn height(&self) -> Pixels {
+        if let Some(guide) = &self.guide {
+            return guide.row * guide.rows.len().max(1) as f32;
+        }
         self.top(self.lines.len()).max(self.row)
     }
 
     /// The top left of the place before a character.
     fn position(&self, index: usize) -> Point<Pixels> {
+        if let Some(guide) = &self.guide {
+            return guide.position(index);
+        }
         let Some(line) = self.lines.iter().rposition(|(start, _)| *start <= index) else { return Default::default() };
         let (start, shaped) = &self.lines[line];
         let within = shaped.position_for_index((index - start).min(shaped.len()), self.row).unwrap_or_default();
@@ -96,6 +163,9 @@ impl Layout {
 
     /// The character nearest to a position.
     fn index(&self, at: Point<Pixels>) -> usize {
+        if let Some(guide) = &self.guide {
+            return guide.index(at);
+        }
         let line = (0..self.lines.len()).rev().find(|i| self.top(*i) <= at.y).unwrap_or(0);
         let Some((start, shaped)) = self.lines.get(line) else { return 0 };
         let lowest = shaped.size(self.row).height - px(1.0);
@@ -150,6 +220,7 @@ impl Field {
             longest: None,
             tallest: None,
             align: 0.0,
+            guide: None,
             scroll: Point::default(),
         }
     }
@@ -432,6 +503,43 @@ impl Field {
         self.select_to(self.content.len(), window, cx);
     }
 
+    /// A press where a guide says that text is, from its top left.
+    pub fn press(&mut self, at: Point<Pixels>, shift: bool, clicks: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(guide) = self.guide.clone() else { return };
+        self.focus_handle.focus(window, cx);
+        let index = guide.index(at).min(self.content.len());
+        match clicks {
+            _ if shift => self.select_to(index, window, cx),
+            0 | 1 => self.move_to(index, window, cx),
+            2 => {
+                let word = self.content.split_word_bound_indices().rfind(|(i, _)| *i <= index).map(|(i, w)| i..i + w.len());
+                let word = word.unwrap_or(index..index);
+                self.move_to(word.start, window, cx);
+                self.select_to(word.end, window, cx);
+            }
+            _ => {
+                self.move_to(0, window, cx);
+                self.select_to(self.content.len(), window, cx);
+            }
+        }
+    }
+
+    /// Selects from where the last press was.
+    pub fn drag(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(guide) = self.guide.clone() {
+            self.select_to(guide.index(at).min(self.content.len()), window, cx);
+        }
+    }
+
+    /// The cursor and what is selected, from the top left of the text that a guide is for.
+    pub fn marks(&self) -> (Option<Bounds<Pixels>>, Vec<Bounds<Pixels>>) {
+        let Some(guide) = &self.guide else { return Default::default() };
+        if self.selected_range.is_empty() {
+            return (Some(Bounds::new(guide.position(self.cursor_offset()), size(px(1.0), guide.row))), vec![]);
+        }
+        (None, guide.rects(self.selected_range.clone()))
+    }
+
     pub fn is_focused(&self, window: &Window) -> bool {
         self.focus_handle.is_focused(window)
     }
@@ -666,13 +774,14 @@ impl Element for TextElement {
         style.size.width = relative(1.).into();
         if self.input.read(cx).multiline {
             let input = self.input.clone();
+            // Measuring happens later, without the style of what is around it.
+            let (looks, (text, runs)) = (Looks::of(window), input.read(cx).runs(window));
             let measure = move |known: Size<Option<Pixels>>, space: Size<AvailableSpace>, window: &mut Window, cx: &mut App| {
                 let width = known.width.or(match space.width {
                     AvailableSpace::Definite(w) => Some(w),
                     _ => None,
                 });
-                let (text, runs) = input.read(cx).runs(window);
-                let height = Layout::new(text, &runs, width, window).height();
+                let height = Layout::new(text.clone(), &runs, width, looks, window).height();
                 size(width.unwrap_or_default(), input.read(cx).tallest.map_or(height, |t| height.min(t)))
             };
             return (window.request_measured_layout(style, measure), ());
@@ -691,8 +800,12 @@ impl Element for TextElement {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let input = self.input.read(cx);
+        if let Some(guide) = input.guide.clone() {
+            let layout = Layout { lines: vec![], row: guide.row, guide: Some(guide) };
+            return PrepaintState { layout: Some(layout), cursor: None, selection: vec![], bounds };
+        }
         let (text, runs) = input.runs(window);
-        let layout = Layout::new(text, &runs, input.multiline.then_some(bounds.size.width), window);
+        let layout = Layout::new(text, &runs, input.multiline.then_some(bounds.size.width), Looks::of(window), window);
         let selected = input.selected_range.clone();
         let whole = size(if input.multiline { bounds.size.width } else { layout.width() }, layout.height());
         let scrolled;
@@ -763,7 +876,6 @@ impl Render for Field {
             .overflow_hidden()
             .key_context("Field")
             .track_focus(&self.focus_handle(cx))
-            .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::left))
@@ -778,10 +890,13 @@ impl Render for Field {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .when(self.guide.is_none(), |d| {
+                d.cursor(CursorStyle::IBeam)
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+                    .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+                    .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
+                    .on_mouse_move(cx.listener(Self::on_mouse_move))
+            })
             .on_action(cx.listener(|this, _: &Enter, window, cx| this.new_line(false, window, cx)))
             .on_action(cx.listener(|this, _: &ShiftEnter, window, cx| this.new_line(true, window, cx)))
             .on_action(cx.listener(|_, _: &Tab, _, cx| cx.emit(FieldEvent::Tab { back: false })))
@@ -802,3 +917,24 @@ impl Focusable for Field {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn follows_a_guide() {
+        // "ab cd" broken after the space, then a line break and "e".
+        let row = |places: &[(usize, f32)]| places.iter().map(|p| (p.0, px(p.1))).collect::<Vec<_>>();
+        let rows = vec![row(&[(0, 0.0), (1, 10.0), (2, 20.0), (3, 30.0)]), row(&[(3, 0.0), (4, 10.0), (5, 20.0)]), row(&[(6, 0.0), (7, 10.0)])];
+        let guide = Placed { rows, row: px(12.0) };
+        assert_eq!(guide.position(3), point(px(0.0), px(12.0)), "the break belongs to the next row");
+        assert_eq!(guide.position(5), point(px(20.0), px(12.0)));
+        assert_eq!(guide.index(point(px(99.0), px(2.0))), 2, "stays on its row");
+        assert_eq!(guide.index(point(px(99.0), px(14.0))), 5);
+        assert_eq!(guide.index(point(px(12.0), px(-5.0))), 1);
+        assert_eq!(guide.index(point(px(4.0), px(99.0))), 6);
+        assert_eq!(guide.rects(1..4).len(), 2);
+        assert_eq!(Placed { rows: vec![], row: px(12.0) }.index(point(px(4.0), px(4.0))), 0);
+    }
+}

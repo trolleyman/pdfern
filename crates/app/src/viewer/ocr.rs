@@ -67,6 +67,40 @@ impl Viewer {
         cx.notify();
     }
 
+    /// How many pages are scans, once that is known.
+    pub(super) fn scan_count(&self) -> Option<usize> {
+        let (counted, count) = self.scans.as_ref()?;
+        self.document.as_ref().is_some_and(|d| Arc::ptr_eq(d, counted)).then_some(*count)
+    }
+
+    /// Counts the pages that are scans, for the menu and the panel about the document.
+    pub(super) fn count_scans(&mut self, cx: &mut Context<Self>) {
+        let Some(document) = self.document.clone() else { return };
+        if self.scans.as_ref().is_some_and(|s| Arc::ptr_eq(&s.0, &document)) {
+            return;
+        }
+        self.scans = None;
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let mut count = 0;
+            // A few at a time, so that the web version, which has no other threads, does not stop.
+            for start in (0..document.page_count()).step_by(8) {
+                let pages = document.clone();
+                let end = (start + 8).min(document.page_count());
+                count += executor.spawn(async move { (start..end).filter(|p| pages.is_scan(*p)).count() }).await;
+                let wanted = this.read_with(cx, |this, _| this.about.is_some() || this.menu.is_some()).unwrap_or(false);
+                if !wanted {
+                    return;
+                }
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.scans = Some((document, count));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn add_recognized(&mut self, from: &Document, found: Found, window: &mut Window, cx: &mut Context<Self>) {
         if found.scans == 0 {
             return self.say("No scanned pages found.", cx);

@@ -210,6 +210,17 @@ impl Viewer {
         }
     }
 
+    /// Takes back the last line of a signature that is being drawn.
+    pub(super) fn undo_stroke(&mut self, cx: &mut Context<Self>) {
+        if let Some(signing) = &mut self.signing
+            && let Signature::Drawn(strokes) = &mut signing.signature
+        {
+            signing.drawing = false;
+            strokes.pop();
+            cx.notify();
+        }
+    }
+
     fn end_stroke(&mut self, cx: &mut Context<Self>) {
         if let Some(signing) = &mut self.signing {
             signing.drawing = false;

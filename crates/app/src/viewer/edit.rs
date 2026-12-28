@@ -114,8 +114,11 @@ impl Viewer {
     /// Keeps the change that was going on, as one step to undo.
     pub(super) fn settle(&mut self, cx: &mut Context<Self>) {
         let (Some(before), Some(document)) = (self.versions.before.take(), &self.document) else { return };
-        let changed = (0..document.page_count()).filter(|p| !document.same_page(&before, *p));
-        self.stale_texts.extend(changed);
+        let changed: Vec<usize> = (0..document.page_count()).filter(|p| !document.same_page(&before, *p)).collect();
+        for page in changed {
+            self.stale_texts.insert(page);
+            self.redraw_page(page);
+        }
         self.versions.undo.push(before);
         self.versions.redo.clear();
         cx.notify();
@@ -129,6 +132,9 @@ impl Viewer {
     }
 
     pub(super) fn undo(&mut self, cx: &mut Context<Self>) {
+        if self.signing.is_some() {
+            return self.undo_stroke(cx);
+        }
         self.finish_markup(cx);
         if let Some(version) = self.versions.undo.pop() {
             let old = self.go_to_version(version, cx);
@@ -137,6 +143,9 @@ impl Viewer {
     }
 
     pub(super) fn redo(&mut self, cx: &mut Context<Self>) {
+        if self.signing.is_some() {
+            return;
+        }
         self.finish_markup(cx);
         if let Some(version) = self.versions.redo.pop() {
             let old = self.go_to_version(version, cx);
@@ -189,6 +198,7 @@ impl Viewer {
         let came = new.pages_from(&old);
         let mut tops: Vec<f32> = vec![];
         if came.len() != old.page_count() || came.iter().enumerate().any(|(i, was)| *was != Some(i)) {
+            self.drop_float();
             tops = (0..old.page_count()).map(|p| self.thumb_top(p)).collect();
             self.renumber(&came);
             self.forget_kept();
@@ -204,7 +214,10 @@ impl Viewer {
         self.failed.clear();
         self.edits += 1;
         for page in &changed {
-            self.edited.insert(*page, self.edits);
+            // What is changing is not on the page while it floats.
+            if !going_on || !self.floats_on(*page) {
+                self.edited.insert(*page, self.edits);
+            }
             self.markup.forget(*page);
             self.fields.remove(page);
         }

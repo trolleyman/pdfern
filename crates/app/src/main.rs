@@ -20,10 +20,12 @@ fn start_app(file: Option<Result<Chosen, SharedString>>, bench: bool, cx: &mut A
     settings::Settings::load(cx);
     cx.bind_keys(viewer::keys(cx));
     cx.bind_keys(field::keys(cx));
+    #[cfg(target_os = "macos")]
+    cx.set_menus(viewer::menu::menu_bar());
     let bounds = Bounds::centered(None, size(px(1400.0), px(900.0)), cx);
     let mut options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
-        window_min_size: Some(size(px(760.0), px(400.0))),
+        window_min_size: Some(size(px(900.0), px(400.0))),
         titlebar: Some(TitlebarOptions { title: Some("PDFrond".into()), ..Default::default() }),
         app_id: Some("pdfrond".into()),
         // Used where the system can draw the title bar. GNOME on Wayland can not, and `frame` does it instead.

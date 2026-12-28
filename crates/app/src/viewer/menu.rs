@@ -1,0 +1,333 @@
+//! The menus: behind a button in the toolbar, and on macOS in the menu bar.
+use super::*;
+
+/// Moves through the open menus.
+const KEYS: [&str; 5] = ["up", "down", "left", "right", "enter"];
+/// How long Alt can be held to open the menus. Longer, it is part of something else.
+const TAP: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// What there has to be for something in a menu to be of use.
+#[derive(Clone, Copy, PartialEq)]
+enum Needs {
+    Nothing,
+    Document,
+    Undo,
+    Redo,
+    Changes,
+    Place,
+    Scans,
+}
+
+struct Entry {
+    icon: &'static str,
+    name: &'static str,
+    needs: Needs,
+    action: Box<dyn Action>,
+}
+
+/// The menus with what is in them. `None` is a line between groups.
+type Menus = Vec<(&'static str, Vec<Option<Entry>>)>;
+
+fn menus() -> Menus {
+    use Needs::*;
+    fn e(icon: &'static str, name: &'static str, needs: Needs, action: impl Action) -> Option<Entry> {
+        Some(Entry { icon, name, needs, action: Box::new(action) })
+    }
+    let mut file = vec![
+        e("open", "Open...", Nothing, Open),
+        None,
+        e("save", "Save", Changes, Save),
+        e("save-as", "Save as...", Document, SaveAs),
+        None,
+        e("info", "Document details", Document, ShowDocument),
+        e("print", "Print...", Document, Print),
+    ];
+    let mut edit = vec![
+        e("undo", "Undo", Undo, super::Undo),
+        e("redo", "Redo", Redo, super::Redo),
+        None,
+        e("copy", "Copy", Document, CopyText),
+        e("select-all", "Select all", Document, SelectAll),
+        e("search", "Find...", Document, Find),
+    ];
+    if !cfg!(target_os = "macos") {
+        edit.extend([None, e("settings", "Settings", Nothing, ShowSettings)]);
+        if !cfg!(target_family = "wasm") {
+            file.extend([None, e("close", "Quit", Nothing, Close)]);
+        }
+    }
+    let view = vec![
+        e("plus", "Zoom in", Document, ZoomIn),
+        e("minus", "Zoom out", Document, ZoomOut),
+        e("page", "Actual size", Document, ActualSize),
+        e("width", "Fit width", Document, FitWidth),
+        None,
+        e("sidebar", "Sidebar", Document, ToggleSidebar),
+        e("markup", "Tools for marking up", Document, Markup),
+    ];
+    let go = vec![
+        e("up", "First page", Document, FirstPage),
+        e("down", "Last page", Document, LastPage),
+        None,
+        e("left", "Back", Place, Back),
+    ];
+    let tools = vec![
+        e("highlight", "Highlight", Document, Highlight),
+        e("underline", "Underline", Document, Underline),
+        e("text", "Text box", Document, TextBox),
+        e("sign", "Signature...", Document, AddSignature),
+        None,
+        e("rotate", "Rotate page right", Document, RotateRight),
+        e("rotate-left", "Rotate page left", Document, RotateLeft),
+        None,
+        e("scan", "Recognise text in scans", Scans, Recognize),
+    ];
+    let mut help = vec![e("licence", "Licences", Nothing, ShowLicences), e("source", "Source code", Nothing, ShowSource)];
+    if !cfg!(target_os = "macos") {
+        help.insert(0, e("info", "About PDFrond", Nothing, ShowAbout));
+    }
+    vec![("File", file), ("Edit", edit), ("View", view), ("Go", go), ("Tools", tools), ("Help", help)]
+}
+
+/// The same for the menu bar of macOS.
+#[cfg(target_os = "macos")]
+pub fn menu_bar() -> Vec<Menu> {
+    let item = |entry: Option<Entry>| {
+        let Some(entry) = entry else { return MenuItem::separator() };
+        let os_action = match entry.name {
+            "Undo" => Some(OsAction::Undo),
+            "Redo" => Some(OsAction::Redo),
+            "Copy" => Some(OsAction::Copy),
+            "Select all" => Some(OsAction::SelectAll),
+            _ => None,
+        };
+        MenuItem::Action { name: entry.name.into(), action: entry.action, os_action, checked: false, disabled: false }
+    };
+    let app = Menu::new("PDFrond").items([
+        MenuItem::action("About PDFrond", ShowAbout),
+        MenuItem::separator(),
+        MenuItem::action("Settings...", ShowSettings),
+        MenuItem::separator(),
+        MenuItem::action("Quit PDFrond", Close),
+    ]);
+    let others = menus().into_iter().map(|(name, entries)| Menu::new(name).items(entries.into_iter().map(item)));
+    std::iter::once(app).chain(others).collect()
+}
+
+/// The keys for an action, as they are written.
+fn shortcut(action: &dyn Action, cx: &App) -> Option<String> {
+    let keys = cx.key_bindings();
+    let keys = keys.borrow();
+    // The first is the usual one, others are for other keyboards.
+    let binding = keys.bindings_for_action(action).next()?;
+    let stroke = binding.keystrokes().first()?;
+    let (modifiers, key) = (stroke.inner().modifiers, stroke.inner().key.as_str());
+    let names = [(modifiers.control, "Ctrl"), (modifiers.platform, "Cmd"), (modifiers.alt, "Alt"), (modifiers.shift, "Shift")];
+    let mut capital = key.chars();
+    let key = capital.next().map(|c| c.to_uppercase().chain(capital).collect::<String>())?;
+    Some(names.into_iter().filter(|n| n.0).map(|n| n.1.to_string()).chain([key]).collect::<Vec<_>>().join("+"))
+}
+
+/// Which menus are open.
+pub(super) struct OpenMenus {
+    /// The one whose entries show.
+    menu: Option<usize>,
+    /// The entry that the keyboard is on.
+    entry: Option<usize>,
+    /// What had the focus before.
+    before: Option<FocusHandle>,
+}
+
+impl Viewer {
+    pub(super) fn toggle_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.is_some() {
+            return self.close_menu(window, cx);
+        }
+        let before = window.focused(cx);
+        self.menu = Some(OpenMenus { menu: None, entry: None, before });
+        self.menu_focus.focus(window, cx);
+        self.count_scans(cx);
+        cx.notify();
+    }
+
+    pub(super) fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(open) = self.menu.take() {
+            open.before.unwrap_or(self.focus.clone()).focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn can_use(&self, needs: Needs, cx: &App) -> bool {
+        let open = self.document.is_some();
+        match needs {
+            Needs::Nothing => true,
+            Needs::Document => open,
+            Needs::Undo => open && self.can_undo(),
+            Needs::Redo => open && self.can_redo(),
+            Needs::Changes => open && self.can_save(cx),
+            // Until they are counted, there may be some.
+            Needs::Scans => open && self.recognition.is_none() && self.scan_count() != Some(0),
+            Needs::Place => open && !self.history.is_empty(),
+        }
+    }
+
+    fn use_entry(&mut self, entry: &Entry, window: &mut Window, cx: &mut Context<Self>) {
+        if self.can_use(entry.needs, cx) {
+            self.close_menu(window, cx);
+            window.dispatch_action(entry.action.boxed_clone(), cx);
+        }
+    }
+
+    fn menu_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = e.keystroke.key.as_str();
+        if key == "escape" {
+            cx.stop_propagation();
+            return self.close_menu(window, cx);
+        }
+        let Some(open) = self.menu.as_mut().filter(|_| KEYS.contains(&key)) else { return };
+        cx.stop_propagation();
+        cx.notify();
+        let all = menus();
+        let step = |at: Option<usize>, count: usize| match (at, key) {
+            (None, "up") => count - 1,
+            (None, _) => 0,
+            (Some(at), "up") => (at + count - 1) % count,
+            (Some(at), _) => (at + 1) % count,
+        };
+        match (open.menu, open.entry, key) {
+            (at, None, "up" | "down") => open.menu = Some(step(at, all.len())),
+            (Some(menu), None, "right" | "enter") => open.entry = all[menu].1.iter().position(|e| e.is_some()),
+            (Some(menu), Some(entry), "up" | "down") => {
+                let entries = &all[menu].1;
+                let mut at = step(Some(entry), entries.len());
+                while entries[at].is_none() {
+                    at = step(Some(at), entries.len());
+                }
+                open.entry = Some(at);
+            }
+            (_, Some(_), "left") => open.entry = None,
+            (_, None, "left") => self.close_menu(window, cx),
+            (Some(menu), Some(entry), "enter") => {
+                if let Some(entry) = &all[menu].1[entry] {
+                    self.use_entry(entry, window, cx);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Alt by itself opens the menus.
+    pub(super) fn alt_tapped(&mut self, e: &ModifiersChangedEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let m = e.modifiers;
+        if m.alt && !(m.control || m.shift || m.platform) {
+            self.alt_since = Some(Instant::now());
+        } else if let Some(since) = self.alt_since.take()
+            && m == Modifiers::default()
+            && since.elapsed() < TAP
+            && window.is_window_active()
+        {
+            self.toggle_menu(window, cx);
+        }
+    }
+
+    pub(super) fn menu_button(&self, t: Theme, cx: &mut Context<Self>) -> Div {
+        let look = if self.menu.is_some() { Look::On } else { Look::Normal };
+        let button = icon_button("menu", "Menu", look, t)
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_menu(window, cx)));
+        div().relative().child(button).children(self.draw_menu(t, cx).map(deferred))
+    }
+
+    fn draw_menu(&self, t: Theme, cx: &mut Context<Self>) -> Option<Div> {
+        let open = self.menu.as_ref()?;
+        const ROW: f32 = 28.0;
+        let panel = || {
+            div().p(px(5.0)).flex().flex_col().rounded(px(8.0)).bg(t.panel).border_1().border_color(t.line).shadow_lg().occlude()
+        };
+        let row = |id: (&'static str, usize), on: bool, can: bool| {
+            div()
+                .id(id)
+                .h(px(ROW))
+                .px_2()
+                .flex()
+                .items_center()
+                .gap_3()
+                .rounded(px(5.0))
+                .when(on, |d| d.bg(t.pressed))
+                .map(|d| if can { d.hover(|s| s.bg(t.hover)) } else { d.opacity(0.4) })
+        };
+        let all = menus();
+        let names = all.iter().enumerate().map(|(i, (name, _))| {
+            row(("menu", i), open.menu == Some(i), true)
+                .child(div().flex_1().child(*name))
+                .child(svg().path("right").size(px(14.0)).text_color(t.faint))
+                .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                    if let Some(open) = this.menu.as_mut().filter(|_| *over) {
+                        (open.menu, open.entry) = (Some(i), None);
+                        cx.notify();
+                    }
+                }))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(open) = &mut this.menu {
+                        (open.menu, open.entry) = (Some(i), None);
+                        cx.notify();
+                    }
+                }))
+        });
+        let names = panel().w(px(130.0)).children(names);
+        let entries = open.menu.and_then(|m| Some((m, all.get(m)?))).map(|(menu, (_, entries))| {
+            let rows = entries.iter().enumerate().map(|(i, entry)| {
+                let Some(entry) = entry else {
+                    return div().h(px(1.0)).mx_2().my(px(4.0)).flex_none().bg(t.line).into_any_element();
+                };
+                let can = self.can_use(entry.needs, cx);
+                row(("entry", i), open.entry == Some(i), can)
+                    .child(svg().path(entry.icon).size(px(18.0)).flex_none().text_color(t.text))
+                    .child(div().flex_1().whitespace_nowrap().child(entry.name))
+                    .children(shortcut(&*entry.action, cx).map(|keys| div().pl_4().flex_none().text_color(t.faint).child(keys)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if let Some(Some(entry)) = menus().get(menu).and_then(|m| m.1.get(i)) {
+                            this.use_entry(entry, window, cx);
+                        }
+                    }))
+                    .into_any_element()
+            });
+            panel().absolute().left(px(134.0)).top(px(ROW * menu as f32)).min_w(px(230.0)).children(rows)
+        });
+        Some(
+            div()
+                .absolute()
+                .top(px(36.0))
+                .left_0()
+                .track_focus(&self.menu_focus)
+                .on_key_down(cx.listener(Self::menu_key))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(names)
+                .children(entries),
+        )
+    }
+
+    /// Below the menus. Any press on it closes them, also over the button.
+    pub(super) fn menu_backdrop(&self, cx: &mut Context<Self>) -> Option<Div> {
+        self.menu.as_ref()?;
+        let close = cx.listener(|this, _: &MouseDownEvent, window, cx| {
+            cx.stop_propagation();
+            this.close_menu(window, cx);
+        });
+        Some(div().absolute().size_full().occlude().on_mouse_down(MouseButton::Left, close))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::menus;
+
+    #[test]
+    fn menus_are_in_order() {
+        for (name, entries) in menus() {
+            assert!(entries.first().is_some_and(|e| e.is_some()) && entries.last().is_some_and(|e| e.is_some()), "{name}");
+            for entry in entries.into_iter().flatten() {
+                assert!(crate::style::has_icon(entry.icon), "{}", entry.icon);
+            }
+        }
+    }
+}
