@@ -183,7 +183,7 @@ pub(crate) fn string(text: &str) -> Object {
     Object::Str([0xFE, 0xFF].into_iter().chain(text.encode_utf16().flat_map(u16::to_be_bytes)).collect())
 }
 
-fn apply(t: Transform, (x, y): (f32, f32)) -> (f32, f32) {
+pub(crate) fn apply(t: Transform, (x, y): (f32, f32)) -> (f32, f32) {
     let mut p = Point::from_xy(x, y);
     t.map_point(&mut p);
     (p.x, p.y)

@@ -9,6 +9,7 @@ mod font;
 mod forms;
 mod image;
 mod interpret;
+mod layer;
 mod links;
 mod pages;
 pub mod object;
@@ -21,6 +22,7 @@ mod words;
 pub use annotate::{Annotation, Change, Kind, LINE, Mark, New, PADDING, Picture, Rgb, Shape};
 pub use forms::{Fill, FormField, Input};
 pub use font::{Script, SystemFont, Wanted, set_system_fonts};
+pub use layer::Word;
 pub use links::{Bookmark, Link, Target};
 pub use words::PageText;
 
@@ -139,6 +141,11 @@ impl Document {
         let [x0, y0, x1, y1] = page.crop;
         let (w, h) = ((x1 - x0) as f32, (y1 - y0) as f32);
         if page.rotate % 180 == 0 { (w, h) } else { (h, w) }
+    }
+
+    /// How far a page is turned, in degrees clockwise.
+    pub fn page_turn(&self, index: usize) -> u16 {
+        self.file.pages.get(index).map_or(0, |p| p.rotate)
     }
 
     fn page(&self, index: usize) -> Result<&document::Page, Error> {
