@@ -6,6 +6,8 @@
 mod bench;
 mod field;
 mod frame;
+#[cfg(target_os = "macos")]
+mod macos;
 mod ocr;
 mod platform;
 mod settings;
@@ -16,7 +18,7 @@ use gpui::*;
 use platform::Chosen;
 use viewer::Viewer;
 
-fn start_app(file: Option<Result<Chosen, SharedString>>, bench: bool, cx: &mut App) {
+fn start_app(file: Option<Result<Chosen, SharedString>>, bench: bool, cx: &mut App) -> Task<Result<WindowHandle<Viewer>>> {
     settings::Settings::load(cx);
     cx.bind_keys(viewer::keys(cx));
     cx.bind_keys(field::keys(cx));
@@ -36,7 +38,7 @@ fn start_app(file: Option<Result<Chosen, SharedString>>, bench: bool, cx: &mut A
         // GPUI limits windows without focus to 30 frames per second, and off screen there is no focus.
         options.inactive_frame_interval = None;
     }
-    cx.open_window(options, move |window, cx| {
+    let window = cx.open_window(options, move |window, cx| {
         cx.new(|cx| {
             let mut viewer = Viewer::new(window, cx);
             viewer.bench = bench.then(bench::Bench::new);
@@ -57,8 +59,7 @@ fn start_app(file: Option<Result<Chosen, SharedString>>, bench: bool, cx: &mut A
             }
             viewer
         })
-    })
-    .detach_and_log_err(cx);
+    });
     #[cfg(target_os = "linux")]
     cx.spawn(async move |cx| {
         loop {
@@ -70,6 +71,43 @@ fn start_app(file: Option<Result<Chosen, SharedString>>, bench: bool, cx: &mut A
     .detach();
     cx.on_window_closed(|cx, _| cx.quit()).detach();
     cx.activate(true);
+    window
+}
+
+/// Does what the system asks for: opening files from the Finder, and asking before quitting.
+#[cfg(target_os = "macos")]
+fn follow_system(
+    window: Task<Result<WindowHandle<Viewer>>>,
+    mut asked: futures_channel::mpsc::UnboundedReceiver<macos::Asked>,
+    cx: &mut App,
+) {
+    use futures_util::StreamExt;
+    macos::ask_before_quitting();
+    cx.on_action(|_: &viewer::Hide, cx| cx.hide());
+    cx.on_action(|_: &viewer::HideOthers, cx| cx.hide_other_apps());
+    cx.on_action(|_: &viewer::ShowAll, cx| cx.unhide_other_apps());
+    cx.spawn(async move |cx| {
+        let window = window.await?;
+        while let Some(asked) = asked.next().await {
+            let file = match asked {
+                macos::Asked::Open(path) => Some(cx.background_executor().spawn(async move { platform::read(&path) }).await),
+                macos::Asked::Quit => None,
+            };
+            let done = window.update(cx, |viewer, window, cx| {
+                match file {
+                    Some(Ok(file)) => viewer.load(file, window, cx),
+                    Some(Err(e)) => viewer.say(e, cx),
+                    None => viewer.close(window, cx),
+                }
+                cx.activate(true);
+            });
+            if done.is_err() {
+                break;
+            }
+        }
+        Result::<()>::Ok(())
+    })
+    .detach_and_log_err(cx);
 }
 
 /// Writes warnings and errors of the libraries to the terminal.
@@ -107,7 +145,16 @@ fn main() {
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let bench = args.iter().any(|a| a == "--bench");
     let file = args.iter().find(|a| !a.to_string_lossy().starts_with("--")).map(|p| platform::read(p.as_ref()));
-    gpui_platform::application().with_assets(style::Assets).run(move |cx: &mut App| start_app(file, bench, cx));
+    let app = gpui_platform::application().with_assets(style::Assets);
+    #[cfg(target_os = "macos")]
+    let asked = macos::listen(&app);
+    app.run(move |cx: &mut App| {
+        let window = start_app(file, bench, cx);
+        #[cfg(target_os = "macos")]
+        follow_system(window, asked, cx);
+        #[cfg(not(target_os = "macos"))]
+        window.detach_and_log_err(cx);
+    });
 }
 
 #[cfg(target_family = "wasm")]
@@ -132,7 +179,7 @@ pub fn start() {
             if let Some(font) = font {
                 cx.text_system().add_fonts(vec![font.into()]).unwrap();
             }
-            start_app(file, bench, cx)
+            start_app(file, bench, cx).detach_and_log_err(cx);
         });
     });
 }

@@ -113,7 +113,24 @@ mod desktop {
         })
     }
 
-    #[cfg(not(target_os = "linux"))]
+    /// The same on macOS, which remembers the folder by itself.
+    #[cfg(target_os = "macos")]
+    pub fn choose(files: Files, _: &Window, cx: &App) -> Task<Result<Option<Chosen>, SharedString>> {
+        let types: Vec<&str> = match files {
+            Files::Documents => PICTURES.into_iter().chain(["pdf"]).collect(),
+            Files::Pictures => PICTURES.to_vec(),
+            Files::Certificates => vec!["p12", "pfx"],
+        };
+        let path = crate::macos::choose(&types);
+        cx.background_executor().spawn(async move {
+            match path.await {
+                Ok(Some(path)) => read(&path).map(Some),
+                _ => Ok(None),
+            }
+        })
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     pub fn choose(_files: Files, _: &Window, cx: &App) -> Task<Result<Option<Chosen>, SharedString>> {
         let options = gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Open".into()) };
         let paths = cx.prompt_for_paths(options);
@@ -194,8 +211,11 @@ mod desktop {
         })
     }
 
-    /// The desktop asks when the window closes, so there is nothing to do.
-    pub fn set_unsaved(_: bool) {}
+    /// The desktop asks when the window closes. Only macOS can quit without closing it.
+    pub fn set_unsaved(_unsaved: bool) {
+        #[cfg(target_os = "macos")]
+        crate::macos::set_unsaved(_unsaved);
+    }
 
     /// Finds a font of the system for East Asian text whose document lacks one.
     pub fn system_font(wanted: Wanted) -> Option<SystemFont> {
@@ -300,7 +320,15 @@ mod desktop {
         })
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    pub fn print(name: String, document: Arc<Document>, cx: &App) -> Task<Result<(), SharedString>> {
+        cx.background_executor().spawn(async move {
+            crate::macos::print(name, document.save_unlocked());
+            Ok(())
+        })
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     pub fn print(_: String, _: Arc<Document>, _: &App) -> Task<Result<(), SharedString>> {
         Task::ready(Err("Printing does not work on this system yet".into()))
     }

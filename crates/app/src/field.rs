@@ -904,6 +904,7 @@ impl Render for Field {
             .on_action(cx.listener(Self::copy))
             // From the menus.
             .on_action(cx.listener(|this, _: &crate::viewer::CopyText, window, cx| this.copy(&Copy, window, cx)))
+            .on_action(cx.listener(|this, _: &crate::viewer::PastePicture, window, cx| this.paste(&Paste, window, cx)))
             .on_action(cx.listener(|this, _: &crate::viewer::SelectAll, window, cx| this.select_all(&SelectAll, window, cx)))
             .when(self.guide.is_none(), |d| {
                 d.cursor(CursorStyle::IBeam)

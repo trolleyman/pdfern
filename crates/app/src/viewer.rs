@@ -35,7 +35,8 @@ actions!(
         Open, Print, Find, FindNext, FindPrevious, CopyText, SelectAll, ZoomIn, ZoomOut, ActualSize, FitWidth, ToggleSidebar,
         LineUp, LineDown, ScrollLeft, ScrollRight, PageUp, PageDown, FirstPage, LastPage, Dismiss, Close, Back, ShowSettings,
         Highlight, Underline, TextBox, Markup, PastePicture, Remove, Save, SaveAs, Undo, Redo, RotateRight, RotateLeft, Confirm,
-        ShowAbout, ShowLicences, ShowSource, ShowDocument, Recognize, AddSignature, SignWithCertificate
+        ShowAbout, ShowLicences, ShowSource, ShowDocument, Recognize, AddSignature, SignWithCertificate,
+        Hide, HideOthers, ShowAll, Minimize, ZoomWindow, FullScreen
     ]
 );
 
@@ -57,8 +58,13 @@ pub fn keys(cx: &App) -> Vec<KeyBinding> {
         "left" ScrollLeft, "right" ScrollRight, "pageup" PageUp, "pagedown" PageDown, "shift-space" PageUp,
         "space" PageDown, "home" FirstPage, "end" LastPage, "secondary-home" FirstPage, "secondary-end" LastPage,
         "escape" Dismiss, "alt-left" Back, "secondary-z" Undo, "secondary-shift-z" Redo, "secondary-y" Redo, "enter" Confirm,
-        "secondary-h" Highlight, "secondary-u" Underline, "secondary-v" PastePicture, "delete" Remove, "backspace" Remove,
+        "secondary-u" Underline, "secondary-v" PastePicture, "delete" Remove, "backspace" Remove,
     ]);
+    // On a Mac, Cmd+H hides the app, or the browser.
+    let highlight = if Modifiers::secondary_key(cx).platform { "ctrl-cmd-h" } else { "ctrl-h" };
+    keys.push(bind(highlight, Box::new(Highlight), Some("Pages"), cx));
+    #[cfg(target_os = "macos")]
+    keys.extend(bind![None, "cmd-h" Hide, "alt-cmd-h" HideOthers, "cmd-m" Minimize, "ctrl-cmd-f" FullScreen]);
     keys
 }
 
@@ -2527,6 +2533,9 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &FindNext, _, cx| this.next_hit(true, cx)))
             .on_action(cx.listener(|this, _: &FindPrevious, _, cx| this.next_hit(false, cx)))
             .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(|_, _: &Minimize, window, _| window.minimize_window()))
+            .on_action(cx.listener(|_, _: &ZoomWindow, window, _| window.zoom_window()))
+            .on_action(cx.listener(|_, _: &FullScreen, window, _| window.toggle_fullscreen()))
             .on_action(cx.listener(|this, _: &SelectAll, _, cx| {
                 this.selection = this.sizes.len().checked_sub(1).map(|last| ((0, 0), (last, usize::MAX)));
                 cx.notify();

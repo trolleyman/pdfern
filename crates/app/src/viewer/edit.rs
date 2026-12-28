@@ -385,13 +385,22 @@ impl Viewer {
 
     pub(super) fn go_on(&mut self, after: After, window: &mut Window, cx: &mut Context<Self>) {
         match after {
-            After::Close => window.remove_window(),
+            After::Close => {
+                // Whatever was not saved is given up by now.
+                platform::set_unsaved(false);
+                window.remove_window()
+            }
             After::Open(file) => {
                 let instead_of = self.document.clone();
                 self.try_open(Opening { file, instead_of }, String::new(), window, cx)
             }
             After::Show(opened) => self.show(*opened, window, cx),
         }
+    }
+
+    /// Closes the window, or first asks what to do with changes.
+    pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.unless_modified(After::Close, window, cx);
     }
 
     /// Whether the window can close at once. If not, this asks.

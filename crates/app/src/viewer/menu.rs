@@ -50,7 +50,11 @@ fn menus() -> Menus {
         e("select-all", "Select all", Document, SelectAll),
         e("search", "Find...", Document, Find),
     ];
-    if !cfg!(target_os = "macos") {
+    if cfg!(target_os = "macos") {
+        // The text fields of the system's dialogs only know these keys if the menu does.
+        edit.insert(3, e("copy", "Cut", Document, crate::field::Cut));
+        edit.insert(5, e("copy", "Paste", Document, PastePicture));
+    } else {
         edit.extend([None, e("settings", "Settings", Nothing, ShowSettings)]);
         if !cfg!(target_family = "wasm") {
             file.extend([None, e("close", "Quit", Nothing, Close)]);
@@ -98,7 +102,9 @@ pub fn menu_bar() -> Vec<Menu> {
         let os_action = match entry.name {
             "Undo" => Some(OsAction::Undo),
             "Redo" => Some(OsAction::Redo),
+            "Cut" => Some(OsAction::Cut),
             "Copy" => Some(OsAction::Copy),
+            "Paste" => Some(OsAction::Paste),
             "Select all" => Some(OsAction::SelectAll),
             _ => None,
         };
@@ -109,10 +115,24 @@ pub fn menu_bar() -> Vec<Menu> {
         MenuItem::separator(),
         MenuItem::action("Settings...", ShowSettings),
         MenuItem::separator(),
+        MenuItem::os_submenu("Services", SystemMenuType::Services),
+        MenuItem::separator(),
+        MenuItem::action("Hide PDFrond", Hide),
+        MenuItem::action("Hide Others", HideOthers),
+        MenuItem::action("Show All", ShowAll),
+        MenuItem::separator(),
         MenuItem::action("Quit PDFrond", Close),
     ]);
+    let window = Menu::new("Window").items([
+        MenuItem::action("Minimise", Minimize),
+        MenuItem::action("Zoom", ZoomWindow),
+        MenuItem::action("Full screen", FullScreen),
+    ]);
     let others = menus().into_iter().map(|(name, entries)| Menu::new(name).items(entries.into_iter().map(item)));
-    std::iter::once(app).chain(others).collect()
+    let mut all: Vec<Menu> = std::iter::once(app).chain(others).collect();
+    // Before the one for help, as in other apps.
+    all.insert(all.len() - 1, window);
+    all
 }
 
 /// The keys for an action, as they are written.

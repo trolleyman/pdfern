@@ -26,6 +26,8 @@ In this order. Finished ones are ticked, and removed with the next release.
 - [x] Dragging several pages, as [planned](#plan-dragging-several-pages)
 - [x] The signature box, as [planned](#plan-signatures)
 - [x] Smooth scrolling with a mouse wheel, on by default on Linux, with a setting to switch it off
+- [x] macOS: opening files from the Finder, printing, asking about changes when it is quit from the Dock, a file chooser that knows what it is for, and the keys and menus of a Mac
+- [ ] macOS on GitHub: the unit tests, and `scripts/test-macos.swift`, which tries the app itself
 - [ ] Web: a loading screen with a bar while the app is fetched, rather than a blank page
 - [ ] Narrow windows and phones: the toolbar must not overlap (page number over the buttons at about 400 pixels), and what does not fit goes in the menu
 - [ ] Phones: no sidebar at first, and over the pages when opened. Touch: one finger scrolls, two zoom.
@@ -127,7 +129,9 @@ searching have been tried.
 
 ### Not tried or missing
 
-- KDE, macOS and Windows. The installers for the last two build, but nobody has started them, and printing only shows a message there.
+- KDE and Windows. The installer for Windows builds, but nobody has started it, and printing only shows a message there.
+- On macOS, tried by hand on an Intel Mac with macOS 15: opening from the Finder, the choosers for files, saving, the print dialog,
+  marking up, text boxes, forms, the menu bar and quitting. Not tried: a trackpad, dropping files, pasting pictures, the `.dmg` itself.
 - In the browser: the print dialog (headless Chrome crashes when it prints any PDF), saving, and the warning about unsaved changes.
 - East Asian text without its own font uses the system's fonts, which the web build can not do.
 - On the web, text boxes and forms only show the letters of Western European languages, as browsers do not share their fonts.
@@ -158,7 +162,7 @@ searching have been tried.
 - `crates/pdf`: the library. Parsing, decryption, fonts, colour, rendering, and text for selecting and searching
   (`words.rs`), links and bookmarks (`links.rs`), and saving (`save.rs`).
 - `crates/sign`: certificates and their signatures, apart from PDF.
-- `crates/app`: the app. `viewer.rs` is the window, `viewer/edit.rs` undo and saving, `viewer/forms.rs` forms, `viewer/pages.rs` changing pages, `viewer/arrange.rs` moving what is on them, `viewer/float.rs` what is chosen and drawn by the app itself, `viewer/menu.rs` the menus, `viewer/certificate.rs` signing, `ocr.rs` recognising text, `field.rs` the text field, `platform.rs` files and printing,
+- `crates/app`: the app. `viewer.rs` is the window, `viewer/edit.rs` undo and saving, `viewer/forms.rs` forms, `viewer/pages.rs` changing pages, `viewer/arrange.rs` moving what is on them, `viewer/float.rs` what is chosen and drawn by the app itself, `viewer/menu.rs` the menus, `viewer/certificate.rs` signing, `ocr.rs` recognising text, `field.rs` the text field, `platform.rs` files and printing, `macos.rs` what GPUI leaves out there,
   `style.rs` colours and buttons, `frame.rs` the window's title bar and edges, `settings.rs` the settings, `bench.rs` the `--bench` option.
 - `crates/bench`: compares rendering with hayro and Poppler.
 - `crates/wasm` and `web`: the earlier plain web viewer, now replaced by `crates/app` and kept only for comparison.
@@ -173,6 +177,9 @@ which trolleyman.org shows at `/pdfrond/`. The draft has to be published by hand
 
 - `scripts/licences.py` writes the licences that the About panel shows. To be run when dependencies change.
 - `cargo test -p pdfrond-pdf` and `cargo test -p pdfrond-app`
+- On macOS, building needs the Metal toolchain of Xcode (`xcodebuild -downloadComponent MetalToolchain`). Without it, add
+  `--features pdfrond-app/runtime-shaders`, which compiles the shaders when the app starts.
+- `scripts/test-macos.swift` tries the app on macOS with real keys. It is made for GitHub Actions, as it types into whatever is in front.
 - `scripts/test-desktop.py` drives the desktop app in a private GNOME session (`scripts/desktop.py`).
 - `cargo run --release -p pdfrond-bench -- corpus corpus` renders the 2,031 test PDFs and compares them.
 - `scripts/bench-desktop.sh <binary> <file.pdf>` measures scrolling. On a 1,000 page file a frame takes about 2 ms

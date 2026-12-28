@@ -111,7 +111,18 @@ pub enum Look {
 
 /// Text to show while the mouse rests on something.
 pub fn tip(text: String) -> impl Fn(&mut Window, &mut App) -> AnyView {
-    move |_, cx| cx.new(|_| Tip(text.clone().into())).into()
+    move |_, cx| {
+        let text = keys_here(&text, Modifiers::secondary_key(cx).platform);
+        cx.new(|_| Tip(text.into())).into()
+    }
+}
+
+/// Text with the keys as they are on a Mac, if this is one. Also on the web.
+fn keys_here(text: &str, mac: bool) -> String {
+    if !mac {
+        return text.into();
+    }
+    text.replace("Ctrl+", "Cmd+").replace("Cmd+H", "Ctrl+Cmd+H").replace("(Del)", "(Delete)")
 }
 
 /// A square button with an icon, and its name in a tooltip.
@@ -131,7 +142,7 @@ pub fn icon_button(name: &'static str, tip: &'static str, look: Look, t: Theme) 
         })
         // The toolbar can also be the title bar, and must not move the window from here.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .tooltip(move |_, cx| cx.new(|_| Tip(tip.into())).into())
+        .tooltip(self::tip(tip.into()))
         .child(svg().path(name).size(px(20.0)).text_color(t.text))
 }
 
@@ -175,4 +186,17 @@ pub fn boxed(field: &Entity<Field>, t: Theme) -> Div {
 pub fn bind(keys: &str, action: Box<dyn Action>, context: Option<&str>, cx: &App) -> KeyBinding {
     let context = context.map(|c| KeyBindingContextPredicate::parse(c).expect("valid context").into());
     KeyBinding::load(keys, action, context, false, None, cx).expect("valid keys")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::keys_here;
+
+    #[test]
+    fn keys_of_a_mac() {
+        assert_eq!(keys_here("Save as (Ctrl+Shift+S)", true), "Save as (Cmd+Shift+S)");
+        assert_eq!(keys_here("Highlight text (Ctrl+H)", true), "Highlight text (Ctrl+Cmd+H)");
+        assert_eq!(keys_here("Delete (Del)", true), "Delete (Delete)");
+        assert_eq!(keys_here("Save (Ctrl+S)", false), "Save (Ctrl+S)");
+    }
 }
