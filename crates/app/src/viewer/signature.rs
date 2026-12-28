@@ -150,7 +150,7 @@ impl Viewer {
             let _ = this.update(cx, |this, cx| {
                 match (picture, &mut this.signing) {
                     (Ok(png), Some(signing)) => signing.signature = Signature::picture(png),
-                    (Err(name), _) => this.say(format!("PDFern found no signature in {name}"), cx),
+                    (Err(name), _) => this.say(format!("No signature found in {name}"), cx),
                     _ => {}
                 }
                 cx.notify();
@@ -193,7 +193,7 @@ impl Viewer {
             }
         }
         if let Err(e) = store::save(&signing.signature.data()) {
-            self.say(format!("Could not keep the signature for the next time: {e}"), cx);
+            self.say(format!("Could not save the signature: {e}"), cx);
         }
         cx.notify();
     }
@@ -266,7 +266,7 @@ impl Viewer {
             .w(px(PAD.0 + 40.0))
             .child(Self::panel_title("Signature"))
             .child(area)
-            .child(div().text_color(t.faint).child("Kept on this computer until you clear it."))
+            .child(div().text_color(t.faint).child("Saved on this computer"))
             .child(
                 div()
                     .flex()

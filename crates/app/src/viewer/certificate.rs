@@ -55,21 +55,21 @@ pub(super) fn describe(document: &Document) -> Vec<Signed> {
     let about = |s: &pdfern_pdf::Signature| {
         let checked = if s.is_sound { check(&s.contents, &document.signed_parts(s)) } else { None };
         // Someone could sign nothing at all, and seem to have signed everything.
-        let Some(checked) = checked else { return "This document has a signature that PDFern can not check.".to_string() };
+        let Some(checked) = checked else { return "A signature could not be checked.".to_string() };
         // In quotes, since anyone can make a certificate with any name, even one that looks like a verdict.
         let (name, issuer) = (format!("\"{}\"", checked.name), format!("\"{}\"", checked.issuer));
         let date = written_date(&s.time).map(|d| format!(" on {d}")).unwrap_or_default();
         let state = match checked.verdict {
-            Verdict::Intact if s.is_followed => "The file was changed after that, so what you see may not be what was signed.",
-            Verdict::Intact => "Not changed since.",
-            Verdict::Changed => return format!("The signature by {name} does not fit: the document is not the one that was signed."),
-            Verdict::Forged => return format!("The signature by {name} is not genuine."),
-            Verdict::Unknown => return format!("This document has a signature by {name}, of a kind that PDFern can not check."),
+            Verdict::Intact if s.is_followed => "The file was changed afterwards.",
+            Verdict::Intact => "Unchanged since.",
+            Verdict::Changed => return format!("Invalid signature by {name}: the document was changed."),
+            Verdict::Forged => return format!("Invalid signature by {name}."),
+            Verdict::Unknown => return format!("Signature by {name} could not be checked."),
         };
         let trust = if checked.self_signed {
-            "The certificate is self-made, so it does not prove who that is.".to_string()
+            "Self-signed certificate, identity not verified.".to_string()
         } else {
-            format!("The certificate says it is from {issuer}, which PDFern does not check.")
+            format!("Certificate from {issuer}, not verified.")
         };
         format!("Signed by {name}{date}. {state} {trust}")
     };
@@ -81,7 +81,7 @@ pub(super) fn summary(signed: &[Signed]) -> Option<String> {
     const SHOWN: usize = 3;
     let mut lines: Vec<String> = signed.iter().take(SHOWN).map(|s| s.text.clone()).collect();
     if signed.len() > SHOWN {
-        lines.push(format!("There are {} more signatures. Click one to see what it says.", signed.len() - SHOWN));
+        lines.push(format!("{} more signatures", signed.len() - SHOWN));
     }
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
@@ -124,7 +124,7 @@ impl Viewer {
                 let time = now();
                 if !(identity.valid.0..=identity.valid.1).contains(&time) {
                     self.stop_certifying(window, cx);
-                    return self.say(format!("The certificate of {} is not valid today.", identity.name), cx);
+                    return self.say(format!("The certificate of {} has expired or is not valid yet", identity.name), cx);
                 }
                 self.pick(None, cx);
                 self.markup.open = true;
@@ -135,7 +135,7 @@ impl Viewer {
                     Some(Certifying::Placing { identity, .. }) => identity.name.clone(),
                     _ => String::new(),
                 };
-                self.say(format!("Drag a box where the signature of {name} goes."), cx);
+                self.say(format!("Drag a box for the signature of {name}"), cx);
             }
             Err(Error::Password) => *wrong = true,
             Err(e) => {
@@ -252,7 +252,7 @@ impl Viewer {
         };
         let Some(signature) = document.signatures().into_iter().find(here) else { return false };
         let Some(text) = self.signed.iter().find(|s| s.contents == signature.contents).map(|s| s.text.clone()) else { return false };
-        let text = if self.is_modified(cx) { format!("You changed the document since it was opened or saved. Before that: {text}") } else { text };
+        let text = if self.is_modified(cx) { format!("The document has unsaved changes. {text}") } else { text };
         self.say(text, cx);
         true
     }
@@ -271,7 +271,7 @@ impl Viewer {
                 if Arc::ptr_eq(&file, &this.versions.file()) {
                     this.signed = signed;
                     if breaks {
-                        this.say("The file was damaged, so saving it repaired it. Its signature does not fit any more.", cx);
+                        this.say("The damaged file was repaired, which made its signature invalid.", cx);
                     }
                 }
             });
@@ -287,7 +287,7 @@ impl Viewer {
 
     pub(super) fn certificate_panel(&self, t: Theme, cx: &mut Context<Self>) -> Option<Div> {
         let Some(Certifying::Password { name, wrong, .. }) = &self.certifying else { return None };
-        let hint = if *wrong { "That password did not work. Try again.".to_string() } else { format!("The password of {name}") };
+        let hint = if *wrong { "Wrong password".to_string() } else { format!("Password for {name}") };
         let panel = Self::panel(t)
             .child(Self::panel_title("Sign with a certificate"))
             .child(div().text_color(t.faint).child(hint))

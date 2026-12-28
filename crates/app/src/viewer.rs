@@ -1817,7 +1817,7 @@ impl Viewer {
     fn file_name(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let path = self.path.as_ref().map(|p| std::path::absolute(p).unwrap_or(p.clone()).to_string_lossy().into_owned());
         let title = self.document.as_ref().and_then(|d| d.title());
-        let about: Vec<String> = title.into_iter().chain(path).chain(["Click to change the title".to_string()]).collect();
+        let about: Vec<String> = title.into_iter().chain(path).chain(["Click to edit the title".to_string()]).collect();
         let name = div().id("file-name").pl_2().min_w_0().truncate().child(self.name.clone());
         if self.document.is_none() {
             return name;
@@ -2078,11 +2078,11 @@ impl Viewer {
 
     fn password_panel(&self, wrong: bool, t: Theme, cx: &mut Context<Self>) -> Div {
         let panel = Self::panel(t)
-            .child(Self::panel_title("This PDF is locked"))
+            .child(Self::panel_title("Password needed"))
             .child(
                 div()
                     .text_color(t.faint)
-                    .child(if wrong { "That password did not work. Try again." } else { "Enter its password to open it." }),
+                    .child(if wrong { "Wrong password" } else { "Enter the password" }),
             )
             .child(boxed(&self.password_field, t))
             .child(

@@ -234,7 +234,7 @@ impl Viewer {
                 let other = match opened {
                     Ok(other) => other,
                     Err(e) if e.needs_password() => {
-                        return this.say(format!("{name} is locked with a password, so its pages can not be added."), cx);
+                        return this.say(format!("{name} needs a password, so it can't be added."), cx);
                     }
                     Err(e) => return this.say(format!("Could not open {name}: {}", e.0), cx),
                 };

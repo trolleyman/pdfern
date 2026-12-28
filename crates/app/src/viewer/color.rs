@@ -85,7 +85,7 @@ impl Viewer {
             FieldEvent::Changed => {}
             FieldEvent::Enter { .. } => {
                 let Some(c) = from_number(self.color_field.read(cx).text()) else {
-                    return self.say("A colour is written like #1f5fbf", cx);
+                    return self.say("Use a colour code like #1f5fbf", cx);
                 };
                 if let Some(picker) = self.markup.picker.take() {
                     self.use_color(picker.chosen, c, cx);

@@ -616,7 +616,7 @@ impl Viewer {
                 .await;
             let _ = this.update(cx, |this, cx| match picture {
                 Some(picture) => this.place_picture(&picture, cx),
-                None => this.say("There is no picture to paste", cx),
+                None => this.say("No picture to paste", cx),
             });
         })
         .detach();
@@ -633,7 +633,7 @@ impl Viewer {
             let picture = cx.background_executor().spawn(async move { read_picture(&chosen.data).ok_or(chosen.name) }).await;
             let _ = this.update(cx, |this, cx| match picture {
                 Ok(picture) => this.place_picture(&picture, cx),
-                Err(name) => this.say(format!("{name} is not a picture that PDFern can read"), cx),
+                Err(name) => this.say(format!("Can't read {name}"), cx),
             });
         })
         .detach();
@@ -1219,7 +1219,7 @@ impl Viewer {
                     .on_click(cx.listener(|this, _, window, cx| this.sign(window, cx))),
             )
             .child(line())
-            .child(tool("arrange", "Move text and pictures of the page", Tool::Arrange, cx))
+            .child(tool("arrange", "Move text and pictures", Tool::Arrange, cx))
             .child(line())
             .child(Self::colors(all, now, false, t, cx));
         div().absolute().bottom(px(16.0)).w_full().flex().justify_center().child(bar)

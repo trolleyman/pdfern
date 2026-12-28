@@ -74,12 +74,7 @@ impl Viewer {
                                 .child(div().text_color(t.faint).child(concat!("Version ", env!("CARGO_PKG_VERSION")))),
                         ),
                 )
-                .child("A fast PDF editor. Your documents stay on your computer.")
-                .child(
-                    div()
-                        .text_color(t.faint)
-                        .child("Under the MIT licence. Text is recognised with ocrs, and the interface uses GPUI. The licences list everything else it contains."),
-                )
+                .child(div().child("Fast, open source, local-first PDF editor for desktop and web").child(div().text_color(t.faint).child("MIT licence")))
                 .child(
                     div()
                         .flex()

@@ -283,7 +283,7 @@ impl Viewer {
         if let Some(now) = path.as_deref().and_then(platform::stamp)
             && Some(&now) != self.versions.stamp.as_ref()
         {
-            self.say(format!("Another program changed {}. Choose where to save your version.", self.name), cx);
+            self.say(format!("{} was changed by another program. Choose where to save.", self.name), cx);
             path = None;
         }
         self.versions.saving = true;
@@ -398,8 +398,8 @@ impl Viewer {
 
     pub(super) fn save_panel(&self, t: Theme, cx: &mut Context<Self>) -> Div {
         let panel = Self::panel(t)
-            .child(Self::panel_title("Save your changes?"))
-            .child(div().text_color(t.faint).child(format!("{} has changes that are not saved yet.", self.name)))
+            .child(Self::panel_title("Save changes?"))
+            .child(div().text_color(t.faint).child(format!("{} has unsaved changes.", self.name)))
             .child(
                 div()
                     .pt_1()
