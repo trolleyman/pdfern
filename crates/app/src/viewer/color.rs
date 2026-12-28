@@ -81,6 +81,7 @@ impl Viewer {
 
     pub(super) fn color_event(&mut self, _: &Entity<Field>, event: &FieldEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
+            FieldEvent::Tab { .. } => {}
             FieldEvent::Changed => {}
             FieldEvent::Enter { .. } => {
                 let Some(c) = from_number(self.color_field.read(cx).text()) else {

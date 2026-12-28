@@ -1,6 +1,7 @@
 //! The main window: page view, thumbnails, search, selection and the toolbar.
 mod color;
 mod edit;
+mod forms;
 mod markup;
 mod signature;
 
@@ -223,6 +224,10 @@ pub struct Viewer {
     pending: HashSet<Job>,
     failed: HashSet<Job>,
     retired: Vec<Arc<RenderImage>>,
+    /// The form fields of pages.
+    fields: HashMap<usize, Arc<Vec<pdfern_pdf::FormField>>>,
+    /// The field, by page and number, whose choices are shown.
+    form_menu: Option<(usize, usize)>,
     /// Page pictures that were just replaced, with the frames since and how many pictures the graphics card had refused.
     /// They stay below the new ones until those are sure to show.
     replaced: HashMap<usize, (Bitmap, u8, u64)>,
@@ -330,6 +335,8 @@ impl Viewer {
             pending: HashSet::new(),
             failed: HashSet::new(),
             retired: vec![],
+            fields: HashMap::new(),
+            form_menu: None,
             replaced: HashMap::new(),
             clock: 0,
             generation: 0,
@@ -492,6 +499,8 @@ impl Viewer {
         self.reset_versions(file.stamp);
         self.versions.picture = picture.then_some(folder);
         self.edited.clear();
+        self.fields.clear();
+        self.form_menu = None;
         self.reset_markup(cx);
         let replaced = self.replaced.drain().map(|(page, (bitmap, ..))| (page, bitmap));
         let bitmaps = self.pages.drain().chain(self.details.drain()).chain(self.thumbs.drain()).chain(replaced);
@@ -523,6 +532,7 @@ impl Viewer {
 
     fn password_event(&mut self, _: &Entity<Field>, event: &FieldEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
+            FieldEvent::Tab { .. } => {}
             FieldEvent::Enter { .. } => self.unlock(window, cx),
             FieldEvent::Escape => self.close_password(window, cx),
             FieldEvent::Changed => {}
@@ -1313,6 +1323,7 @@ impl Viewer {
 
     fn search_event(&mut self, _: &Entity<Field>, event: &FieldEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
+            FieldEvent::Tab { .. } => {}
             FieldEvent::Changed => self.start_search(cx),
             FieldEvent::Enter { shift } => self.next_hit(!shift, cx),
             FieldEvent::Escape => self.close_search(window, cx),
@@ -1382,6 +1393,7 @@ impl Viewer {
 
     fn page_field_event(&mut self, _: &Entity<Field>, event: &FieldEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
+            FieldEvent::Tab { .. } => {}
             FieldEvent::Enter { .. } => {
                 if let Ok(page) = self.page_field.read(cx).text().trim().parse::<usize>() {
                     self.go_to(page.clamp(1, self.sizes.len().max(1)) - 1, cx);
@@ -1396,6 +1408,7 @@ impl Viewer {
 
     fn zoom_field_event(&mut self, _: &Entity<Field>, event: &FieldEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
+            FieldEvent::Tab { .. } => {}
             FieldEvent::Enter { .. } => {
                 let text = self.zoom_field.read(cx).text().trim().trim_end_matches('%').trim_end().replace(',', ".");
                 match text.parse::<f32>() {
@@ -1543,6 +1556,7 @@ impl Viewer {
         // One of an older version may only cover a part.
         let detail = self.details.get_mut(&page).map(bitmap);
         let markup = self.draw_markup(page, t);
+        let fields = self.draw_fields(page);
         div()
             .absolute()
             .left(px(left))
@@ -1551,7 +1565,7 @@ impl Viewer {
             .h(px(h))
             .bg(white())
             .shadow_md()
-            .child(div().absolute().size_full().overflow_hidden().children(below).children(whole).children(detail).children(marks))
+            .child(div().absolute().size_full().overflow_hidden().children(below).children(whole).children(detail).children(fields).children(marks))
             .children(markup)
     }
 
@@ -2089,6 +2103,7 @@ impl Viewer {
         // The search field is not inside the pages, whose keys would get in the way of typing.
         // The same goes for text on a page.
         let typing = self.draw_typing(t);
+        let form_menu = self.draw_form_menu(t, cx);
         let card = self.card(t, cx);
         let picker = self.color_picker(t, cx);
         let tools = (self.markup.open && self.document.is_some()).then(|| self.tools(t, cx));
@@ -2101,6 +2116,7 @@ impl Viewer {
             .child(pages)
             .children(address)
             .children(typing)
+            .children(form_menu)
             .children(card)
             .children(tools)
             .children(picker)

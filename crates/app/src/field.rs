@@ -12,7 +12,7 @@ use unicode_segmentation::*;
 actions!(
     field,
     [Backspace, Delete, Left, Right, SelectLeft, SelectRight, SelectAll, SelectHome, SelectEnd, Home, End, Paste, Cut, Copy, Enter, ShiftEnter, Escape, Up, Down,
-     SelectUp, SelectDown, Submit]
+     SelectUp, SelectDown, Submit, Tab, ShiftTab]
 );
 
 /// The keys that work while a field has the focus.
@@ -25,7 +25,7 @@ pub fn keys(cx: &App) -> Vec<KeyBinding> {
         "shift-right" SelectRight, "secondary-a" SelectAll, "shift-home" SelectHome, "shift-end" SelectEnd, "home" Home,
         "end" End, "secondary-v" Paste, "secondary-x" Cut, "secondary-c" Copy, "enter" Enter,
         "shift-enter" ShiftEnter, "escape" Escape, "up" Up, "down" Down, "shift-up" SelectUp, "shift-down" SelectDown,
-        "secondary-enter" Submit,
+        "secondary-enter" Submit, "tab" Tab, "shift-tab" ShiftTab,
     ]
 }
 
@@ -116,6 +116,7 @@ pub enum FieldEvent {
     Changed,
     Enter { shift: bool },
     Escape,
+    Tab { back: bool },
 }
 
 impl EventEmitter<FieldEvent> for Field {}
@@ -738,6 +739,8 @@ impl Render for Field {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_action(cx.listener(|this, _: &Enter, window, cx| this.new_line(false, window, cx)))
             .on_action(cx.listener(|this, _: &ShiftEnter, window, cx| this.new_line(true, window, cx)))
+            .on_action(cx.listener(|_, _: &Tab, _, cx| cx.emit(FieldEvent::Tab { back: false })))
+            .on_action(cx.listener(|_, _: &ShiftTab, _, cx| cx.emit(FieldEvent::Tab { back: true })))
             .on_action(cx.listener(|_, _: &Submit, _, cx| cx.emit(FieldEvent::Enter { shift: false })))
             .on_action(cx.listener(|this, _: &Up, window, cx| this.move_to(this.rows_away(-1.0), window, cx)))
             .on_action(cx.listener(|this, _: &Down, window, cx| this.move_to(this.rows_away(1.0), window, cx)))

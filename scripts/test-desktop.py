@@ -11,6 +11,7 @@ import os, shutil, struct, subprocess, sys, tempfile, time, zlib
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 APP = os.path.join(os.environ.get("CARGO_TARGET_DIR", ROOT + "/target"), "release/pdfern-app")
 ORIGINAL = ROOT + "/corpus/pdfjs/tracemonkey.pdf"
+FORM = ROOT + "/corpus/pdfjs/annotation-text-widget.pdf"
 TOOLBAR = 22  # The middle of it.
 
 
@@ -159,6 +160,26 @@ def main():
         d.key("ctrl-s")
         time.sleep(1)
         check("remove the picture", len(open(PAPER, "rb").read()) != len(original) + len(marks), True)
+        d.stop_app()
+
+        shutil.copy(FORM, PAPER)
+        d.start(APP, PAPER)
+        time.sleep(1.5)
+        d.move(*at(600, 500))
+        time.sleep(1)
+        w = d.window()
+        # Tab goes to a field from the one before it, so only the first has to be found.
+        left = (200 + w["w"]) / 2 - 408
+        d.click(*at(left + 300, 140))
+        d.key("ctrl-a")
+        d.type("first")
+        d.key("tab")
+        d.key("ctrl-a")
+        d.type("second")
+        d.key("ctrl-s")
+        time.sleep(1)
+        filled = open(PAPER, "rb").read()[os.path.getsize(FORM):]
+        check("fill in a form", b"(first)" in filled and b"(second)" in filled, True)
         d.key("ctrl-q")
         check("ctrl q closes", d.wait(lambda: d.app.poll() is not None, 5), True)
     finally:

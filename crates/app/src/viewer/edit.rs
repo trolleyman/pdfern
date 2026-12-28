@@ -174,6 +174,7 @@ impl Viewer {
         for page in &changed {
             self.edited.insert(*page, self.edits);
             self.markup.forget(*page);
+            self.fields.remove(page);
         }
         if going_on {
             cx.notify();

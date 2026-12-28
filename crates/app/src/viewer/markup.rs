@@ -47,6 +47,8 @@ enum Action {
 
 #[derive(Clone, PartialEq)]
 enum Editing {
+    /// What a field of a form says.
+    Form(usize, usize),
     NewText(usize, Shape),
     Text(usize, usize),
     NewComment(usize, Spot),
@@ -123,6 +125,11 @@ impl Markup {
 
     pub(super) fn forget(&mut self, page: usize) {
         self.known.remove(&page);
+    }
+
+    /// Drops what is being typed.
+    pub(super) fn stop_typing(&mut self) {
+        self.editing = None;
     }
 
     fn color(&self, tool: Tool) -> Rgb {
@@ -286,6 +293,7 @@ impl Viewer {
         self.markup.chosen = None;
         self.markup.cropping = false;
         self.markup.picker = None;
+        self.form_menu = None;
     }
 
     /// Puts what is being typed, drawn or moved in the document. What is chosen stays chosen.
@@ -321,7 +329,10 @@ impl Viewer {
 
     pub(super) fn resume_typing(&mut self, typing: Option<Typing>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Typing { editing, text, selection }) = typing else { return };
-        if let Editing::Text(page, id) | Editing::Comment(page, id) = editing {
+        if let Editing::Form(page, id) = editing {
+            let Some(field) = self.form_field(page, id) else { return };
+            self.type_in(page, &field, window, cx);
+        } else if let Editing::Text(page, id) | Editing::Comment(page, id) = editing {
             let Some(a) = self.annotation((page, id)) else { return };
             self.markup.chosen = Some((page, id));
             if a.kind == Kind::Text { self.edit_text(page, &a, window, cx) } else { self.start_comment(page, &a, window, cx) }
@@ -343,6 +354,10 @@ impl Viewer {
 
     /// The Escape key. Whether there was something to leave.
     pub(super) fn leave_markup(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.form_menu.take().is_some() {
+            cx.notify();
+            return true;
+        }
         let m = &mut self.markup;
         if m.picker.is_some() {
             m.picker = None;
@@ -368,7 +383,7 @@ impl Viewer {
     }
 
     pub(super) fn remove_chosen(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.markup.editing, Some(Editing::Text(..) | Editing::NewText(..) | Editing::NewComment(..))) {
+        if matches!(self.markup.editing, Some(Editing::Text(..) | Editing::NewText(..) | Editing::NewComment(..) | Editing::Form(..))) {
             // The key was meant for the text.
             return;
         }
@@ -390,11 +405,22 @@ impl Viewer {
         self.markup.editing = Some(editing);
         self.markup.was = text.clone();
         self.markup.field.update(cx, |f, cx| {
+            (f.multiline, f.masked) = (true, false);
             f.set_text("", cx);
             f.take_focus(window, cx);
             f.set_text(text, cx);
         });
         cx.notify();
+    }
+
+    /// Starts typing in a field of a form.
+    pub(super) fn type_in(&mut self, page: usize, field: &pdfern_pdf::FormField, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_editing(Editing::Form(page, field.id), field.text.clone(), window, cx);
+        let (multiline, masked) = match field.input {
+            pdfern_pdf::Input::Text { multiline, password, .. } => (multiline, password),
+            _ => (false, false),
+        };
+        self.markup.field.update(cx, |f, _| (f.multiline, f.masked) = (multiline, masked));
     }
 
     fn edit_text(&mut self, page: usize, a: &Annotation, window: &mut Window, cx: &mut Context<Self>) {
@@ -414,6 +440,12 @@ impl Viewer {
         let blank = text.trim().is_empty();
         cx.notify();
         match editing {
+            Editing::Form(page, id) => {
+                if text != self.markup.was {
+                    self.fill(page, id, pdfern_pdf::Fill::Text(&text), cx);
+                }
+                Some(editing)
+            }
             Editing::NewText(page, shape) if !blank => {
                 let (size, color) = (self.markup.text_size, self.markup.strong);
                 let id = self.add(page, New::Text { shape, text: &text, size, color }, cx);
@@ -451,7 +483,15 @@ impl Viewer {
     pub(super) fn markup_event(&mut self, _: &Entity<Field>, event: &FieldEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             FieldEvent::Changed => cx.notify(),
+            FieldEvent::Tab { back } => {
+                if let Some(Editing::Form(page, id)) = self.markup.editing {
+                    self.finish_editing(cx);
+                    self.form_menu = None;
+                    self.next_field(page, id, *back, window, cx);
+                }
+            }
             FieldEvent::Enter { .. } | FieldEvent::Escape => {
+                self.form_menu = None;
                 self.finish_editing(cx);
                 if !matches!(self.chosen(), Some((_, Annotation { kind: Kind::Text, .. }))) {
                     self.markup.chosen = None;
@@ -553,7 +593,7 @@ impl Viewer {
 
     // The mouse
 
-    fn on_view(&self, page: usize, (x, y): Spot) -> Spot {
+    pub(super) fn on_view(&self, page: usize, (x, y): Spot) -> Spot {
         let (left, top) = self.place(page);
         (left + x * self.zoom, top + y * self.zoom)
     }
@@ -605,6 +645,7 @@ impl Viewer {
                 return true;
             }
         }
+        self.form_menu = None;
         let was_editing = self.markup.editing.is_some();
         if self.markup.tool != Some(Tool::Draw) || self.markup.strokes.as_ref().is_some_and(|(on, ..)| *on != page) {
             let (tool, cropping, chosen) = (self.markup.tool, self.markup.cropping, self.markup.chosen);
@@ -652,6 +693,12 @@ impl Viewer {
             }
             Some(_) => return true,
             None => {}
+        }
+
+        let marked = self.annotations(page).iter().any(|a| a.contains((x, y)));
+        if e.click_count == 1 && !marked && self.form_down(page, (x, y), window, cx) {
+            self.markup.chosen = None;
+            return true;
         }
 
         // The lines of a drawing are thin, but once it is chosen it can be held anywhere in its frame.
@@ -829,7 +876,12 @@ impl Viewer {
         }
         let (page, x, y) = self.point_on_page(self.mouse);
         let list = self.annotations(page);
-        let a = list.iter().rev().find(|a| a.contains((x, y)))?;
+        let Some(a) = list.iter().rev().find(|a| a.contains((x, y))) else {
+            let fields = self.form_fields(page);
+            let field = fields.iter().rev().find(|f| !f.read_only && super::forms::holds(f, (x, y)))?;
+            let typed = matches!(field.input, pdfern_pdf::Input::Text { .. });
+            return Some(if typed { CursorStyle::IBeam } else { CursorStyle::PointingHand });
+        };
         Some(match a.kind {
             Kind::Mark(_) => CursorStyle::PointingHand,
             _ if a.locked => CursorStyle::PointingHand,
@@ -876,7 +928,14 @@ impl Viewer {
 
     /// The field for the text of a text box, where the text will be.
     pub(super) fn draw_typing(&mut self, t: Theme) -> Option<Div> {
+        let mut form = None;
         let (page, shape, size, ink) = match self.markup.editing.clone()? {
+            Editing::Form(page, id) => {
+                let field = self.form_field(page, id)?;
+                let shape = Shape::new(field.rect);
+                form = Some(field);
+                (page, shape, 12.0, [0; 3])
+            }
             Editing::NewText(page, shape) => (page, shape, self.markup.text_size, self.markup.strong),
             Editing::Text(page, id) => {
                 // As it was before its text was hidden.
@@ -886,21 +945,46 @@ impl Viewer {
             _ => return None,
         };
         let zoom = self.zoom;
+        let field = div().absolute().occlude().cursor(CursorStyle::IBeam).font_family(TEXT_FONT);
+        let frame = div().absolute().inset(px(-1.0)).border_1().border_color(t.accent);
+        if let Some(form) = form {
+            let (left, top) = self.on_view(page, (form.rect[0], form.rect[1]));
+            let (w, h) = (form.rect[2] - form.rect[0], form.rect[3] - form.rect[1]);
+            let multiline = matches!(form.input, pdfern_pdf::Input::Text { multiline: true, .. });
+            let size = match form.text_size {
+                s if s > 0.0 && s < h * 1.2 => s,
+                _ if multiline => 12.0_f32.min(h * 0.7),
+                _ => (h * 0.7).clamp(4.0, 144.0),
+            };
+            return Some(
+                field
+                    .left(px(left))
+                    .top(px(top))
+                    .w(px(w * zoom))
+                    .h(px(h * zoom))
+                    .px(px(2.0 * zoom))
+                    .flex()
+                    .when(!multiline, |d| d.items_center())
+                    .overflow_hidden()
+                    .bg(white())
+                    .text_color(black())
+                    .text_size(px(size * zoom))
+                    .line_height(px(size * LINE * zoom))
+                    .child(div().w_full().child(self.markup.field.clone()))
+                    .child(frame.inset(px(0.0))),
+            );
+        }
         let (left, top) = self.on_view(page, (shape.center.0 - shape.size.0 / 2.0, shape.center.1 - shape.size.1 / 2.0));
-        let field = div()
-            .absolute()
+        let field = field
             .left(px(left))
             .top(px(top))
             .w(px(shape.size.0 * zoom))
             .p(px(PADDING * zoom))
             .bg(white().opacity(0.9))
             .text_color(color(ink))
-            .font_family(TEXT_FONT)
             .text_size(px(size * zoom))
             .line_height(px(size * LINE * zoom))
-            .occlude()
-            .cursor(CursorStyle::IBeam)
-            .child(div().absolute().inset(px(-1.0)).border_1().border_color(t.accent))
+            .child(frame)
             .child(self.markup.field.clone());
         Some(field)
     }
@@ -1056,7 +1140,7 @@ impl Viewer {
     pub(super) fn card(&mut self, t: Theme, cx: &mut Context<Self>) -> Option<Div> {
         let (rect, page, comment, a) = match self.markup.editing.clone() {
             Some(Editing::NewComment(page, (x, y))) => ([x, y, x + 20.0, y + 20.0], page, true, None),
-            Some(Editing::NewText(..) | Editing::Text(..)) => return None,
+            Some(Editing::NewText(..) | Editing::Text(..) | Editing::Form(..)) => return None,
             editing => {
                 let (page, a) = self.chosen()?;
                 let shape = if self.can_turn(&a) { bounds(a.shape.corners()) } else { a.rect };
