@@ -8,7 +8,8 @@ mkdir -p "$out"
 RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+simd128" cargo build --release --target wasm32-unknown-unknown -p pdfrond-app
 "${WASM_BINDGEN:-wasm-bindgen}" --target web --no-typescript --out-dir "$out" \
     "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/pdfrond.wasm"
-cp crates/app/index.html "$out/"
+# How large the app is, for the bar that shows while it loads.
+sed "s/@SIZE@/$(($(wc -c < "$out/pdfrond_bg.wasm")))/" crates/app/index.html > "$out/index.html"
 mkdir -p "$out/ocr"
 cp crates/app/assets/ocr/*.onnx crates/app/assets/ocr/README.md "$out/ocr/"
 # Browsers do not share their fonts. TODO: choose a font to ship; until then this uses one from the system.

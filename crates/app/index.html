@@ -1,8 +1,66 @@
 <!doctype html>
 <html lang="en">
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>PDFrond</title>
-<style>html, body { margin: 0; height: 100%; overflow: hidden } canvas { display: block }</style>
-<script type="module">import init from "./pdfrond.js"; init();</script>
+<style>
+    :root { color-scheme: light dark; --desk: #dfe0dd; --text: #252725; --faint: #686b67; --line: #cfd0cc; --accent: #2f7350 }
+    @media (prefers-color-scheme: dark) {
+        :root { --desk: #1d1e1d; --text: #e8e9e7; --faint: #a3a6a2; --line: #3d3f3d; --accent: #5fa37c }
+    }
+    html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; background: var(--desk) }
+    canvas { display: block; touch-action: none }
+    #loading { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+        gap: 14px; font: 15px/20px system-ui, sans-serif; color: var(--text); background: var(--desk) }
+    #loading progress { appearance: none; width: 220px; height: 6px; border: 0; border-radius: 3px; overflow: hidden; background: var(--line) }
+    #loading progress::-webkit-progress-bar { background: var(--line) }
+    #loading progress::-webkit-progress-value { background: var(--accent) }
+    #loading progress::-moz-progress-bar { background: var(--accent) }
+    /* As high as two lines, so that a message moves nothing. */
+    #status { height: 40px; max-width: 320px; padding: 0 16px; text-align: center; font-size: 13px; color: var(--faint) }
+</style>
+<div id="loading">
+    <div>PDFrond</div>
+    <progress id="bar" max="1" value="0" aria-label="Loading"></progress>
+    <div id="status" role="status"></div>
+</div>
+<script type="module">
+    // The size of the app once unpacked, filled in when it is built. The server only says how much it sends, which can be compressed.
+    const SIZE = Number("@SIZE@") || 0;
+    const [loading, bar, status] = ["loading", "bar", "status"].map((id) => document.getElementById(id));
+    const failed = (error) => {
+        console.error(error);
+        status.textContent = "PDFrond could not start. Reload the page to try again.";
+    };
+
+    // Counts what arrives, and passes it on so that the browser can compile it meanwhile.
+    async function get(url) {
+        const response = await fetch(url);
+        if (!response.ok) throw new Error(`${url}: ${response.status}`);
+        if (!SIZE || !response.body) return response;
+        let got = 0;
+        const count = new TransformStream({
+            transform(part, out) {
+                got += part.byteLength;
+                bar.value = Math.min(got / SIZE, 1);
+                out.enqueue(part);
+            },
+        });
+        return new Response(response.body.pipeThrough(count), { headers: { "Content-Type": "application/wasm" } });
+    }
+
+    // The app adds a canvas once it runs, and draws on it a moment later.
+    new MutationObserver((_, observer) => {
+        if (!document.querySelector("canvas")) return;
+        observer.disconnect();
+        requestAnimationFrame(() => requestAnimationFrame(() => loading.remove()));
+    }).observe(document.documentElement, { childList: true, subtree: true });
+
+    try {
+        const { default: init } = await import("./pdfrond.js");
+        await init({ module_or_path: get("./pdfrond_bg.wasm") });
+    } catch (error) {
+        failed(error);
+    }
+</script>
 </html>
