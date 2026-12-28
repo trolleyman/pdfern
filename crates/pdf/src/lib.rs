@@ -10,6 +10,7 @@ mod forms;
 mod image;
 mod interpret;
 mod links;
+mod pages;
 pub mod object;
 mod parser;
 mod save;
@@ -116,6 +117,14 @@ impl Document {
     pub fn same_page(&self, other: &Document, index: usize) -> bool {
         match (self.file.pages.get(index), other.file.pages.get(index)) {
             (Some(a), Some(b)) => std::sync::Arc::ptr_eq(&a.dict, &b.dict),
+            _ => false,
+        }
+    }
+
+    /// The same for a page that may have moved.
+    pub fn same_page_at(&self, index: usize, other: &Document, was: usize) -> bool {
+        match (self.file.pages.get(index), other.file.pages.get(was)) {
+            (Some(a), Some(b)) => std::sync::Arc::ptr_eq(&a.dict, &b.dict) && a.rotate == b.rotate && a.crop == b.crop,
             _ => false,
         }
     }

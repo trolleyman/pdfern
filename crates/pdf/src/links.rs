@@ -208,6 +208,25 @@ impl Document {
         self.targets.get_or_init(|| Targets::new(&self.file))
     }
 
+    /// Where a named place is, without the name.
+    pub(crate) fn explicit_destination(&self, object: &Object) -> Option<Object> {
+        let mut now = self.file.resolve(object);
+        for _ in 0..MAX_DEPTH {
+            let key = match &now {
+                Object::Str(key) => key.to_vec(),
+                Object::Name(key) => name_bytes(key),
+                Object::Dict(d) => {
+                    now = self.file.resolve(d.raw("D"));
+                    continue;
+                }
+                Object::Array(_) => return Some(now),
+                _ => return None,
+            };
+            now = self.file.resolve(self.targets().names.get(&key)?);
+        }
+        None
+    }
+
     /// The links on a page, with the topmost last.
     pub fn links(&self, index: usize) -> Vec<Link> {
         let Some(page) = self.file.pages.get(index) else { return vec![] };
