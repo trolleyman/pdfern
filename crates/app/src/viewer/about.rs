@@ -8,14 +8,44 @@ use std::sync::LazyLock;
 pub(super) enum About {
     App,
     Licences,
+    /// One of them, by its place in the list.
+    Licence(usize),
     /// Changing the title of the document.
     Title,
 }
 
-/// Made by `scripts/licences.py`.
-static LICENCES: LazyLock<Vec<&str>> = LazyLock::new(|| include_str!("../../assets/licences.txt").lines().collect());
+/// Something that PDFern contains.
+struct Licence {
+    name: &'static str,
+    kind: &'static str,
+    lines: Vec<&'static str>,
+}
+
+/// Made by `scripts/licences.py`. PDFern itself comes first.
+static LICENCES: LazyLock<Vec<Licence>> = LazyLock::new(|| {
+    let mut parts = include_str!("../../assets/licences.txt").split("\n\u{c}\n");
+    let list = parts.next().unwrap_or_default();
+    let texts: Vec<&str> = parts.collect();
+    let read = |line: &'static str| {
+        let mut fields = line.split('\t');
+        let (name, kind) = (fields.next()?, fields.next()?);
+        let found = fields.next()?.split(',').filter_map(|n| texts.get(n.parse::<usize>().ok()?));
+        let mut lines = vec![];
+        for text in found {
+            if !lines.is_empty() {
+                lines.extend(["", "", ""]);
+            }
+            lines.extend(text.lines());
+        }
+        Some(Licence { name, kind, lines })
+    };
+    list.lines().filter_map(read).collect()
+});
 static LOGO: LazyLock<Arc<Image>> =
     LazyLock::new(|| Arc::new(Image::from_bytes(ImageFormat::Png, include_bytes!("../../assets/app/pdfern-256.png").to_vec())));
+
+/// The height of a row in the list of licences.
+const ROW: f32 = 28.0;
 
 impl Viewer {
     pub(super) fn show_about(&mut self, what: Option<About>, window: &mut Window, cx: &mut Context<Self>) {
@@ -52,8 +82,52 @@ impl Viewer {
         self.show_about(None, window, cx);
     }
 
-    fn draw_licences(&mut self, range: Range<usize>, _: &mut Window, _: &mut Context<Self>) -> Vec<Div> {
-        LICENCES[range].iter().map(|line| div().h(px(17.0)).whitespace_nowrap().child(if line.is_empty() { " " } else { line })).collect()
+    /// Rows of the list: a heading and PDFern, then another heading and everything else.
+    fn draw_licences(&mut self, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let t = Theme::of(window, cx);
+        let heading = |text: &'static str| {
+            div().h(px(ROW)).px_2().flex().items_center().text_color(t.faint).child(text).into_any_element()
+        };
+        let row = |i: usize| {
+            let at = match i {
+                0 => return heading("This app"),
+                1 => 0,
+                2 => return heading("Third party"),
+                _ => i - 2,
+            };
+            let licence = &LICENCES[at];
+            div()
+                .id(i)
+                .w_full()
+                .h(px(ROW))
+                .px_2()
+                .flex()
+                .items_center()
+                .gap_3()
+                .rounded(px(5.0))
+                .hover(|s| s.bg(t.hover))
+                .child(div().flex_1().min_w_0().truncate().child(licence.name))
+                .child(div().flex_none().text_color(t.faint).child(licence.kind))
+                .on_click(cx.listener(move |this, _, window, cx| this.show_about(Some(About::Licence(at)), window, cx)))
+                .into_any_element()
+        };
+        range.map(row).collect()
+    }
+
+    fn draw_licence(&mut self, range: Range<usize>, _: &mut Window, _: &mut Context<Self>) -> Vec<Div> {
+        let Some(About::Licence(at)) = self.about else { return vec![] };
+        let line = |line: &&'static str| div().h(px(17.0)).whitespace_nowrap().child(if line.is_empty() { " " } else { line });
+        LICENCES[at].lines.get(range).unwrap_or_default().iter().map(line).collect()
+    }
+
+    /// A panel with a list, as high as there is room.
+    fn list_panel(&self, title: &'static str, list: UniformList, back: Stateful<Div>, t: Theme) -> Div {
+        let frame = div().h(px((self.content.1 - 260.0).clamp(120.0, 560.0))).overflow_hidden().p_2().rounded(px(5.0));
+        Self::panel(t)
+            .w(px((self.content.0 - 80.0).min(700.0)))
+            .child(Self::panel_title(title))
+            .child(frame.bg(t.field).border_1().border_color(t.line).child(list.size_full()))
+            .child(div().flex().justify_end().child(back))
     }
 
     pub(super) fn about_panel(&self, t: Theme, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
@@ -88,23 +162,13 @@ impl Viewer {
                         .child(close("about-close", "Close", true, None)),
                 ),
             About::Licences => {
-                let list = uniform_list("licence-lines", LICENCES.len(), cx.processor(Self::draw_licences));
-                Self::panel(t)
-                    .w(px((self.content.0 - 80.0).min(760.0)))
-                    .child(Self::panel_title("Licences"))
-                    .child(
-                        div()
-                            .h(px((self.content.1 - 260.0).clamp(120.0, 560.0)))
-                            .overflow_hidden()
-                            .p_2()
-                            .rounded(px(5.0))
-                            .bg(t.field)
-                            .border_1()
-                            .border_color(t.line)
-                            .text_size(px(12.0))
-                            .child(list.size_full()),
-                    )
-                    .child(div().flex().justify_end().child(close("licences-back", "Back", true, Some(About::App))))
+                let list = uniform_list("licences", LICENCES.len() + 2, cx.processor(Self::draw_licences)).track_scroll(&self.licence_scroll);
+                self.list_panel("Licences", list, close("licences-back", "Back", true, Some(About::App)), t)
+            }
+            About::Licence(at) => {
+                let licence = &LICENCES[at];
+                let list = uniform_list(("licence", at), licence.lines.len(), cx.processor(Self::draw_licence)).text_size(px(12.0));
+                self.list_panel(licence.name, list, close("licence-back", "Back", true, Some(About::Licences)), t)
             }
             About::Title => Self::panel(t)
                 .child(Self::panel_title("Document title"))

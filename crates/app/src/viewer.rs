@@ -200,6 +200,7 @@ pub struct Viewer {
     certificate_field: Entity<Field>,
     title_field: Entity<Field>,
     about: Option<about::About>,
+    licence_scroll: UniformListScrollHandle,
     /// Page sizes in points, and the top of each page without gaps.
     sizes: Vec<(f32, f32)>,
     tops: Vec<f32>,
@@ -339,6 +340,7 @@ impl Viewer {
             certificate_field,
             title_field,
             about: None,
+            licence_scroll: UniformListScrollHandle::new(),
             sizes: vec![],
             tops: vec![],
             thumb_tops: vec![0.0],
