@@ -55,6 +55,9 @@ Asked for on 28 December 2026, not started and not in any order yet.
 - [ ] Moving text of a page takes its highlights, underlines and strike outs along. Otherwise they would mark the wrong words. To be
   confirmed: the other way would be to choose and move those by themselves.
 - [ ] Ctrl+A chooses all pages when one is chosen in the sidebar
+- [ ] A setting so that Home and End do not go to the start and end of the document
+- [ ] Maybe: Ctrl+U takes back movements in the document, as Ctrl+Z does changes, such as after Home, End or a jump to a page. Alt+Left already
+  goes back after links and bookmarks, and could learn the rest. Ctrl+U is for underlining now, which would need another key.
 - [ ] Go > To page, as another way to the number in the toolbar
 - [ ] Keys in tooltips look like keys, rather than `(Cmd+F)` as text
 - [ ] Shapes: rectangles, also with round corners, ovals and maybe more, with a colour and width for the line and a colour for the inside
