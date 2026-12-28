@@ -345,6 +345,10 @@ impl<'a> Interpreter<'a> {
             let (sx, sy) = ((rect[2] - rect[0]) / w, (rect[3] - rect[1]) / h);
             let fit = Transform::from_row(sx, 0.0, 0.0, sy, rect[0] - b[0] * sx, rect[1] - b[1] * sy);
             let saved = self.state.clone();
+            if page.rotate != 0 && self.file.get(a, "Subtype").name() == Some("Text") {
+                // Comments hang from their top left corner and stay upright.
+                self.state.ctm = self.state.ctm.pre_concat(Transform::from_rotate_at(page.rotate as f32, rect[0], rect[3]));
+            }
             self.state.ctm = self.state.ctm.pre_concat(fit);
             self.form(form, &Dict::default());
             self.state = saved;

@@ -104,6 +104,8 @@ pub struct Annotation {
     pub text_size: f32,
     /// The file asks not to change it.
     pub locked: bool,
+    /// The file asks not to change what it says.
+    pub fixed_text: bool,
 }
 
 impl Annotation {
@@ -147,6 +149,8 @@ pub struct Picture {
     data: Vec<u8>,
     /// Transparency, if there is any.
     mask: Option<Vec<u8>>,
+    /// How to turn or mirror it, as a matrix for the unit square.
+    turn: Option<[i8; 6]>,
 }
 
 fn name(text: &str) -> Object {
@@ -183,6 +187,14 @@ fn apply(t: Transform, (x, y): (f32, f32)) -> (f32, f32) {
     let mut p = Point::from_xy(x, y);
     t.map_point(&mut p);
     (p.x, p.y)
+}
+
+fn can_draw(strokes: &[Vec<(f32, f32)>], width: f32) -> bool {
+    width.is_finite() && strokes.iter().any(|s| !s.is_empty()) && strokes.iter().flatten().all(is_finite)
+}
+
+fn is_finite(p: &(f32, f32)) -> bool {
+    p.0.abs() < 1e6 && p.1.abs() < 1e6
 }
 
 fn bounds(points: impl IntoIterator<Item = (f32, f32)>) -> [f32; 4] {
@@ -242,7 +254,7 @@ impl Picture {
         dict.0.insert("DecodeParms".into(), Self::predictor(width, channels));
         let data = pack(rgba.chunks_exact(4).flat_map(|p| &p[..channels]).copied().collect(), channels);
         let mask = rgba.chunks_exact(4).any(|p| p[3] != 255).then(|| pack(rgba.chunks_exact(4).map(|p| p[3]).collect(), 1));
-        Some(Picture { width, height, dict, data, mask })
+        Some(Picture { width, height, dict, data, mask, turn: None })
     }
 
     fn predictor(width: u32, channels: usize) -> Object {
@@ -263,7 +275,25 @@ impl Picture {
         let (width, height) = (info.width as u32, info.height as u32);
         let mut dict = Self::base(width, height, space);
         dict.0.insert("Filter".into(), name("DCTDecode"));
-        Some(Picture { width, height, dict, data, mask: None })
+        Some(Picture { width, height, dict, data, mask: None, turn: None })
+    }
+
+    /// Turns it as the orientation in a photo says, a number from 1 to 8.
+    pub fn oriented(mut self, orientation: u8) -> Picture {
+        self.turn = match orientation {
+            2 => Some([-1, 0, 0, 1, 1, 0]),
+            3 => Some([-1, 0, 0, -1, 1, 1]),
+            4 => Some([1, 0, 0, -1, 0, 1]),
+            5 => Some([0, -1, -1, 0, 1, 1]),
+            6 => Some([0, -1, 1, 0, 0, 1]),
+            7 => Some([0, 1, 1, 0, 0, 0]),
+            8 => Some([0, 1, -1, 0, 1, 0]),
+            _ => None,
+        };
+        if (5..=8).contains(&orientation) {
+            (self.width, self.height) = (self.height, self.width);
+        }
+        self
     }
 }
 
@@ -283,6 +313,10 @@ impl<'a> Edit<'a> {
     fn new(document: &'a Document, index: usize) -> Result<Edit<'a>, Error> {
         let page = document.page(index)?;
         let num = page.num.ok_or_else(|| Error("this page is not an object of its own".into()))?;
+        // Other programs read them as signed numbers.
+        if document.file.next_number() > i32::MAX as u32 - 1000 {
+            return Err(Error("the file has no numbers left for new objects".into()));
+        }
         let annotations = document.file.get(&page.dict, "Annots").array().unwrap_or_default().to_vec();
         Ok(Edit { document, page, num, shown: page_transform(page, 1.0), annotations, changes: vec![] })
     }
@@ -315,7 +349,9 @@ impl<'a> Edit<'a> {
         match id {
             Some(id) => {
                 // It keeps its number, which replies and pop-ups refer to.
-                if let Object::Ref(num, _) = self.annotations[id] {
+                if let Object::Ref(num, _) = self.annotations[id]
+                    && !self.is_shared(num)
+                {
                     self.changes.push((num, object));
                 } else {
                     self.annotations[id] = self.add(object);
@@ -328,6 +364,16 @@ impl<'a> Edit<'a> {
                 self.annotations.len() - 1
             }
         }
+    }
+
+    /// Whether an annotation is on another page too, which must not change.
+    fn is_shared(&self, num: u32) -> bool {
+        let file = &self.document.file;
+        let has = |page: &Page| {
+            let list = file.get(&page.dict, "Annots");
+            list.array().unwrap_or_default().iter().any(|a| matches!(a, Object::Ref(n, _) if *n == num))
+        };
+        file.pages.iter().any(|p| p.num != Some(self.num) && has(p))
     }
 
     fn base(&self, subtype: &str, color: Rgb) -> Dict {
@@ -382,20 +428,27 @@ impl<'a> Edit<'a> {
     /// `turn` is which way the text runs, in quarter turns clockwise.
     fn mark(&mut self, annotation: &mut Dict, mark: Mark, parts: &[[f32; 4]], turn: u8, color: Rgb) {
         let mut quads = vec![];
-        let mut content = String::new();
-        let [r, g, b] = fraction(color);
-        let _ = writeln!(content, "/G gs {r:.3} {g:.3} {b:.3} rg {r:.3} {g:.3} {b:.3} RG");
         for part in parts {
             // The corners as the text sees them.
             let [a, b, c, d] = corners(*part);
-            let [tl, tr, bl, br] = match turn % 4 {
+            let quad = match turn % 4 {
                 1 => [b, d, a, c],
                 2 => [d, c, b, a],
                 3 => [c, a, d, b],
                 _ => [a, b, c, d],
-            }
-            .map(|p| self.to_page(p));
-            quads.extend([tl, tr, bl, br].into_iter().flat_map(|p| [p.0, p.1]));
+            };
+            quads.push(quad.map(|p| self.to_page(p)));
+        }
+        self.mark_quads(annotation, mark, &quads, color);
+    }
+
+    /// The corners are the top left, top right, bottom left and bottom right as the text sees them, on the page itself.
+    fn mark_quads(&mut self, annotation: &mut Dict, mark: Mark, quads: &[[(f32, f32); 4]], color: Rgb) {
+        let wavy = self.document.file.get(annotation, "Subtype").name() == Some("Squiggly");
+        let mut content = String::new();
+        let [r, g, b] = fraction(color);
+        let _ = writeln!(content, "/G gs {r:.3} {g:.3} {b:.3} rg {r:.3} {g:.3} {b:.3} RG");
+        for [tl, tr, bl, br] in quads.iter().copied() {
             let height = (bl.0 - tl.0).hypot(bl.1 - tl.1);
             let at = |v: f32| [(tl, bl), (tr, br)].map(|(t, b)| (t.0 + (b.0 - t.0) * v, t.1 + (b.1 - t.1) * v));
             let mut line = |v: f32| {
@@ -403,6 +456,17 @@ impl<'a> Edit<'a> {
                 let _ = writeln!(content, "{:.3} w {:.3} {:.3} m {:.3} {:.3} l S", (height / 14.0).max(0.5), a.0, a.1, b.0, b.1);
             };
             match mark {
+                Mark::Underline if wavy => {
+                    let [from, to] = [at(0.88), at(0.98)];
+                    let steps = (2.0 * (tr.0 - tl.0).hypot(tr.1 - tl.1) / height.max(1.0) * 3.0).clamp(2.0, 1000.0) as usize;
+                    let _ = write!(content, "{:.3} w ", (height / 20.0).max(0.4));
+                    for i in 0..=steps {
+                        let ([a, b], v) = (if i % 2 == 0 { from } else { to }, i as f32 / steps as f32);
+                        let operator = if i == 0 { "m" } else { "l" };
+                        let _ = write!(content, "{:.3} {:.3} {operator} ", a.0 + (b.0 - a.0) * v, a.1 + (b.1 - a.1) * v);
+                    }
+                    content.push_str("S\n");
+                }
                 Mark::Underline => line(0.93),
                 Mark::StrikeOut => line(0.56),
                 Mark::Highlight => {
@@ -414,16 +478,19 @@ impl<'a> Edit<'a> {
                 }
             }
         }
-        let rect = bounds(quads.chunks_exact(2).map(|p| (p[0], p[1])));
-        annotation.0.insert("QuadPoints".into(), numbers(quads));
+        let rect = bounds(quads.iter().flatten().copied());
+        annotation.0.insert("QuadPoints".into(), numbers(quads.iter().flatten().flat_map(|p| [p.0, p.1])));
         // Text stays black under the colour.
         let blend = if mark == Mark::Highlight { "Multiply" } else { "Normal" };
-        let state = dict([("G", Object::Dict(Arc::new(dict([("BM", name(blend))]))))]);
+        let mut state = dict([("BM", name(blend))]);
+        if let Some(v) = self.document.file.get(annotation, "CA").num().filter(|v| (0.0..1.0).contains(v)) {
+            state.0.extend([("CA".into(), Object::Real(v)), ("ca".into(), Object::Real(v))]);
+        }
+        let state = dict([("G", Object::Dict(state.into()))]);
         self.draw_flat(annotation, &content, dict([("ExtGState", Object::Dict(state.into()))]), rect);
     }
 
     fn comment_icon(&mut self, annotation: &mut Dict, at: (f32, f32), color: Rgb) {
-        let shape = Shape::new([at.0, at.1, at.0 + ICON, at.1 + ICON]);
         let [r, g, b] = fraction(color);
         // A speech bubble with three lines.
         let content = format!(
@@ -432,13 +499,26 @@ impl<'a> Edit<'a> {
              4 6 l 2.6 6 1.5 7.1 1.5 8.5 c 1.5 16 l 1.5 17.4 2.6 18.5 4 18.5 c b
              5.5 15 m 14.5 15 l 5.5 12.2 m 14.5 12.2 l 5.5 9.4 m 11 9.4 l S"
         );
-        self.draw_box(annotation, &content, Dict::default(), &shape, vec![]);
+        let form = dict([("Type", name("XObject")), ("Subtype", name("Form")), ("BBox", numbers([0.0, 0.0, ICON, ICON]))]);
+        // Viewers hang it from its top left corner, upright however the page is turned.
+        let (x, y) = self.to_page(at);
+        self.set_appearance(annotation, compressed(form, content.as_bytes()), [x, y - ICON, x + ICON, y]);
     }
 
     fn drawing(&mut self, annotation: &mut Dict, strokes: &[Vec<(f32, f32)>], width: f32, color: Rgb) {
         let strokes: Vec<Vec<(f32, f32)>> = strokes.iter().map(|s| s.iter().map(|p| self.to_page(*p)).collect()).collect();
         let [r, g, b] = fraction(color);
-        let mut content = format!("{r:.3} {g:.3} {b:.3} RG {width:.3} w 1 J 1 j\n");
+        // Pens of other programs can be see-through.
+        let opacity = self.document.file.get(annotation, "CA").num().filter(|v| (0.0..1.0).contains(v));
+        let start = if opacity.is_some() { "/G gs " } else { "" };
+        let mut content = format!("{start}{r:.3} {g:.3} {b:.3} RG {width:.3} w 1 J 1 j\n");
+        let mut style = self.document.file.get(annotation, "BS").dict().cloned().unwrap_or_default();
+        if self.document.file.get(&style, "S").name() == Some("D") {
+            let dashes = self.document.file.numbers(style.raw("D"));
+            let dashes = if dashes.iter().any(|d| *d > 0.0) && dashes.iter().all(|d| *d >= 0.0) { dashes } else { vec![3.0] };
+            let dashes: Vec<String> = dashes.iter().map(|d| format!("{d:.3}")).collect();
+            let _ = writeln!(content, "[{}] 0 d", dashes.join(" "));
+        }
         for stroke in &strokes {
             let at = |i: isize| stroke[i.clamp(0, stroke.len() as isize - 1) as usize];
             let Some(first) = stroke.first() else { continue };
@@ -476,19 +556,56 @@ impl<'a> Edit<'a> {
         let [a, b, c, d] = bounds(strokes.iter().flatten().copied());
         let list = strokes.iter().map(|s| numbers(s.iter().flat_map(|p| [p.0, p.1]))).collect::<Vec<_>>();
         annotation.0.insert("InkList".into(), Object::Array(list.into()));
-        annotation.0.insert("BS".into(), Object::Dict(Arc::new(dict([("W", Object::Real(width as f64))]))));
-        self.draw_flat(annotation, &content, Dict::default(), [a - width, b - width, c + width, d + width]);
+        style.0.insert("W".into(), Object::Real(width as f64));
+        annotation.0.insert("BS".into(), Object::Dict(style.into()));
+        let resources = opacity.map(|v| {
+            let state = dict([("CA", Object::Real(v)), ("ca", Object::Real(v))]);
+            dict([("ExtGState", Object::Dict(Arc::new(dict([("G", Object::Dict(state.into()))]))))])
+        });
+        self.draw_flat(annotation, &content, resources.unwrap_or_default(), [a - width, b - width, c + width, d + width]);
     }
 
     fn text(&mut self, annotation: &mut Dict, shape: Shape, text: &str, size: f32, color: Rgb) {
         let font = helvetica();
         let lines = lay_out(self.document, &font, text, size, shape.size.0 - 2.0 * PADDING);
-        let shape = with_height(shape, lines.len(), size);
+        // One with a background does not shrink around the text.
+        let high = 2.0 * PADDING + lines.len() as f32 * size * LINE;
+        let filled = annotation.has("C") && shape.size.1 > high;
+        let shape = if filled { shape } else { with_height(shape, lines.len(), size) };
         let [r, g, b] = fraction(color);
-        let mut content = format!("{r:.3} {g:.3} {b:.3} rg\n");
+        let file = &self.document.file;
+        let mut content = String::new();
+        let background: Vec<f32> = file.numbers(annotation.raw("C")).iter().map(|v| *v as f32).collect();
+        let operator = match background.len() {
+            1 => "g",
+            3 => "rg",
+            4 => "k",
+            _ => "",
+        };
+        if !operator.is_empty() {
+            background.iter().for_each(|v| {
+                let _ = write!(content, "{v:.3} ");
+            });
+            let _ = writeln!(content, "{operator} 0 0 {:.3} {:.3} re f", shape.size.0, shape.size.1);
+        }
+        let border = file.get(annotation, "BS").dict().and_then(|s| file.get(s, "W").num()).unwrap_or(0.0) as f32;
+        let border = if border < shape.size.0.min(shape.size.1) / 2.0 { border.max(0.0) } else { 0.0 };
+        let edge = self.document.border_color(annotation).unwrap_or(color);
+        let [er, eg, eb] = fraction(edge);
+        if border > 0.0 {
+            let (w, h) = (shape.size.0 - border, shape.size.1 - border);
+            let _ = writeln!(content, "{er:.3} {eg:.3} {eb:.3} RG {border:.3} w {0:.3} {0:.3} {w:.3} {h:.3} re S", border / 2.0);
+        }
+        let _ = writeln!(content, "{r:.3} {g:.3} {b:.3} rg");
+        let align = match file.get(annotation, "Q").int() {
+            Some(1) => 0.5,
+            Some(2) => 1.0,
+            _ => 0.0,
+        };
         for (i, line) in lines.iter().enumerate() {
             let base = shape.size.1 - PADDING - size * (LINE * i as f32 + 0.93);
-            let mut x = PADDING;
+            let long: f32 = line.iter().map(|r| match r { Run::Text(_, w) | Run::Outline(_, w) => *w }).sum();
+            let mut x = PADDING + (shape.size.0 - 2.0 * PADDING - long).max(0.0) * align;
             for run in line {
                 match run {
                     Run::Text(bytes, width) => {
@@ -509,10 +626,10 @@ impl<'a> Edit<'a> {
         let font = self.add(Object::Dict(font.into()));
         let fonts = Object::Dict(Arc::new(dict([("Helv", font)])));
         annotation.0.insert("Contents".into(), string(text));
-        annotation.0.insert("DA".into(), string(&format!("{r:.3} {g:.3} {b:.3} rg /Helv {size:.3} Tf")));
-        annotation.0.insert("BS".into(), Object::Dict(Arc::new(dict([("W", Object::Int(0))]))));
-        // The colour of a text box is that of its background, and the rest would contradict the new text.
-        for key in ["C", "RC", "DS", "RD", "CL", "IC", "BE"] {
+        annotation.0.insert("DA".into(), string(&format!("{er:.3} {eg:.3} {eb:.3} RG {r:.3} {g:.3} {b:.3} rg /Helv {size:.3} Tf")));
+        annotation.0.insert("BS".into(), Object::Dict(Arc::new(dict([("W", Object::Real(border as f64))]))));
+        // These would contradict the new text.
+        for key in ["RC", "DS", "RD", "CL", "IC", "BE"] {
             annotation.0.remove(key);
         }
         self.draw_box(annotation, &content, dict([("Font", fonts)]), &shape, vec![]);
@@ -666,6 +783,36 @@ impl Document {
         self.file.get(appearance.dict()?, "N").stream().cloned()
     }
 
+    /// The colour of the border of a text box.
+    fn border_color(&self, annotation: &Dict) -> Option<Rgb> {
+        let text = self.file.get(annotation, "DA");
+        let text = String::from_utf8_lossy(text.str()?).into_owned();
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let Some(at) = words.iter().rposition(|w| *w == "RG").filter(|at| *at >= 3) else {
+            return Some(self.text_style(annotation).0);
+        };
+        let byte = |i: usize| words[i].parse::<f32>().map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8).ok();
+        Some([byte(at - 3)?, byte(at - 2)?, byte(at - 1)?])
+    }
+
+    /// The colour in the formatted text of a text box, which wins over its appearance string.
+    fn formatted_color(&self, annotation: &Dict) -> Option<Rgb> {
+        ["RC", "DS"].into_iter().find_map(|key| {
+            let text = match self.file.get(annotation, key) {
+                Object::Str(text) => decode_text(&text),
+                Object::Stream(s) => decode_text(&self.file.decode(&s)),
+                _ => return None,
+            };
+            // Not that of the background.
+            let mut found = text.match_indices("color").filter(|(at, _)| !text[..*at].ends_with('-'));
+            found.find_map(|(at, _)| {
+                let hex = text[at + 5..].trim_start().strip_prefix(':')?.trim_start().strip_prefix('#')?.get(..6)?;
+                let value = u32::from_str_radix(hex, 16).ok()?;
+                Some([(value >> 16) as u8, (value >> 8) as u8, value as u8])
+            })
+        })
+    }
+
     /// The colour and size in the appearance string of a text box.
     fn text_style(&self, annotation: &Dict) -> (Rgb, f32) {
         let text = self.file.get(annotation, "DA");
@@ -681,7 +828,7 @@ impl Document {
             (_, _, _, Some(v)) => [byte(v); 3],
             _ => [0; 3],
         };
-        (color, before("Tf", 1).filter(|s| *s > 0.0).unwrap_or(12.0))
+        (self.formatted_color(annotation).unwrap_or(color), before("Tf", 1).filter(|s| *s > 0.0).unwrap_or(12.0))
     }
 
     /// What was added to a page, with the topmost last. Links and form fields are not among them.
@@ -712,7 +859,13 @@ impl Document {
             "Stamp" if form.is_some() => Kind::Picture,
             _ => Kind::Other,
         };
-        let rect = displayed(page, &self.file.numbers(a.raw("Rect")))?;
+        let mut rect = displayed(page, &self.file.numbers(a.raw("Rect")))?;
+        if kind == Kind::Comment && page.rotate != 0 {
+            // It hangs from its top left corner and stays upright.
+            let r = self.file.numbers(a.raw("Rect"));
+            let (x, y) = apply(page_transform(page, 1.0), (r[0].min(r[2]) as f32, r[1].max(r[3]) as f32));
+            rect = [x, y, x + (r[2] - r[0]).abs() as f32, y + (r[3] - r[1]).abs() as f32];
+        }
         let quads = self.file.numbers(a.raw("QuadPoints"));
         let parts = quads.chunks_exact(8).filter_map(|q| {
             let points = q.chunks_exact(2).map(|p| (p[0] as f32, p[1] as f32));
@@ -731,22 +884,45 @@ impl Document {
             kind,
             rect,
             parts: parts.collect(),
-            shape: form.and_then(|f| self.shape(page, &f.dict, rect)).unwrap_or(Shape::new(rect)),
+            // A drawing only grows and shrinks, and its form says nothing about how it is turned.
+            shape: form.filter(|_| kind != Kind::Drawing).and_then(|f| self.shape(page, &f.dict, rect)).unwrap_or(Shape::new(rect)),
             text: text("Contents"),
             author: text("T"),
             color,
             text_size,
             locked: flags & 0b1100_0000 != 0,
+            fixed_text: flags & 0b10_0100_0000 != 0,
         })
+    }
+
+    /// Whether an appearance is neither slanted nor mirrored, also not by stretching it to its rectangle.
+    fn only_turned(&self, page: &Page, form: &Dict, rect: [f32; 4]) -> bool {
+        let Some(m) = self.numbers::<6>(form, "Matrix") else { return true };
+        let Some(bbox) = self.numbers::<4>(form, "BBox") else { return true };
+        if (m[0] - m[3]).abs() > 1e-3 || (m[1] + m[2]).abs() > 1e-3 {
+            return false;
+        }
+        let quarters = m[0].abs() < 1e-3 || m[1].abs() < 1e-3;
+        let turned = bounds(corners(bbox).map(|p| apply(Transform::from_row(m[0], m[1], m[2], m[3], m[4], m[5]), p)));
+        let (mut w, mut h) = (rect[2] - rect[0], rect[3] - rect[1]);
+        if page.rotate % 180 != 0 {
+            (w, h) = (h, w);
+        }
+        let grown = (w / (turned[2] - turned[0]), h / (turned[3] - turned[1]));
+        quarters || (grown.0 / grown.1 - 1.0).abs() <= 0.02
     }
 
     /// Works out how the appearance of an annotation is turned and cropped.
     fn shape(&self, page: &Page, form: &Dict, rect: [f32; 4]) -> Option<Shape> {
         let m: [f32; 6] = self.numbers(form, "Matrix").unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
         let bbox: [f32; 4] = self.numbers(form, "BBox")?;
-        let (w, h) = ((bbox[2] - bbox[0]).abs(), (bbox[3] - bbox[1]).abs());
-        // Only turned, neither slanted nor mirrored.
-        if (m[0] - m[3]).abs() > 1e-3 || (m[1] + m[2]).abs() > 1e-3 || w <= 0.0 || h <= 0.0 {
+        let (mut m, mut w, mut h) = (m, (bbox[2] - bbox[0]).abs(), (bbox[3] - bbox[1]).abs());
+        if !self.only_turned(page, form, rect) {
+            // Then all of it is taken for the picture.
+            let all = bounds(corners(bbox).map(|p| apply(Transform::from_row(m[0], m[1], m[2], m[3], m[4], m[5]), p)));
+            (m, w, h) = ([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], all[2] - all[0], all[3] - all[1]);
+        }
+        if w <= 0.0 || h <= 0.0 {
             return None;
         }
         let angle = (page.rotate as f32 - m[1].atan2(m[0]).to_degrees()).rem_euclid(360.0);
@@ -754,10 +930,9 @@ impl Document {
         // Viewers stretch the appearance to the rectangle, which only keeps its shape if both sides grow alike.
         let turned = bounds(shape.corners());
         let grown = ((rect[2] - rect[0]) / (turned[2] - turned[0]), (rect[3] - rect[1]) / (turned[3] - turned[1]));
-        if (grown.0 / grown.1 - 1.0).abs() > 0.02 {
-            return None;
-        }
-        shape.size = (w * grown.0, h * grown.1);
+        // On its side, its width grows with the height of the rectangle.
+        let on_side = (angle / 90.0).round() as i32 % 2 == 1;
+        shape.size = if on_side { (w * grown.1, h * grown.0) } else { (w * grown.0, h * grown.1) };
         if let Some([fw, fh]) = self.numbers(form, "PdfernFull")
             && fw > 0.0
             && fh > 0.0
@@ -775,7 +950,7 @@ impl Document {
         let invalid = || Error("it has no size".into());
         let annotation = match new {
             New::Mark { mark, parts, turn, color } => {
-                if parts.is_empty() {
+                if parts.is_empty() || !parts.iter().flatten().all(|v| v.abs() < 1e6) {
                     return Err(invalid());
                 }
                 let mut a = edit.base(["Highlight", "Underline", "StrikeOut"][mark as usize], color);
@@ -783,6 +958,9 @@ impl Document {
                 a
             }
             New::Comment { at, text, color } => {
+                if !is_finite(&at) {
+                    return Err(invalid());
+                }
                 let mut a = edit.base("Text", color);
                 a.0.insert("Name".into(), name("Comment"));
                 a.0.insert("Contents".into(), string(text));
@@ -791,6 +969,8 @@ impl Document {
             }
             New::Text { shape, text, size, color } => {
                 let mut a = edit.base("FreeText", color);
+                // That would be its background.
+                a.0.remove("C");
                 if !shape.is_valid() || !(1.0..1000.0).contains(&size) {
                     return Err(invalid());
                 }
@@ -798,7 +978,7 @@ impl Document {
                 a
             }
             New::Drawing { strokes, width, color } => {
-                if strokes.iter().all(|s| s.is_empty()) {
+                if !can_draw(strokes, width) {
                     return Err(invalid());
                 }
                 let mut a = edit.base("Ink", color);
@@ -826,39 +1006,77 @@ impl Document {
         let object = self.file.resolve(edit.annotations.get(id).ok_or_else(missing)?);
         let mut a = object.dict().ok_or_else(missing)?.clone();
         let now = self.annotation(edit.page, id, &a).ok_or_else(missing)?;
+        // The text of a box is also how it looks.
+        let text_only = matches!(change, Change::Text(_)) && now.kind != Kind::Text;
+        if if text_only { now.fixed_text } else { now.locked } {
+            return Err(Error("the file does not allow it".into()));
+        }
+        // Boxes of other programs can be a little too narrow for this font and margin.
+        let roomy = || {
+            let mut shape = now.shape;
+            let font = helvetica();
+            for _ in 0..20 {
+                let lines = lay_out(self, &font, &now.text, now.text_size, shape.size.0 - 2.0 * PADDING);
+                if lines.len() as f32 * now.text_size <= now.shape.size.1 {
+                    return shape;
+                }
+                let more = now.shape.size.0 * 0.02;
+                shape.center = shape.to_page((more / 2.0, 0.0));
+                shape.size.0 += more;
+            }
+            now.shape
+        };
         match change {
-            Change::Text(text) if now.kind == Kind::Text => edit.text(&mut a, now.shape, text, now.text_size, now.color),
+            Change::Text(text) if now.kind == Kind::Text => edit.text(&mut a, roomy(), text, now.text_size, now.color),
             Change::Text(text) => {
                 a.0.insert("Contents".into(), string(text));
                 // The same with formatting, which would win over the new text.
                 a.0.remove("RC");
             }
             Change::TextSize(size) if now.kind == Kind::Text && (1.0..1000.0).contains(&size) => {
-                edit.text(&mut a, now.shape, &now.text, size, now.color)
+                edit.text(&mut a, roomy(), &now.text, size, now.color)
             }
             Change::Color(color) => {
-                a.0.insert("C".into(), numbers(fraction(color)));
+                if now.kind != Kind::Text {
+                    a.0.insert("C".into(), numbers(fraction(color)));
+                }
                 match now.kind {
-                    Kind::Text => edit.text(&mut a, now.shape, &now.text, now.text_size, color),
+                    Kind::Text => edit.text(&mut a, roomy(), &now.text, now.text_size, color),
                     Kind::Mark(mark) => {
-                        // From the first corner to the second.
-                        let quad = self.file.numbers(a.raw("QuadPoints"));
-                        let shown = |i: usize| Some(apply(edit.shown, (*quad.get(i)? as f32, *quad.get(i + 1)? as f32)));
-                        let turn = match (shown(0), shown(2)) {
-                            (Some(a), Some(b)) => ((b.1 - a.1).atan2(b.0 - a.0) / std::f32::consts::FRAC_PI_2).round().rem_euclid(4.0),
-                            _ => 0.0,
-                        };
-                        edit.mark(&mut a, mark, &now.parts, turn as u8, color)
+                        // As they are, since they can be slanted.
+                        let quads = self.file.numbers(a.raw("QuadPoints"));
+                        let quads: Vec<_> = quads
+                            .chunks_exact(8)
+                            .map(|q| [0, 2, 4, 6].map(|i| (q[i] as f32, q[i + 1] as f32)))
+                            .filter(|q| q.iter().all(is_finite))
+                            .map(|q| {
+                                // Some programs go around instead, from the bottom left.
+                                let around = (q[1].0 - q[0].0) * (q[3].0 - q[2].0) + (q[1].1 - q[0].1) * (q[3].1 - q[2].1) < 0.0;
+                                if around { [q[3], q[2], q[0], q[1]] } else { q }
+                            })
+                            .collect();
+                        if quads.is_empty() {
+                            // Some leave them out.
+                            edit.mark(&mut a, mark, &[now.rect], 0, color)
+                        } else {
+                            edit.mark_quads(&mut a, mark, &quads, color)
+                        }
                     }
                     Kind::Comment => edit.comment_icon(&mut a, (now.rect[0], now.rect[1]), color),
                     Kind::Drawing => {
                         let (strokes, width) = self.strokes(edit.page, &a);
+                        if !can_draw(&strokes, width) {
+                            return Err(Error("the file does not say where its lines are".into()));
+                        }
                         edit.drawing(&mut a, &strokes, width, color);
                     }
                     _ => return Err(Error("its colour can not change".into())),
                 }
             }
             Change::Move(x, y) => {
+                if !is_finite(&(x, y)) {
+                    return Err(Error("there is no such place".into()));
+                }
                 let (from, to) = (edit.to_page((0.0, 0.0)), edit.to_page((x, y)));
                 let by = [to.0 - from.0, to.1 - from.1];
                 let shift = |v: &Object| numbers(self.file.numbers(v).iter().enumerate().map(|(i, v)| *v as f32 + by[i % 2]));
@@ -880,6 +1098,9 @@ impl Document {
                     Kind::Text => edit.text(&mut a, shape, &now.text, now.text_size, now.color),
                     Kind::Drawing => {
                         let (mut strokes, width) = self.strokes(edit.page, &a);
+                        if !can_draw(&strokes, width) {
+                            return Err(Error("the file does not say where its lines are".into()));
+                        }
                         let from = bounds(strokes.iter().flatten().copied());
                         let scale = |new: f32, old: f32| if old > 0.01 { ((new - 2.0 * width).max(0.01)) / old } else { 1.0 };
                         let grow = (scale(shape.size.0, from[2] - from[0]), scale(shape.size.1, from[3] - from[1]));
@@ -890,7 +1111,7 @@ impl Document {
                         edit.drawing(&mut a, &strokes, width, now.color);
                     }
                     Kind::Picture => {
-                        let (mut inner, unit) = self.inner(&a).ok_or_else(missing)?;
+                        let (mut inner, unit) = self.inner(edit.page, &a, now.rect).ok_or_else(missing)?;
                         if !matches!(inner, Object::Ref(..)) {
                             inner = edit.add(inner);
                         }
@@ -911,11 +1132,25 @@ impl Document {
         if id >= edit.annotations.len() {
             return Err(Error("it is not there any more".into()));
         }
-        let mut gone = vec![edit.annotations.remove(id)];
+        let first = edit.annotations.remove(id);
+        if let Object::Dict(a) = &first
+            && let Object::Ref(popup, _) = a.raw("Popup")
+        {
+            edit.annotations.retain(|o| !matches!(o, Object::Ref(n, _) if n == popup));
+        }
+        let mut gone = vec![first];
         // Its pop-up and answers, and theirs.
         while let Some(removed) = gone.pop() {
             let Object::Ref(num, _) = removed else { continue };
+            let own = self.file.object(num);
+            let popup = own.dict().map(|d| d.raw("Popup").clone());
             let belongs = |a: &Object| {
+                // Some files list one twice.
+                if let Object::Ref(n, _) = a
+                    && (*n == num || matches!(popup, Some(Object::Ref(p, _)) if p == *n))
+                {
+                    return true;
+                }
                 let a = self.file.resolve(a);
                 let refers = |key: &str| a.dict().is_some_and(|d| matches!(d.raw(key), Object::Ref(n, _) if *n == num));
                 refers("IRT") || refers("Parent") && a.dict().is_some_and(|d| self.file.get(d, "Subtype").name() == Some("Popup"))
@@ -933,12 +1168,13 @@ impl Document {
         let list = self.file.get(a, "InkList");
         let points = |s: &Object| self.file.numbers(s).chunks_exact(2).map(|p| apply(shown, (p[0] as f32, p[1] as f32))).collect();
         let style = self.file.get(a, "BS");
-        let width = style.dict().and_then(|s| self.file.get(s, "W").num()).unwrap_or(1.0) as f32;
+        let border = self.file.numbers(a.raw("Border"));
+        let width = style.dict().and_then(|s| self.file.get(s, "W").num()).or(border.get(2).copied()).unwrap_or(1.0) as f32;
         (list.array().unwrap_or_default().iter().map(points).collect(), width)
     }
 
     /// What is shown inside a picture's box, and its extent in its own coordinates.
-    fn inner(&self, a: &Dict) -> Option<(Object, [f32; 4])> {
+    fn inner(&self, page: &Page, a: &Dict, rect: [f32; 4]) -> Option<(Object, [f32; 4])> {
         let form = self.normal_appearance(a)?;
         if let Some(unit) = self.numbers(&form.dict, "PdfernUnit") {
             let resources = self.file.get(&form.dict, "Resources");
@@ -948,6 +1184,11 @@ impl Document {
         // From another program: wrap its appearance as it is, but without its turn, which the box has now.
         let appearance = self.file.get(a, "AP");
         let unit: [f32; 4] = self.numbers(&form.dict, "BBox")?;
+        if !self.only_turned(page, &form.dict, rect) {
+            let m: [f32; 6] = self.numbers(&form.dict, "Matrix")?;
+            let unit = bounds(corners(unit).map(|p| apply(Transform::from_row(m[0], m[1], m[2], m[3], m[4], m[5]), p)));
+            return Some((appearance.dict()?.raw("N").clone(), unit));
+        }
         let mut plain = (*form).clone();
         let turned = plain.dict.0.remove("Matrix").is_some();
         let original = appearance.dict()?.raw("N").clone();
@@ -988,7 +1229,16 @@ impl Edit<'_> {
             let mask = self.add(stream(about, mask.clone()));
             dict.0.insert("SMask".into(), mask);
         }
-        self.add(stream(dict, picture.data.clone()))
+        let image = self.add(stream(dict, picture.data.clone()));
+        let Some(m) = picture.turn else { return image };
+        let objects = Object::Dict(Arc::new(self::dict([("I", image)])));
+        let form = self::dict([
+            ("Type", name("XObject")),
+            ("Subtype", name("Form")),
+            ("BBox", numbers([0.0, 0.0, 1.0, 1.0])),
+            ("Resources", Object::Dict(Arc::new(self::dict([("XObject", objects)])))),
+        ]);
+        self.add(stream(form, format!("q {} {} {} {} {} {} cm /I Do Q", m[0], m[1], m[2], m[3], m[4], m[5]).into_bytes()))
     }
 }
 
@@ -1025,6 +1275,129 @@ mod tests {
             _ => [0, 255, 0, 255],
         };
         Picture::from_rgba(40, 20, &(0..800).flat_map(pixel).collect::<Vec<_>>()).unwrap()
+    }
+
+    #[test]
+    fn comments_stay_upright_on_turned_pages() {
+        for rotate in [0, 90, 180, 270] {
+            let (page, id) = blank(rotate).annotate(0, New::Comment { at: (50.0, 60.0), text: "Hello", color: RED }).unwrap();
+            let rect = page.annotations(0)[id].rect;
+            assert!(near(Shape::new(rect), Shape::new([50.0, 60.0, 70.0, 80.0])), "{rotate}: {rect:?}");
+            // The body of the bubble is at the top, and its tip at the bottom left.
+            assert_eq!(pixel(&page, 67.0, 63.0), RED, "{rotate}");
+            assert_eq!(pixel(&page, 56.0, 75.5), RED, "{rotate}");
+            assert_eq!(pixel(&page, 67.0, 77.0), [255; 3], "{rotate}");
+        }
+    }
+
+    #[test]
+    fn keeps_the_look_of_other_programs() {
+        let file = "%PDF-1.7\n1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj 2 0 obj <</Type/Pages/Count 2/Kids[3 0 R 4 0 R]>> endobj\n\
+             3 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Annots[5 0 R 5 0 R 6 0 R 7 0 R 8 0 R 9 0 R]>> endobj\n\
+             4 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Annots[7 0 R]>> endobj\n\
+             5 0 obj <</Type/Annot/Subtype/Text/Rect[0 0 20 20]/Popup 6 0 R>> endobj 6 0 obj <</Type/Annot/Subtype/Popup/Rect[0 0 9 9]>> endobj\n\
+             7 0 obj <</Type/Annot/Subtype/FreeText/Rect[20 150 120 180]/C[0 0 1]/DA(1 g /Helv 12 Tf)/DS(color:#FFFF00)/Contents(Hi)>> endobj\n\
+             8 0 obj <</Type/Annot/Subtype/Ink/Rect[10 10 90 90]/InkList[]>> endobj\n\
+             9 0 obj <</Type/Annot/Subtype/Highlight/Rect[100 20 180 100]/C[1 1 0]/QuadPoints[100 40 160 100 120 20 180 80]>> endobj\n\
+             trailer <</Root 1 0 R/Size 4294967295>>";
+        let page = Document::open(file.as_bytes().to_vec()).unwrap();
+        let kinds: Vec<Kind> = page.annotations(0).iter().map(|a| a.kind).collect();
+        assert_eq!(kinds, [Kind::Comment, Kind::Comment, Kind::Text, Kind::Drawing, Kind::Mark(Mark::Highlight)]);
+        assert_eq!(page.remove_annotation(0, 0).unwrap().annotations(0).len(), 3);
+        // A text box keeps its background, and the same one on the other page stays as it is.
+        assert_eq!(page.annotations(0)[2].color, [255, 255, 0]);
+        let changed = page.change_annotation(0, 3, Change::Color(RED)).unwrap();
+        assert_eq!(pixel(&changed, 110.0, 30.0), [0, 0, 255]);
+        assert_eq!((changed.annotations(0)[2].color, changed.annotations(1)[0].color), (RED, [255, 255, 0]));
+        assert!(page.change_annotation(0, 4, Change::Color(RED)).is_err());
+        // A slanted highlight stays slanted.
+        let changed = page.change_annotation(0, 5, Change::Color([0, 255, 0])).unwrap();
+        assert_eq!(pixel(&changed, 140.0, 140.0), [0, 255, 0]);
+        assert_eq!(pixel(&changed, 105.0, 105.0), [255; 3]);
+    }
+
+    #[test]
+    fn resizing_a_mirrored_stamp_keeps_it_mirrored() {
+        for (rotate, matrix) in [(0, "-1 0 0 1 0 0"), (90, "-1 0 0 1 0 0"), (90, "1 0 0 1 0 0"), (0, "0 1 -1 0 0 0"), (270, "0 1 -1 0 0 0")] {
+            let content = "1 0 0 rg 0 0 10 10 re f 0 0 1 rg 10 0 10 10 re f 0 1 0 rg 0 10 20 10 re f";
+            let file = format!(
+                "%PDF-1.7\n1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj 2 0 obj <</Type/Pages/Count 1/Kids[3 0 R]>> endobj\n\
+                 3 0 obj <</Type/Page/Parent 2 0 R/Rotate {rotate}/MediaBox[0 0 200 200]/Annots[4 0 R]>> endobj\n\
+                 4 0 obj <</Type/Annot/Subtype/Stamp/Rect[60 80 140 120]/AP<</N 5 0 R>>>> endobj\n\
+                 5 0 obj <</Type/XObject/Subtype/Form/BBox[0 0 20 20]/Matrix[{matrix}]/Length {}>> stream\n{content}\nendstream endobj\n\
+                 trailer <</Root 1 0 R/Size 6>>",
+                content.len()
+            );
+            let page = Document::open(file.into_bytes()).unwrap();
+            let stamp = page.annotations(0)[0].clone();
+            let same = page.change_annotation(0, 0, Change::Shape(stamp.shape)).unwrap();
+            assert!(near(Shape::new(stamp.rect), Shape::new(same.annotations(0)[0].rect)));
+            let [l, t, r, b] = stamp.rect;
+            for (x, y) in [(0.2, 0.2), (0.8, 0.2), (0.2, 0.8), (0.8, 0.8)] {
+                let at = (l + (r - l) * x, t + (b - t) * y);
+                assert_eq!(pixel(&page, at.0, at.1), pixel(&same, at.0, at.1), "{rotate} {matrix} {x} {y}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_drawing_keeps_its_shape_on_turned_pages() {
+        for rotate in [0, 90, 180, 270] {
+            let strokes = [vec![(50.0, 50.0), (150.0, 50.0), (150.0, 70.0)]];
+            let (page, id) = blank(rotate).annotate(0, New::Drawing { strokes: &strokes, width: 2.0, color: RED }).unwrap();
+            let before = page.annotations(0)[id].clone();
+            let after = page.change_annotation(0, id, Change::Shape(before.shape)).unwrap().annotations(0)[id].clone();
+            assert!(near(Shape::new(before.rect), Shape::new(after.rect)), "{rotate}: {:?} {:?}", before.rect, after.rect);
+        }
+    }
+
+    #[test]
+    fn turns_photos() {
+        // Where the red left and the green right part of the top, and the blue bottom, end up.
+        let [r, g, b] = [[255, 0, 0], [0, 255, 0], [0, 0, 255]];
+        let all = [[r, g, b, b], [g, r, b, b], [b, b, g, r], [b, b, r, g], [r, b, g, b], [b, r, b, g], [b, g, b, r], [g, b, r, b]];
+        for (i, want) in all.into_iter().enumerate() {
+            let document = Document::from_picture(&picture().oriented(i as u8 + 1)).unwrap();
+            let (w, h) = document.page_size(0);
+            assert_eq!(w > h, i < 4);
+            let got = [(0.2, 0.2), (0.8, 0.2), (0.2, 0.8), (0.8, 0.8)].map(|(x, y)| pixel(&document, w * x, h * y));
+            assert_eq!(got, want, "orientation {}", i + 1);
+        }
+    }
+
+    #[test]
+    fn deleted_pictures_are_not_saved() {
+        let page = blank(0);
+        let noise: Vec<u8> = (0..40_000u32).flat_map(|i| {
+            let v = i.wrapping_mul(2_654_435_761);
+            let v = (v ^ v >> 15).wrapping_mul(0x85EB_CA6B);
+            [(v >> 24) as u8, (v >> 16) as u8, (v >> 8) as u8, 255]
+        }).collect();
+        let picture = Picture::from_rgba(200, 200, &noise).unwrap();
+        let (with, id) = page.annotate(0, New::Picture { shape: Shape::new([10.0, 10.0, 90.0, 90.0]), picture: &picture }).unwrap();
+        assert!(with.save().len() > 50_000);
+        // What is still there is saved with all it needs.
+        let again = Document::open(with.save()).unwrap();
+        let (a, b) = (with.render(0, 1.0).unwrap(), again.render(0, 1.0).unwrap());
+        assert!(a.rgba == b.rgba && a.rgba != page.render(0, 1.0).unwrap().rgba);
+        let without = with.remove_annotation(0, id).unwrap();
+        assert!(without.save().len() < 5_000);
+    }
+
+    #[test]
+    fn respects_what_other_programs_wrote() {
+        let file = "%PDF-1.7\n1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj 2 0 obj <</Type/Pages/Count 1/Kids[3 0 R]>> endobj\n\
+             3 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Annots[\
+             <</Type/Annot/Subtype/Ink/Rect[10 10 90 90]/CA 0.5/C[1 0 0]/BS<</W 20>>/InkList[[20 50 80 50]]>>\
+             <</Type/Annot/Subtype/Highlight/Rect[100 100 150 120]/C[1 1 0]>>\
+             <</Type/Annot/Subtype/Text/F 64/Rect[150 150 170 170]/Contents(old)>>]>> endobj\ntrailer <</Root 1 0 R/Size 4>>";
+        let page = Document::open(file.as_bytes().to_vec()).unwrap();
+        let changed = page.change_annotation(0, 0, Change::Color([0, 0, 255])).unwrap();
+        let [r, _, b] = pixel(&changed, 50.0, 150.0);
+        assert!((120..136).contains(&r) && b == 255, "still see-through");
+        let changed = page.change_annotation(0, 1, Change::Color([0, 255, 0])).unwrap();
+        assert_eq!(pixel(&changed, 125.0, 90.0), [0, 255, 0]);
+        assert!(page.change_annotation(0, 2, Change::Text("new")).is_err());
     }
 
     #[test]

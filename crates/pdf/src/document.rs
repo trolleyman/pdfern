@@ -390,6 +390,11 @@ impl File {
         }
     }
 
+    /// Whether the file itself has this object, perhaps in an older state.
+    pub(crate) fn is_in_file(&self, num: u32) -> bool {
+        self.xref.read().unwrap().contains_key(&num)
+    }
+
     /// Whether the cross references are right, so that every reader finds the same objects through them.
     pub(crate) fn is_sound(&self) -> bool {
         let exact = |offset: usize| self.data.get(offset).is_some_and(|b| !is_space(*b));
@@ -420,7 +425,9 @@ impl File {
         let last = self.xref.read().unwrap().keys().copied().max().unwrap_or(0);
         let last = last.max(self.changes.keys().copied().max().unwrap_or(0));
         let size = self.trailer.raw("Size").int().and_then(|s| u32::try_from(s).ok()).unwrap_or(0);
-        last.saturating_add(1).max(size)
+        // A size far beyond the last object is wrong, and would leave no numbers.
+        let next = last.saturating_add(1);
+        if size > next.saturating_add(1 << 20) { next } else { next.max(size) }
     }
 
     /// A number for a new object, which no other version of the document has used either.

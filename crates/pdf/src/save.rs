@@ -5,7 +5,7 @@ use crate::document::File;
 use crate::object::{Dict, Object, Stream};
 use crate::parser::{Parser, is_delim};
 use md5::{Digest, Md5};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 /// How to write what is inside one object.
 #[derive(Clone, Copy, Default)]
@@ -204,7 +204,8 @@ impl File {
             out.push(b'\n');
         }
         let mut offsets = Offsets::new();
-        for (num, object) in &self.changes {
+        let used = self.used_changes();
+        for (num, object) in self.changes.iter().filter(|(num, _)| used.contains(num)) {
             let generation = self.generation(*num);
             offsets.insert(*num, (out.len(), generation));
             let crypt = self.crypt.as_deref().map(|c| (c, *num, generation));
@@ -243,6 +244,30 @@ impl File {
         }
         out.extend(format!("\nstartxref\n{at}\n%%EOF\n").bytes());
         out
+    }
+
+    /// The changed objects without the new ones that nothing refers to any more, such as a picture that was removed again.
+    fn used_changes(&self) -> HashSet<u32> {
+        let old = |num: &u32| self.is_in_file(*num);
+        let mut found: HashMap<u32, u32> = HashMap::new();
+        let mut queue = VecDeque::new();
+        self.collect_dict(&self.trailer, &mut found, &mut queue);
+        let mut queue: Vec<u32> = queue.into_iter().map(|(num, _)| num).filter(|num| self.changes.contains_key(num)).collect();
+        queue.extend(self.changes.keys().filter(|num| old(num)));
+        let mut used: HashSet<u32> = queue.iter().copied().collect();
+        while let Some(num) = queue.pop() {
+            let (mut found, mut more) = (HashMap::new(), VecDeque::new());
+            match &self.changes[&num] {
+                Object::Stream(s) => self.collect_dict(&s.dict, &mut found, &mut more),
+                object => self.collect(object, &mut found, &mut more),
+            }
+            for num in found.into_keys() {
+                if self.changes.contains_key(&num) && used.insert(num) {
+                    queue.push(num);
+                }
+            }
+        }
+        used
     }
 
     /// Writes a stream that is never encrypted.
