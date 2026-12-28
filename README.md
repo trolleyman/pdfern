@@ -18,7 +18,7 @@ For the web, run `scripts/build-web-app.sh` (needs the `wasm-bindgen` command, v
 | --- | --- | --- |
 | 1 | Viewer: open, thumbnails, bookmarks, links, search, select and copy, passwords, printing, settings | Done on Linux |
 | 2 | Saving PDFs, with undo | Done on Linux |
-| 3 | Marking up: see [below](#step-3-in-parts) | In progress |
+| 3 | Marking up: see [below](#step-3-in-parts) | Done on Linux |
 | 4 | Filling in forms (AcroForm; the older XFA format is left out) | Not started |
 | 5 | Moving, deleting and rotating pages, appending other PDFs | Not started |
 | 6 | OCR, as an optional download | Not started |
@@ -34,7 +34,7 @@ A phone version may come later.
 | --- | --- |
 | Highlighting (also underline and strike out) | Done on Linux |
 | Comments. The box to type in starts empty, with nothing filled in or suggested. | Done on Linux |
-| Text boxes on the page | Done on Linux |
+| Text boxes on the page. Hebrew and Arabic do not come out right yet. | Done on Linux |
 | Drawing by hand | Done on Linux |
 | Pasting and inserting pictures, such as screenshots, then moving, resizing, rotating and cropping them | Done on Linux |
 | Signatures, drawn or from a picture without its paper, kept for the next time | Done on Linux |
