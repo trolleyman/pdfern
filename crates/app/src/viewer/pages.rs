@@ -16,6 +16,18 @@ pub(super) struct Picked {
     pub(super) active: bool,
 }
 
+/// How far thumbnails still are from their places, so that they glide there.
+#[derive(Default)]
+pub(super) struct Glide {
+    away: HashMap<usize, f32>,
+    last: Option<Instant>,
+}
+
+/// How far pages part where others would go, in window pixels.
+const PART: f32 = 18.0;
+/// How fast they glide: after a tenth of a second, an eighth of the way is left.
+const SPEED: f32 = 21.0;
+
 /// The room for the button below the last page.
 pub(super) const ADD: f32 = 52.0;
 
@@ -53,6 +65,85 @@ impl Viewer {
         self.search.current = self.search.current.and_then(|(p, i)| Some((*to.get(&p)?, i)));
         self.history = self.history.iter().filter_map(|(p, y)| Some((*to.get(p)?, *y))).collect();
         self.picked.pages = self.picked.pages.iter().filter_map(|p| to.get(p).copied()).collect();
+    }
+
+    /// Lets thumbnails glide from where they were. `tops` are the old places, and `came` says where each page was before.
+    pub(super) fn glide_from(&mut self, tops: &[f32], came: &[Option<usize>]) {
+        // From further away than this, they would only flash by.
+        let most = self.content.1.max(1.0);
+        let old = std::mem::take(&mut self.glide.away);
+        for (page, was) in came.iter().enumerate() {
+            let Some(was) = was else { continue };
+            let away = tops[*was] - self.thumb_top(page) + old.get(was).copied().unwrap_or(0.0);
+            if away.abs() > 0.5 {
+                self.glide.away.insert(page, away.clamp(-most, most));
+            }
+        }
+    }
+
+    /// Moves thumbnails a little closer to their places. Whether there is still some way to go.
+    pub(super) fn glide(&mut self) -> bool {
+        let now = Instant::now();
+        let seconds = self.glide.last.replace(now).map_or(1.0 / 60.0, |last| (now - last).as_secs_f32().min(0.05));
+        let keep = (-SPEED * seconds).exp();
+        let gap = self.picked.gap;
+        let mut moving = false;
+        let pages: BTreeSet<usize> = self.glide.away.keys().copied().chain(self.thumb_range.clone()).collect();
+        for page in pages {
+            let place = gap.map_or(0.0, |gap| if page >= gap { PART / 2.0 } else { -PART / 2.0 });
+            let away = self.glide.away.entry(page).or_insert(0.0);
+            *away = place + (*away - place) * keep;
+            if (*away - place).abs() < 0.3 {
+                *away = place;
+            } else {
+                moving = true;
+            }
+        }
+        self.glide.away.retain(|_, away| *away != 0.0);
+        if !moving {
+            self.glide.last = None;
+        }
+        moving
+    }
+
+    pub(super) fn glide_of(&self, page: usize) -> f32 {
+        self.glide.away.get(&page).copied().unwrap_or(0.0)
+    }
+
+    /// Whether a page is being dragged.
+    pub(super) fn is_held(&self, page: usize) -> bool {
+        matches!(self.drag, Some(Drag::Pages(..))) && self.picked.gap.is_some() && self.picked.pages.contains(&page)
+    }
+
+    /// A small copy of what is dragged, at the mouse.
+    pub(super) fn draw_held(&self, t: Theme) -> Option<Div> {
+        let Some(Drag::Pages(page, _)) = self.drag else { return None };
+        self.picked.gap?;
+        let area = self.thumb_scroll.bounds();
+        let at = self.mouse - area.origin - point(px(0.0), self.thumb_scroll.offset().y);
+        let (w, h) = self.sizes[page];
+        let scale = self.thumb_width() * 0.6 / w.max(1.0);
+        let picture = self.thumbs.get(&page).map(|b| img(b.image.clone()).size_full().object_fit(ObjectFit::Fill));
+        let count = self.picked_pages().len();
+        let badge = (count > 1).then(|| {
+            div()
+                .absolute()
+                .top(px(-8.0))
+                .right(px(-8.0))
+                .min_w(px(20.0))
+                .h(px(20.0))
+                .px_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(10.0))
+                .bg(t.accent)
+                .text_color(white())
+                .text_size(px(11.0))
+                .child(count.to_string())
+        });
+        let sheet = div().relative().w(px(w * scale)).h(px((h * scale).min(self.thumb_width()))).bg(white()).shadow_lg().children(picture).children(badge);
+        Some(div().absolute().left(at.x + px(8.0)).top(at.y + px(8.0)).opacity(0.9).child(sheet))
     }
 
     fn picked_pages(&self) -> Vec<usize> {
@@ -176,7 +267,12 @@ impl Viewer {
         if pages.is_empty() || together && (first..=first + pages.len()).contains(&gap) {
             return;
         }
-        self.change_pages(document.move_pages(&pages, gap), cx);
+        if self.change_pages(document.move_pages(&pages, gap), cx) {
+            // These are let go where they belong.
+            for page in self.picked_pages() {
+                self.glide.away.remove(&page);
+            }
+        }
     }
 
     /// Scrolls the list while something is dragged to its top or bottom.
@@ -257,7 +353,8 @@ impl Viewer {
 
     /// The button below the last page.
     pub(super) fn draw_add(&self, t: Theme, cx: &mut Context<Self>) -> Div {
-        div().absolute().top(px(self.thumb_top(self.sizes.len()) + 10.0)).left_0().w_full().flex().justify_center().child(
+        let glide = self.glide_of(self.sizes.len().saturating_sub(1));
+        div().absolute().top(px(self.thumb_top(self.sizes.len()) + 10.0 + glide)).left_0().w_full().flex().justify_center().child(
             icon_button("plus", "Add pages", Look::Normal, t).on_click(cx.listener(|this, _, window, cx| {
                 this.add_pages(usize::MAX, window, cx);
             })),
