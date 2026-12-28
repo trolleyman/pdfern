@@ -35,6 +35,11 @@ def isolated():
         shutil.rmtree(home, ignore_errors=True)
 
 
+def page_text(path, page):
+    """The start of a page as Poppler reads it."""
+    return subprocess.run(["pdftotext", "-f", str(page), "-l", str(page), path, "-"], capture_output=True, text=True).stdout[:200]
+
+
 def main():
     from desktop import Desktop
     shots = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else None
@@ -180,6 +185,25 @@ def main():
         time.sleep(1)
         filled = open(PAPER, "rb").read()[os.path.getsize(FORM):]
         check("fill in a form", b"(first)" in filled and b"(second)" in filled, True)
+        d.stop_app()
+
+        # The first page goes behind the second, and then away.
+        shutil.copy(ORIGINAL, PAPER)
+        d.start(APP, PAPER)
+        time.sleep(1.5)
+        d.move(*at(600, 500))
+        time.sleep(1)
+        d.drag(at(95, 150), at(95, 440))
+        time.sleep(1)
+        d.key("ctrl-s")
+        time.sleep(1)
+        order = [n for n in range(1, 4) if "Trace-based Just-in-Time" in page_text(PAPER, n)]
+        check("drag a page to another place", order, [2])
+        d.key("delete")
+        time.sleep(1)
+        d.key("ctrl-s")
+        time.sleep(1)
+        check("delete a page", ["Trace-based Just-in-Time" in page_text(PAPER, n) for n in (1, 2)], [False, False])
         d.key("ctrl-q")
         check("ctrl q closes", d.wait(lambda: d.app.poll() is not None, 5), True)
     finally:

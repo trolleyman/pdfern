@@ -3,6 +3,7 @@ mod color;
 mod edit;
 mod forms;
 mod markup;
+mod pages;
 mod signature;
 
 use crate::bench::Bench;
@@ -173,6 +174,8 @@ enum Drag {
     SidebarEdge(f32),
     /// Moving, drawing or changing something on a page.
     Markup,
+    /// Moving pages in the sidebar, or only pressing on this one, from a position.
+    Pages(usize, Point<Pixels>),
 }
 
 pub struct Viewer {
@@ -228,6 +231,7 @@ pub struct Viewer {
     fields: HashMap<usize, Arc<Vec<pdfern_pdf::FormField>>>,
     /// The field, by page and number, whose choices are shown.
     form_menu: Option<(usize, usize)>,
+    picked: pages::Picked,
     /// Page pictures that were just replaced, with the frames since and how many pictures the graphics card had refused.
     /// They stay below the new ones until those are sure to show.
     replaced: HashMap<usize, (Bitmap, u8, u64)>,
@@ -337,6 +341,7 @@ impl Viewer {
             retired: vec![],
             fields: HashMap::new(),
             form_menu: None,
+            picked: Default::default(),
             replaced: HashMap::new(),
             clock: 0,
             generation: 0,
@@ -501,6 +506,7 @@ impl Viewer {
         self.edited.clear();
         self.fields.clear();
         self.form_menu = None;
+        self.picked = Default::default();
         self.reset_markup(cx);
         let replaced = self.replaced.drain().map(|(page, (bitmap, ..))| (page, bitmap));
         let bitmaps = self.pages.drain().chain(self.details.drain()).chain(self.thumbs.drain()).chain(replaced);
@@ -1018,6 +1024,7 @@ impl Viewer {
             return;
         }
         self.focus.focus(window, cx);
+        self.picked.active = false;
         if !self.markup_down(e, window, cx) {
             let follows = e.click_count == 1 && !e.modifiers.shift && self.markup.tool.is_none();
             self.pressed_link =
@@ -1113,17 +1120,21 @@ impl Viewer {
     }
 
     fn open_dropped(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let gap = self.picked.gap.take();
         let Some(path) = self.dropping.take() else { return };
         // On the web, the page itself listens for files.
         #[cfg(target_family = "wasm")]
-        let _ = (path, window, cx);
+        let _ = (path, gap, window, cx);
         #[cfg(not(target_family = "wasm"))]
         {
             let read = cx.background_executor().spawn(async move { platform::read(&path) });
             cx.spawn_in(window, async move |this, cx| {
                 let read = read.await;
                 let _ = this.update_in(cx, |this, window, cx| match read {
-                    Ok(file) => this.dropped(file, window, cx),
+                    Ok(file) => match gap {
+                        Some(at) => this.insert(file, at, cx),
+                        None => this.dropped(file, window, cx),
+                    },
                     Err(e) => this.say(e, cx),
                 });
             })
@@ -1135,6 +1146,7 @@ impl Viewer {
         match self.drag.take() {
             Some(Drag::SidebarEdge(_)) => self.keep_sidebar_size(cx),
             Some(Drag::Markup | Drag::Select(..)) => self.markup_up(window, cx),
+            Some(Drag::Pages(page, _)) => self.drop_pages(page, cx),
             _ => {}
         }
         if let Some((link, _)) = self.pressed_link.take() {
@@ -1162,12 +1174,23 @@ impl Viewer {
                 }
             }
             Some(Drag::SidebarEdge(grip)) => self.resize_sidebar(f32::from(self.mouse.x) + grip - self.corner.0),
+            Some(Drag::Pages(_, start)) => self.drag_pages(start),
             Some(Drag::Markup) | None => {}
         }
     }
 
     /// Scrolls while text is being dragged past the top or bottom.
     fn autoscroll(&mut self, window: &mut Window) {
+        if matches!(self.drag, Some(Drag::Pages(..))) {
+            let now = Instant::now();
+            let seconds = self.autoscrolled.replace(now).map_or(0.0, |last| (now - last).as_secs_f32().min(0.1));
+            if self.scroll_thumbs(seconds) {
+                window.request_animation_frame();
+            } else {
+                self.autoscrolled = None;
+            }
+            return;
+        }
         let y = self.local(self.mouse).1;
         let past = if y < 0.0 { y } else { (y - self.view.1).max(0.0) };
         if !matches!(self.drag, Some(Drag::Select(..))) || past == 0.0 {
@@ -1576,6 +1599,9 @@ impl Viewer {
         self.request(cx);
         let clock = self.clock;
         let height = self.thumb_top(self.sizes.len());
+        let picked = self.picked.pages.clone();
+        let several = picked.len() > 1;
+        let extra = [Some(self.draw_add(t, cx)), self.draw_gap(t)];
         let row = |page: usize| {
             let scale = self.thumb_scale(page) / self.pixels;
             let (w, h) = (self.sizes[page].0 * scale, self.sizes[page].1 * scale);
@@ -1594,10 +1620,11 @@ impl Viewer {
                 .flex()
                 .flex_col()
                 .items_center()
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.focus.focus(window, cx);
-                    this.go_to(page, cx);
-                }))
+                .on_mouse_down(MouseButton::Left, cx.listener(move |this, e, window, cx| this.thumb_down(page, e, window, cx)))
+                .on_mouse_down(MouseButton::Right, cx.listener(move |this, e, window, cx| this.open_page_menu(page, e, window, cx)))
+                .when(several && picked.contains(&page), |d| {
+                    d.child(div().absolute().inset_0().mx(px(8.0)).mt(px(4.0)).rounded(px(6.0)).bg(t.pressed))
+                })
                 .child(
                     div()
                         .w(px(w))
@@ -1629,7 +1656,7 @@ impl Viewer {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.thumb_scroll)
-            .child(div().relative().w_full().h(px(height)).children(rows))
+            .child(div().relative().w_full().h(px(height + pages::ADD)).children(rows).children(extra.into_iter().flatten()))
     }
 
     /// The indices of the bookmarks not hidden inside a folded one.
@@ -2207,6 +2234,7 @@ impl Render for Viewer {
         });
         let password = self.password.as_ref().map(|p| p.wrong).map(|wrong| self.password_panel(wrong, t, cx));
 
+        let page_menu = self.draw_page_menu(t, cx);
         let asking = self.versions.asking.is_some().then(|| self.save_panel(t, cx));
         if self.unsaved != self.is_modified(cx) {
             self.unsaved = !self.unsaved;
@@ -2293,6 +2321,9 @@ impl Render for Viewer {
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.title_held = false))
             .on_drag_move(cx.listener(|this, e: &DragMoveEvent<ExternalPaths>, _, cx| {
                 this.dropping = e.drag(cx).paths().first().cloned();
+                this.mouse = e.event.position;
+                this.aim();
+                cx.notify();
             }))
             .child(self.toolbar(window, t, cx))
             .child(
@@ -2310,6 +2341,7 @@ impl Render for Viewer {
             .children(settings)
             .children(signing)
             .children(password)
+            .children(page_menu)
             .children(asking)
             .when(self.drag.is_some(), |d| d.child(Self::follow_drag(cx)))
             .when(cx.has_active_drag(), |d| d.child(Self::catch_drop(cx)));

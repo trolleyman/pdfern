@@ -1,0 +1,321 @@
+//! Changing the pages themselves from the sidebar: choosing, moving, turning, deleting and adding them.
+use super::*;
+use std::collections::BTreeSet;
+
+/// What is chosen in the sidebar, and what is happening to it.
+#[derive(Default)]
+pub(super) struct Picked {
+    pub(super) pages: BTreeSet<usize>,
+    /// Where a range starts that is chosen with Shift.
+    anchor: usize,
+    /// Pages are being dragged to before this one.
+    pub(super) gap: Option<usize>,
+    /// The menu is open, at this window position.
+    menu: Option<Point<Pixels>>,
+    /// The last press was in the sidebar, so the Delete key is meant for pages.
+    pub(super) active: bool,
+}
+
+/// The room for the button below the last page.
+pub(super) const ADD: f32 = 52.0;
+
+/// Moves what is known about pages to their new places, and returns what belonged to pages that are gone.
+fn renumber<T>(map: &mut HashMap<usize, T>, to: &HashMap<usize, usize>) -> Vec<T> {
+    let mut gone = vec![];
+    for (page, value) in std::mem::take(map) {
+        match to.get(&page) {
+            Some(new) => drop(map.insert(*new, value)),
+            None => gone.push(value),
+        }
+    }
+    gone
+}
+
+impl Viewer {
+    /// Follows pages to their new places. `came` says where each one was before.
+    pub(super) fn renumber(&mut self, came: &[Option<usize>]) {
+        let to: HashMap<usize, usize> = came.iter().enumerate().filter_map(|(new, old)| Some(((*old)?, new))).collect();
+        let replaced = renumber(&mut self.replaced, &to).into_iter().map(|r| r.0);
+        let gone: Vec<Bitmap> = [&mut self.pages, &mut self.details, &mut self.thumbs]
+            .into_iter()
+            .flat_map(|map| renumber(map, &to))
+            .chain(replaced)
+            .collect();
+        self.retired.extend(gone.into_iter().map(|b| b.image));
+        renumber(&mut self.texts, &to);
+        renumber(&mut self.edited, &to);
+        renumber(&mut self.fields, &to);
+        self.markup.renumber(&to);
+        // Links say which page they lead to.
+        self.links.clear();
+        self.stale_texts = self.texts.keys().copied().collect();
+        self.search.hits = std::mem::take(&mut self.search.hits).into_iter().filter_map(|(p, h)| Some((*to.get(&p)?, h))).collect();
+        self.search.current = self.search.current.and_then(|(p, i)| Some((*to.get(&p)?, i)));
+        self.history = self.history.iter().filter_map(|(p, y)| Some((*to.get(p)?, *y))).collect();
+        self.picked.pages = self.picked.pages.iter().filter_map(|p| to.get(p).copied()).collect();
+    }
+
+    fn picked_pages(&self) -> Vec<usize> {
+        self.picked.pages.iter().copied().filter(|p| *p < self.sizes.len()).collect()
+    }
+
+    fn change_pages(&mut self, new: Result<Document, pdfern_pdf::Error>, cx: &mut Context<Self>) -> bool {
+        match new {
+            Ok(new) => {
+                self.edit(new, cx);
+                true
+            }
+            Err(e) => {
+                self.say(format!("Could not change the pages: {}", e.0), cx);
+                false
+            }
+        }
+    }
+
+    pub(super) fn delete_picked(&mut self, cx: &mut Context<Self>) {
+        self.finish_markup(cx);
+        let pages = self.picked_pages();
+        let Some(document) = self.document.clone().filter(|_| !pages.is_empty()) else { return };
+        if self.change_pages(document.delete_pages(&pages), cx) {
+            // The next page is chosen, so that several can be deleted one by one.
+            let next = pages[0].min(self.sizes.len() - 1);
+            self.picked.pages = BTreeSet::from([next]);
+            self.picked.anchor = next;
+        }
+    }
+
+    fn rotate_picked(&mut self, turns: i32, cx: &mut Context<Self>) {
+        self.finish_markup(cx);
+        let pages = self.picked_pages();
+        let Some(document) = self.document.clone() else { return };
+        let mut new: Option<Document> = None;
+        for page in pages {
+            match new.as_ref().unwrap_or(&document).rotate_page(page, turns) {
+                Ok(turned) => new = Some(turned),
+                Err(e) => return self.say(format!("Could not rotate the page: {}", e.0), cx),
+            }
+        }
+        if let Some(new) = new {
+            self.edit(new, cx);
+        }
+    }
+
+    // The mouse
+
+    pub(super) fn thumb_down(&mut self, page: usize, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
+        window.prevent_default();
+        self.mouse = e.position;
+        let picked = &mut self.picked;
+        picked.active = true;
+        if e.modifiers.secondary(cx) {
+            if !picked.pages.remove(&page) {
+                picked.pages.insert(page);
+            }
+            picked.anchor = page;
+        } else if e.modifiers.shift {
+            picked.pages = (picked.anchor.min(page)..=picked.anchor.max(page)).collect();
+        } else {
+            if !picked.pages.contains(&page) {
+                picked.pages = BTreeSet::from([page]);
+            }
+            picked.anchor = page;
+            self.drag = Some(Drag::Pages(page, e.position));
+        }
+        cx.notify();
+    }
+
+    /// Before which page something goes that is let go at the mouse.
+    fn gap_at_mouse(&self) -> usize {
+        let y = f32::from(self.mouse.y - self.thumb_scroll.bounds().top()) - f32::from(self.thumb_scroll.offset().y);
+        let page = self.thumb_at(y);
+        let middle = (self.thumb_top(page) + self.thumb_top(page + 1)) / 2.0;
+        if y > middle { page + 1 } else { page }
+    }
+
+    pub(super) fn over_thumbs(&self) -> bool {
+        self.document.is_some() && self.sidebar && !self.show_bookmarks && self.thumb_scroll.bounds().contains(&self.mouse)
+    }
+
+    /// Where a file would go that is being dragged over the sidebar.
+    pub(super) fn aim(&mut self) {
+        self.picked.gap = self.over_thumbs().then(|| self.gap_at_mouse());
+    }
+
+    pub(super) fn drag_pages(&mut self, start: Point<Pixels>) {
+        // A slight movement still counts as a click.
+        if self.picked.gap.is_some() || (self.mouse - start).magnitude() > 5.0 {
+            self.picked.gap = Some(self.gap_at_mouse());
+        }
+    }
+
+    pub(super) fn drop_pages(&mut self, page: usize, cx: &mut Context<Self>) {
+        let Some(gap) = self.picked.gap.take() else {
+            // It was only a click.
+            self.picked.pages = BTreeSet::from([page]);
+            return self.go_to(page, cx);
+        };
+        if !self.over_thumbs() {
+            return;
+        }
+        self.finish_markup(cx);
+        let pages = self.picked_pages();
+        let Some(document) = self.document.clone() else { return };
+        // Where they are already.
+        let first = pages.first().copied().unwrap_or(gap);
+        let together = pages.iter().enumerate().all(|(i, p)| *p == first + i);
+        if pages.is_empty() || together && (first..=first + pages.len()).contains(&gap) {
+            return;
+        }
+        self.change_pages(document.move_pages(&pages, gap), cx);
+    }
+
+    /// Scrolls the list while something is dragged to its top or bottom.
+    pub(super) fn scroll_thumbs(&mut self, seconds: f32) -> bool {
+        if self.picked.gap.is_none() {
+            return false;
+        }
+        const EDGE: f32 = 40.0;
+        let area = self.thumb_scroll.bounds();
+        let (top, bottom) = (f32::from(self.mouse.y - area.top()), f32::from(area.bottom() - self.mouse.y));
+        let speed = if top < EDGE { top - EDGE } else if bottom < EDGE { EDGE - bottom } else { return false };
+        let most = f32::from(self.thumb_scroll.max_offset().y);
+        let now = -f32::from(self.thumb_scroll.offset().y);
+        let new = (now + speed.clamp(-80.0, 80.0) * 12.0 * seconds).clamp(0.0, most);
+        self.thumb_scroll.set_offset(point(px(0.0), px(-new)));
+        self.picked.gap = Some(self.gap_at_mouse());
+        new != now || seconds == 0.0
+    }
+
+    // Adding pages
+
+    /// Asks for a file, whose pages go before the page `at`.
+    fn add_pages(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = platform::choose(platform::Files::Documents, window, cx);
+        cx.spawn(async move |this, cx| {
+            let chosen = chosen.await;
+            let _ = this.update(cx, |this, cx| match chosen {
+                Ok(Some(file)) => this.insert(file, at, cx),
+                Ok(None) => {}
+                Err(e) => this.say(e, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn insert(&mut self, file: Chosen, at: usize, cx: &mut Context<Self>) {
+        let opened = cx.background_executor().spawn(async move {
+            let is_pdf = file.data[..file.data.len().min(1024)].windows(5).any(|w| w == b"%PDF-");
+            let picture = if is_pdf { None } else { markup::read_picture(&file.data) };
+            let opened = match picture {
+                Some(picture) => Document::from_picture(&picture),
+                None => Document::open(file.data),
+            };
+            (file.name, opened)
+        });
+        let shown = self.versions.file();
+        cx.spawn(async move |this, cx| {
+            let (name, opened) = opened.await;
+            let _ = this.update(cx, |this, cx| {
+                if !Arc::ptr_eq(&shown, &this.versions.file()) {
+                    return;
+                }
+                let other = match opened {
+                    Ok(other) => other,
+                    Err(e) if e.needs_password() => {
+                        return this.say(format!("{name} is locked with a password, so its pages can not be added."), cx);
+                    }
+                    Err(e) => return this.say(format!("Could not open {name}: {}", e.0), cx),
+                };
+                this.finish_markup(cx);
+                let Some(document) = this.document.clone() else { return };
+                let at = at.min(document.page_count());
+                if this.change_pages(document.insert_pages(&other, at), cx) {
+                    this.picked.pages = (at..at + other.page_count()).collect();
+                    this.picked.anchor = at;
+                    this.go_to(at, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    // What is shown
+
+    /// The button below the last page.
+    pub(super) fn draw_add(&self, t: Theme, cx: &mut Context<Self>) -> Div {
+        div().absolute().top(px(self.thumb_top(self.sizes.len()) + 10.0)).left_0().w_full().flex().justify_center().child(
+            text_button("add-pages", "Add pages...", false, t).on_click(cx.listener(|this, _, window, cx| {
+                this.add_pages(usize::MAX, window, cx);
+            })),
+        )
+    }
+
+    /// The line where pages would go.
+    pub(super) fn draw_gap(&self, t: Theme) -> Option<Div> {
+        let gap = self.picked.gap?;
+        Some(div().absolute().top(px(self.thumb_top(gap) + 4.0)).left(px(14.0)).right(px(14.0)).h(px(3.0)).rounded(px(1.5)).bg(t.accent))
+    }
+
+    pub(super) fn open_page_menu(&mut self, page: usize, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
+        window.prevent_default();
+        self.picked.active = true;
+        if !self.picked.pages.contains(&page) {
+            self.picked.pages = BTreeSet::from([page]);
+            self.picked.anchor = page;
+        }
+        self.picked.menu = Some(e.position);
+        cx.notify();
+    }
+
+    pub(super) fn close_page_menu(&mut self) -> bool {
+        self.picked.menu.take().is_some()
+    }
+
+    pub(super) fn draw_page_menu(&self, t: Theme, cx: &mut Context<Self>) -> Option<Div> {
+        let at = self.picked.menu?;
+        let pages = self.picked_pages();
+        let (first, last) = (*pages.first()?, *pages.last()?);
+        let many = pages.len() > 1;
+        type Action = Box<dyn Fn(&mut Viewer, &mut Window, &mut Context<Viewer>)>;
+        let row = |id: &'static str, name: String, action: Action| {
+            div().id(id).px_2().h(px(28.0)).flex().items_center().rounded(px(5.0)).hover(|s| s.bg(t.hover)).child(name).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    this.close_page_menu();
+                    action(this, window, cx);
+                    cx.notify();
+                },
+            ))
+        };
+        const SIZE: (f32, f32) = (200.0, 170.0);
+        let x = (f32::from(at.x) - self.corner.0).min(self.content.0 - SIZE.0 - 8.0).max(4.0);
+        let y = (f32::from(at.y) - self.corner.1).min(self.content.1 - SIZE.1 - 8.0).max(4.0);
+        let delete = if many { format!("Delete {} pages", pages.len()) } else { "Delete page".into() };
+        Some(
+            div()
+                .absolute()
+                .left(px(x))
+                .top(px(y))
+                .w(px(SIZE.0))
+                .p(px(5.0))
+                .flex()
+                .flex_col()
+                .rounded(px(8.0))
+                .bg(t.panel)
+                .border_1()
+                .border_color(t.line)
+                .shadow_lg()
+                .occlude()
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    this.close_page_menu();
+                    cx.notify();
+                }))
+                .child(row("turn-right", "Rotate right".into(), Box::new(|this, _, cx| this.rotate_picked(1, cx))))
+                .child(row("turn-left", "Rotate left".into(), Box::new(|this, _, cx| this.rotate_picked(-1, cx))))
+                .child(row("add-before", "Add pages before...".into(), Box::new(move |this, w, cx| this.add_pages(first, w, cx))))
+                .child(row("add-after", "Add pages after...".into(), Box::new(move |this, w, cx| this.add_pages(last + 1, w, cx))))
+                .child(row("delete-pages", delete, Box::new(|this, _, cx| this.delete_picked(cx)))),
+        )
+    }
+}

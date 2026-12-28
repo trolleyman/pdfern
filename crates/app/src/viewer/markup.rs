@@ -123,6 +123,12 @@ impl Markup {
         &self.field
     }
 
+    /// Follows pages to their new places.
+    pub(super) fn renumber(&mut self, to: &HashMap<usize, usize>) {
+        self.known = std::mem::take(&mut self.known).into_iter().filter_map(|(p, a)| Some((*to.get(&p)?, a))).collect();
+        self.chosen = self.chosen.and_then(|(p, id)| Some((*to.get(&p)?, id)));
+    }
+
     pub(super) fn forget(&mut self, page: usize) {
         self.known.remove(&page);
     }
@@ -354,7 +360,7 @@ impl Viewer {
 
     /// The Escape key. Whether there was something to leave.
     pub(super) fn leave_markup(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.form_menu.take().is_some() {
+        if self.form_menu.take().is_some() || self.close_page_menu() {
             cx.notify();
             return true;
         }
@@ -386,6 +392,9 @@ impl Viewer {
         if matches!(self.markup.editing, Some(Editing::Text(..) | Editing::NewText(..) | Editing::NewComment(..) | Editing::Form(..))) {
             // The key was meant for the text.
             return;
+        }
+        if self.markup.chosen.is_none() && self.picked.active {
+            return self.delete_picked(cx);
         }
         let Some((page, a)) = self.chosen().filter(|(_, a)| !a.locked) else { return };
         self.markup.editing = None;

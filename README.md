@@ -2,7 +2,7 @@
 
 A fast, local replacement for Adobe Acrobat, for the desktop and the web. Written in Rust, with its own PDF library.
 
-**Status (28 December 2026): steps 1 to 3 of 9 are finished on Linux.** Step 4 is being worked on.
+**Status (28 December 2026): steps 1 to 3 of 9 are finished on Linux.** Steps 4 and 5 are being reviewed.
 See [what has not been tried](#not-tried-or-missing).
 
 ## Running it
@@ -20,7 +20,7 @@ For the web, run `scripts/build-web-app.sh` (needs the `wasm-bindgen` command, v
 | 2 | Saving PDFs, with undo | Done on Linux |
 | 3 | Marking up: see [below](#step-3-in-parts) | Done on Linux |
 | 4 | Filling in forms (AcroForm; the older XFA format is left out) | Built, being reviewed |
-| 5 | Moving, deleting and rotating pages, appending other PDFs | Not started |
+| 5 | Moving, deleting and rotating pages, appending other PDFs | Built, being reviewed |
 | 6 | OCR, as an optional download | Not started |
 | 7 | Moving text and images around on a page | Not started |
 | 8 | Certificate signatures | Not started; confirmed, comes after step 7 |
@@ -58,6 +58,9 @@ in `scripts/test-desktop.py`, the others were tried once:
   A picture that is opened by itself is saved as a PDF. Poppler draws a cropped and turned picture in the same way.
 - Filling in forms: typing (Tab goes to the next field), ticking boxes, choosing from lists, and undoing that. Fields that
   belong together change together, on every page. Scripts in forms, such as sums, do not run. Poppler shows the saved forms alike.
+- Changing the pages in the sidebar: dragging them to another place, choosing several with Ctrl or Shift, and turning, deleting
+  or adding pages with the right mouse button or the button below the last page. A PDF or picture dropped on the sidebar should be
+  added there too, but that was not tried. Pages that are deleted no longer show, but what they contained can stay in the file.
 - Settings (Ctrl+,): light, dark or system appearance, the zoom on opening, whether the sidebar shows at the start,
   and whether the graphics card is used (Linux)
 - High density screens
@@ -101,7 +104,7 @@ searching have been tried.
 
 - `crates/pdf`: the library. Parsing, decryption, fonts, colour, rendering, and text for selecting and searching
   (`words.rs`), links and bookmarks (`links.rs`), and saving (`save.rs`).
-- `crates/app`: the app. `viewer.rs` is the window, `viewer/edit.rs` undo and saving, `viewer/forms.rs` forms, `field.rs` the text field, `platform.rs` files and printing,
+- `crates/app`: the app. `viewer.rs` is the window, `viewer/edit.rs` undo and saving, `viewer/forms.rs` forms, `viewer/pages.rs` changing pages, `field.rs` the text field, `platform.rs` files and printing,
   `style.rs` colours and buttons, `frame.rs` the window's title bar and edges, `settings.rs` the settings, `bench.rs` the `--bench` option.
 - `crates/bench`: compares rendering with hayro and Poppler.
 - `crates/wasm` and `web`: the earlier plain web viewer, now replaced by `crates/app` and kept only for comparison.

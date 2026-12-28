@@ -46,6 +46,19 @@ pub(super) struct Opening {
     pub(super) instead_of: Option<Arc<Document>>,
 }
 
+impl Versions {
+    /// Tells documents apart.
+    pub(super) fn file(&self) -> Arc<()> {
+        self.file.clone()
+    }
+}
+
+/// Which pages look different from how they did in another version, or were not in it.
+fn changed_pages(new: &Document, old: &Document) -> Vec<usize> {
+    let came = new.pages_from(old);
+    (0..came.len()).filter(|p| !came[*p].is_some_and(|was| new.same_page_at(*p, old, was))).collect()
+}
+
 impl Viewer {
     pub(super) fn is_modified(&self, cx: &App) -> bool {
         // What is still being typed or drawn would be lost as well.
@@ -142,7 +155,7 @@ impl Viewer {
     /// Shows an older or newer version, and what is different in it.
     fn go_to_version(&mut self, new: Arc<Document>, cx: &mut Context<Self>) -> Option<Arc<Document>> {
         let old = self.show_version(new.clone(), false, cx)?;
-        let mut changed = (0..new.page_count()).filter(|p| !new.same_page(&old, *p));
+        let mut changed = changed_pages(&new, &old).into_iter();
         let seen = self.visible();
         if let Some(first) = changed.next()
             && !seen.contains(&first)
@@ -165,9 +178,20 @@ impl Viewer {
     /// Shows another version of the same document, and returns the one shown before. `going_on` if more are to follow soon.
     fn show_version(&mut self, new: Arc<Document>, going_on: bool, cx: &mut Context<Self>) -> Option<Arc<Document>> {
         let old = self.document.replace(new.clone())?;
-        let changed: Vec<usize> = (0..new.page_count()).filter(|p| !new.same_page(&old, *p)).collect();
-        let page = self.page_at(self.scroll.1);
-        let above = (self.scroll.1 - self.top(page)) / self.zoom;
+        let changed = changed_pages(&new, &old);
+        let mut page = self.page_at(self.scroll.1);
+        let mut above = (self.scroll.1 - self.top(page)) / self.zoom;
+        let came = new.pages_from(&old);
+        if came.len() != old.page_count() || came.iter().enumerate().any(|(i, was)| *was != Some(i)) {
+            self.renumber(&came);
+            // The page in view stays there, or if it is gone, the next one comes.
+            let now = |was: usize| came.iter().position(|c| *c == Some(was));
+            let stays = now(page).or_else(|| {
+                above = 0.0;
+                (page + 1..old.page_count()).find_map(now).or_else(|| (0..page).rev().find_map(now))
+            });
+            page = stays.unwrap_or(0);
+        }
 
         self.failed.clear();
         self.edits += 1;
@@ -186,7 +210,7 @@ impl Viewer {
         self.pending.clear();
         for page in &changed {
             // Otherwise the old picture stays until there is a new one.
-            if new.page_size(*page) != old.page_size(*page) {
+            if came[*page].is_none_or(|was| new.page_size(*page) != old.page_size(was)) {
                 let bitmaps = [self.pages.remove(page), self.details.remove(page), self.thumbs.remove(page)];
                 let replaced = self.replaced.remove(page).map(|r| r.0);
                 self.retired.extend(bitmaps.into_iter().flatten().chain(replaced).map(|b| b.image));
