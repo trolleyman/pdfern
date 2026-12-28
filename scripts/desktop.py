@@ -1,4 +1,4 @@
-"""Runs PDFern in a private, invisible GNOME session and controls it with real mouse and keyboard input.
+"""Runs PDFrond in a private, invisible GNOME session and controls it with real mouse and keyboard input.
 
 Used by test-desktop.py. Has to run inside `dbus-run-session`; needs gnome-shell and Python's `gi`.
 """
@@ -13,14 +13,14 @@ KEYS = {"f6": 0xffc3, "ctrl": 0xFFE3, "shift": 0xFFE1, "alt": 0xFFE9, "enter": 0
 
 class Desktop:
     def __init__(self, size="1920x1200"):
-        home = tempfile.mkdtemp(prefix="pdfern-desktop-")
-        self.env = dict(os.environ, WAYLAND_DISPLAY="pdfern-test", XDG_CURRENT_DESKTOP="GNOME",
+        home = tempfile.mkdtemp(prefix="pdfrond-desktop-")
+        self.env = dict(os.environ, WAYLAND_DISPLAY="pdfrond-test", XDG_CURRENT_DESKTOP="GNOME",
                         XDG_SESSION_TYPE="wayland", GSETTINGS_BACKEND="keyfile")
         self.env.pop("DISPLAY", None)
         self.log = open(home + "/log", "w+")
         self.shell = subprocess.Popen(
             ["gnome-shell", "--headless", "--wayland", "--no-x11", "--unsafe-mode", "--virtual-monitor", size + "@60",
-             "--wayland-display", "pdfern-test"], env={**self.env, "WAYLAND_DISPLAY": ""}, stdout=self.log, stderr=self.log)
+             "--wayland-display", "pdfrond-test"], env={**self.env, "WAYLAND_DISPLAY": ""}, stdout=self.log, stderr=self.log)
         self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
         names = ["WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "GSETTINGS_BACKEND"]
         subprocess.run(["dbus-update-activation-environment"] + [f"{n}={self.env[n]}" for n in names], check=True)
@@ -71,7 +71,7 @@ class Desktop:
             const r = w.get_frame_rect();
             return {title: w.title, x: r.x, y: r.y, w: r.width, h: r.height, max: w.get_maximized(), min: w.minimized, focus: w.has_focus()}})""") or []
 
-    def window(self, title="PDFern"):
+    def window(self, title="PDFrond"):
         return next((w for w in self.windows() if title in (w["title"] or "")), None)
 
     def start(self, binary, *args):

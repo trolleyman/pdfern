@@ -1,6 +1,6 @@
 //! Recognising text in pictures of pages, with the engine `ocrs`.
 use ocrs::{ImageSource, OcrEngine, OcrEngineParams, TextItem};
-use pdfern_pdf::{Document, Word};
+use pdfrond_pdf::{Document, Word};
 
 /// What the engine has learned: a model that finds words, and one that reads them.
 pub struct Models([Vec<u8>; 2]);

@@ -7,7 +7,7 @@ use std::fmt::Write;
 use std::sync::Arc;
 
 /// The name of the font of these words, by which they can be told apart.
-pub(crate) const FONT: &str = "PdfernWords";
+pub(crate) const FONT: &str = "PdfrondWords";
 
 /// A word on the displayed page.
 #[derive(Clone, Debug, PartialEq)]

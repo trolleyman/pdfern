@@ -339,7 +339,7 @@ impl Viewer {
     }
 
     pub(super) fn retitle(&self, window: &mut Window) {
-        window.set_window_title(&format!("{} - PDFern", self.name));
+        window.set_window_title(&format!("{} - PDFrond", self.name));
     }
 
     // Not losing changes

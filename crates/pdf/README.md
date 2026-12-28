@@ -1,9 +1,9 @@
-# pdfern-pdf
+# pdfrond-pdf
 
-PDF library behind [PDFern](../../README.md): rendering, text, editing, forms and saving. No C dependencies.
+PDF library behind [PDFrond](../../README.md): rendering, text, editing, forms and saving. No C dependencies.
 
 ```rust
-use pdfern_pdf::Document;
+use pdfrond_pdf::Document;
 
 let document = Document::open(std::fs::read("in.pdf")?)?;
 let page = document.render(0, 2.0)?; // RGBA, 2 pixels per point

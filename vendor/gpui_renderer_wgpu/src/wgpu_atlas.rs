@@ -448,7 +448,7 @@ impl WgpuAtlasTextures {
             .saturating_mul(size.height.0 as usize)
             .saturating_mul(bytes_per_pixel);
 
-        // PDFern: without memory for the texture, leave the picture out rather than spoil the frame.
+        // PDFrond: without memory for the texture, leave the picture out rather than spoil the frame.
         #[cfg(not(target_family = "wasm"))]
         let scopes = [wgpu::ErrorFilter::Validation, wgpu::ErrorFilter::OutOfMemory]
             .map(|filter| self.device.push_error_scope(filter));

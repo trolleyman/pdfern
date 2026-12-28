@@ -1,8 +1,8 @@
-# pdfern-app
+# pdfrond-app
 
-The [PDFern](../../README.md) app for desktop and web, using [GPUI](https://www.gpui.rs).
+The [PDFrond](../../README.md) app for desktop and web, using [GPUI](https://www.gpui.rs).
 
-    cargo run --release -p pdfern-app -- file.pdf
+    cargo run --release -p pdfrond-app -- file.pdf
 
 | File | Contents |
 | --- | --- |
@@ -13,4 +13,4 @@ The [PDFern](../../README.md) app for desktop and web, using [GPUI](https://www.
 | `ocr.rs` | Text recognition |
 | `settings.rs` | Settings |
 
-Web version: `scripts/build-web-app.sh`. Installers: `cargo packager --release -p pdfern-app`.
+Web version: `scripts/build-web-app.sh`. Installers: `cargo packager --release -p pdfrond-app`.

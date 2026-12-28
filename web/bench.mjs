@@ -33,7 +33,7 @@ if (!pdfPath) {
 
 // Runs in the page, as source text.
 async function measure() {
-  const { viewer } = window.pdfern;
+  const { viewer } = window.pdfrond;
   const scroller = document.getElementById("scroller");
   const frame = () => new Promise(requestAnimationFrame);
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -178,7 +178,7 @@ async function serve() {
   return server;
 }
 
-const opened = `(() => { const v = window.pdfern?.viewer; return v?.state === "sharp" ? performance.now() : 0; })()`;
+const opened = `(() => { const v = window.pdfrond?.viewer; return v?.state === "sharp" ? performance.now() : 0; })()`;
 
 async function poll(check, what) {
   for (let i = 0; i < 1500; i++) {

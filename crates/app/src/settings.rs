@@ -120,7 +120,7 @@ mod store {
         } else {
             var("XDG_CONFIG_HOME").or_else(|| Some(var("HOME")?.join(".config")))
         };
-        Some(folder?.join("pdfern/settings"))
+        Some(folder?.join("pdfrond/settings"))
     }
 
     pub fn load() -> Option<String> {

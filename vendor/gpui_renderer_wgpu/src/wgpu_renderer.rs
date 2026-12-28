@@ -265,9 +265,9 @@ pub struct WgpuRenderer {
     max_texture_size: u32,
     is_bgr: bool,
     failed_frame_count: u32,
-    /// PDFern: how many frames in a row were not shown because of errors.
+    /// PDFrond: how many frames in a row were not shown because of errors.
     dropped_frames: u32,
-    /// PDFern: whether the next frame is the first one in another kind of memory, see `recover`.
+    /// PDFrond: whether the next frame is the first one in another kind of memory, see `recover`.
     #[cfg(not(target_family = "wasm"))]
     other_format: Option<wgpu::CompositeAlphaMode>,
     device_errors: Arc<DeviceErrorState>,
@@ -1107,7 +1107,7 @@ impl WgpuRenderer {
             return false;
         }
 
-        // PDFern: the platform moves to another device when this one is given up.
+        // PDFrond: the platform moves to another device when this one is given up.
         #[cfg(not(target_family = "wasm"))]
         if self.context.as_ref().is_some_and(|c| c.borrow().as_ref().is_some_and(|c| c.follow_choice())) {
             self.needs_redraw = true;
@@ -1189,7 +1189,7 @@ impl WgpuRenderer {
             return false;
         }
 
-        // PDFern: a frame with an error has nothing in it. Keep showing the last one, and try again.
+        // PDFrond: a frame with an error has nothing in it. Keep showing the last one, and try again.
         if self.device_errors.current_generation() != self.observed_error_generation {
             drop(frame);
             // Gives the image back, as only so many can be taken.
@@ -2318,7 +2318,7 @@ impl WgpuRenderer {
             self.atlas.clone(),
         )?;
         self.set_subpixel_layout(is_bgr);
-        // PDFern: GNOME keeps the texture of a window while the size and format stay the same, and if that came from the
+        // PDFrond: GNOME keeps the texture of a window while the size and format stay the same, and if that came from the
         // graphics card, it can not take frames that are drawn without it: the window would seem frozen. So the first
         // frame gets another format.
         // Not every system has another one, nor this trouble.

@@ -9,8 +9,8 @@ const utf8 = (ptr, len) => new TextDecoder().decode(bytes(ptr, len));
 const error = () => new Error(utf8(wasm.pdf_error_ptr(), wasm.pdf_error_len()) || "Unknown error");
 
 async function load() {
-  const response = await fetch("pdfern.wasm");
-  if (!response.ok) throw new Error("pdfern.wasm is missing - run web/build.sh");
+  const response = await fetch("pdfrond.wasm");
+  if (!response.ok) throw new Error("pdfrond.wasm is missing - run web/build.sh");
   const { instance } = await WebAssembly.instantiate(await response.arrayBuffer());
   wasm = instance.exports;
   const data = new Uint8Array(await blob.arrayBuffer());

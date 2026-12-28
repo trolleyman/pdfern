@@ -17,7 +17,7 @@ use crate::platform::{self, Chosen};
 use crate::settings::{Acceleration, Appearance, SIDEBAR_WIDTH, SIDEBAR_WIDTHS, Settings, Sidebar, Zoom};
 use crate::style::{Look, Theme, bind, boxed, icon_button, options, text_button, tip};
 use gpui::{prelude::FluentBuilder, *};
-use pdfern_pdf::{Bookmark, Document, Link, PageText, Target};
+use pdfrond_pdf::{Bookmark, Document, Link, PageText, Target};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
@@ -28,7 +28,7 @@ use std::time::Instant;
 use web_time::Instant;
 
 actions!(
-    pdfern,
+    pdfrond,
     [
         Open, Print, Find, FindNext, FindPrevious, CopyText, SelectAll, ZoomIn, ZoomOut, ActualSize, FitWidth, ToggleSidebar,
         LineUp, LineDown, ScrollLeft, ScrollRight, PageUp, PageDown, FirstPage, LastPage, Dismiss, Close, Back, ShowSettings,
@@ -236,7 +236,7 @@ pub struct Viewer {
     failed: HashSet<Job>,
     retired: Vec<Arc<RenderImage>>,
     /// The form fields of pages.
-    fields: HashMap<usize, Arc<Vec<pdfern_pdf::FormField>>>,
+    fields: HashMap<usize, Arc<Vec<pdfrond_pdf::FormField>>>,
     /// The field, by page and number, whose choices are shown.
     form_menu: Option<(usize, usize)>,
     picked: pages::Picked,
@@ -2070,7 +2070,7 @@ impl Viewer {
                 d.child(row("Hardware acceleration", options(Acceleration::ALL, now.acceleration, t, choose)))
             })
             .child(div().flex().child(
-                text_button("about-app", "About PDFern", false, t)
+                text_button("about-app", "About PDFrond", false, t)
                     .on_click(cx.listener(|this, _, window, cx| this.show_about(Some(about::About::App), window, cx))),
             ));
         Self::over_pages().id("settings").on_click(cx.listener(|this, _, window, cx| this.toggle_settings(window, cx))).child(panel)
@@ -2351,9 +2351,9 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &Undo, _, cx| this.undo(cx)))
             .on_action(cx.listener(|this, _: &Redo, _, cx| this.redo(cx)))
             .on_action(cx.listener(|this, _: &Markup, _, cx| this.toggle_markup(cx)))
-            .on_action(cx.listener(|this, _: &Highlight, _, cx| this.pick(Some(markup::Tool::Mark(pdfern_pdf::Mark::Highlight)), cx)))
+            .on_action(cx.listener(|this, _: &Highlight, _, cx| this.pick(Some(markup::Tool::Mark(pdfrond_pdf::Mark::Highlight)), cx)))
             .on_action(cx.listener(|this, _: &TextBox, _, cx| this.pick(Some(markup::Tool::Text), cx)))
-            .on_action(cx.listener(|this, _: &Underline, _, cx| this.pick(Some(markup::Tool::Mark(pdfern_pdf::Mark::Underline)), cx)))
+            .on_action(cx.listener(|this, _: &Underline, _, cx| this.pick(Some(markup::Tool::Mark(pdfrond_pdf::Mark::Underline)), cx)))
             .on_action(cx.listener(|this, _: &PastePicture, _, cx| this.paste(cx)))
             .on_action(cx.listener(|this, _: &Remove, _, cx| this.remove_chosen(cx)))
             .on_action(cx.listener(|this, _: &RotateRight, _, cx| this.rotate(1, cx)))

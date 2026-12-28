@@ -1,6 +1,6 @@
 # The plan
 
-What is done, what comes next, and why things are the way they are. For what PDFern is, see [README.md](README.md).
+What is done, what comes next, and why things are the way they are. For what PDFrond is, see [README.md](README.md).
 
 **Status (28 December 2026): steps 1 to 8 of 10 are finished on Linux.** Step 9 is being worked on.
 
@@ -67,7 +67,7 @@ in `scripts/test-desktop.py`, the others were tried once:
 - Settings (Ctrl+,): light, dark or system appearance, the zoom on opening, whether the sidebar shows at the start,
   and whether the graphics card is used (Linux)
 - High density screens
-- A full graphics card: PDFern goes on drawing with the processor. Tried on a card that was full.
+- A full graphics card: PDFrond goes on drawing with the processor. Tried on a card that was full.
 
 Saving was tried on the 1,967 test PDFs whose last page can be rotated: all but one read back the same, and Poppler reads them.
 
@@ -117,14 +117,14 @@ searching have been tried.
 ## Releasing
 
 Push a tag like `v0.1.0`. GitHub Actions then makes the installers and a draft release, and puts the web version on GitHub Pages,
-which trolleyman.org shows at `/pdfern/`. The draft has to be published by hand.
+which trolleyman.org shows at `/pdfrond/`. The draft has to be published by hand.
 
 ## Testing
 
 - `scripts/licences.py` writes the licences that the About panel shows. To be run when dependencies change.
-- `cargo test -p pdfern-pdf` and `cargo test -p pdfern-app`
+- `cargo test -p pdfrond-pdf` and `cargo test -p pdfrond-app`
 - `scripts/test-desktop.py` drives the desktop app in a private GNOME session (`scripts/desktop.py`).
-- `cargo run --release -p pdfern-bench -- corpus corpus` renders the 2,031 test PDFs and compares them.
+- `cargo run --release -p pdfrond-bench -- corpus corpus` renders the 2,031 test PDFs and compares them.
 - `scripts/bench-desktop.sh <binary> <file.pdf>` measures scrolling. On a 1,000 page file a frame takes about 2 ms
   (RTX 5080), and memory stays below 500 MB.
 

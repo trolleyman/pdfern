@@ -150,7 +150,7 @@ impl Viewer {
         self.picked.pages.iter().copied().filter(|p| *p < self.sizes.len()).collect()
     }
 
-    fn change_pages(&mut self, new: Result<Document, pdfern_pdf::Error>, cx: &mut Context<Self>) -> bool {
+    fn change_pages(&mut self, new: Result<Document, pdfrond_pdf::Error>, cx: &mut Context<Self>) -> bool {
         match new {
             Ok(new) => {
                 self.edit(new, cx);

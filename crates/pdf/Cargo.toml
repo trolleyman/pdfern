@@ -1,10 +1,10 @@
 [package]
-name = "pdfern-pdf"
+name = "pdfrond-pdf"
 version = "0.1.0"
 edition = "2024"
 description = "PDF library: rendering, text, editing, forms and saving"
 license = "MIT"
-repository = "https://github.com/trolleyman/pdfern"
+repository = "https://github.com/trolleyman/pdfrond"
 
 [dependencies]
 aes = "0.8"

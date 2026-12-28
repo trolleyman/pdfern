@@ -1,15 +1,15 @@
 #!/usr/bin/python3
-"""Writes the licences of everything PDFern contains to crates/app/assets/licences.txt, which the app shows.
+"""Writes the licences of everything PDFrond contains to crates/app/assets/licences.txt, which the app shows.
 To be run again when dependencies change."""
 import json, os, re, subprocess
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 run = lambda *command: subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=True).stdout
 
-used = set(run("cargo", "tree", "-p", "pdfern-app", "-e", "normal", "--target", "all", "--prefix", "none", "--format", "{p}").split("\n"))
+used = set(run("cargo", "tree", "-p", "pdfrond-app", "-e", "normal", "--target", "all", "--prefix", "none", "--format", "{p}").split("\n"))
 used = {tuple(line.split(" ")[:2]) for line in used if line}
 packages = json.loads(run("cargo", "metadata", "--format-version", "1"))["packages"]
-packages = [p for p in packages if (p["name"], "v" + p["version"]) in used and not p["name"].startswith("pdfern")]
+packages = [p for p in packages if (p["name"], "v" + p["version"]) in used and not p["name"].startswith("pdfrond")]
 
 texts = []
 
@@ -47,7 +47,7 @@ def short(licence):
 
 
 rows = [
-    ("PDFern", "MIT", [add(read("LICENSE"))]),
+    ("PDFrond", "MIT", [add(read("LICENSE"))]),
     ("ocrs models", "CC BY-SA 4.0", [add(read("crates/app/assets/ocr/README.md"))]),
 ]
 borrowed = read("crates/pdf/third_party/README.md")

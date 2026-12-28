@@ -1,13 +1,13 @@
 [package]
-name = "pdfern-app"
+name = "pdfrond-app"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/trolleyman/pdfern"
+repository = "https://github.com/trolleyman/pdfrond"
 description = "Fast, open source, local-first PDF editor for desktop and web"
 
 [[bin]]
-name = "pdfern"
+name = "pdfrond"
 path = "src/main.rs"
 
 [dependencies]
@@ -17,8 +17,8 @@ gpui_platform = { version = "0.3", default-features = false, features = ["font-k
 log = "0.4"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
 ocrs = { version = "0.14", default-features = false, features = ["onnx"] }
-pdfern-pdf = { path = "../pdf" }
-pdfern-sign = { path = "../sign" }
+pdfrond-pdf = { path = "../pdf" }
+pdfrond-sign = { path = "../sign" }
 rten = { version = "0.28", default-features = false, features = ["onnx_format"] }
 unicode-segmentation = "1"
 
@@ -44,20 +44,20 @@ web-time = "1"
 
 # For `cargo packager`, which makes the installers.
 [package.metadata.packager]
-product-name = "PDFern"
-identifier = "org.trolleyman.pdfern"
+product-name = "PDFrond"
+identifier = "org.trolleyman.pdfrond"
 authors = ["trolleyman <trolleyman@users.noreply.github.com>"]
 category = "Productivity"
 license-file = "../../LICENSE"
-before-packaging-command = "cargo build --release -p pdfern-app"
+before-packaging-command = "cargo build --release -p pdfrond-app"
 binaries-dir = "../../target/release"
 out-dir = "../../dist/packages"
-icons = ["assets/app/pdfern-32.png", "assets/app/pdfern-128.png", "assets/app/pdfern-256.png", "assets/app/pdfern-512.png", "assets/app/pdfern.ico"]
+icons = ["assets/app/pdfrond-32.png", "assets/app/pdfrond-128.png", "assets/app/pdfrond-256.png", "assets/app/pdfrond-512.png", "assets/app/pdfrond.ico"]
 resources = [{ src = "assets/ocr/README.md", target = "licences/ocrs-models.md" }]
 file-associations = [{ extensions = ["pdf"], mime-type = "application/pdf", description = "PDF document", role = "editor", name = "PDF" }]
 
 [package.metadata.packager.deb]
-package-name = "pdfern"
+package-name = "pdfrond"
 depends = ["libc6", "libfontconfig1", "libfreetype6", "libxkbcommon0", "libxkbcommon-x11-0", "libxcb1", "libvulkan1", "libwayland-client0"]
 section = "text"
 

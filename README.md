@@ -1,5 +1,5 @@
-<p align="center"><img src="crates/app/assets/app/pdfern.svg" width="112" alt=""></p>
-<h1 align="center">PDFern</h1>
+<p align="center"><img src="crates/app/assets/app/pdfrond.svg" width="112" alt=""></p>
+<h1 align="center">PDFrond</h1>
 
 Fast, open source, local-first PDF editor for desktop and web.
 
@@ -22,12 +22,12 @@ Fast, open source, local-first PDF editor for desktop and web.
 
 ## Installation
 
-Installers for Linux, Windows and macOS are on the [releases page](https://github.com/trolleyman/pdfern/releases). Only Linux and
+Installers for Linux, Windows and macOS are on the [releases page](https://github.com/trolleyman/pdfrond/releases). Only Linux and
 the web version have been tested so far.
 
 To build from source, install [Rust](https://rustup.rs) and run:
 
-    cargo run --release -p pdfern-app -- file.pdf
+    cargo run --release -p pdfrond-app -- file.pdf
 
 Debian and Ubuntu also need `libfontconfig-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev`.
 

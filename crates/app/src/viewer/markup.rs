@@ -1,7 +1,7 @@
 //! Marking up pages: the tools, and choosing, moving, resizing, turning and cropping what is on a page.
 use super::*;
 use std::time::Duration;
-use pdfern_pdf::{Annotation, Change, Kind, LINE, Mark, New, PADDING, Picture, Rgb, Shape};
+use pdfrond_pdf::{Annotation, Change, Kind, LINE, Mark, New, PADDING, Picture, Rgb, Shape};
 
 /// Colours to choose from, in the order of the rainbow. As many of each kind, so that the bar keeps its width.
 type Palette = [Rgb; 7];
@@ -199,7 +199,7 @@ pub(super) fn color(c: Rgb) -> Hsla {
 }
 
 /// What an error means for the user.
-fn failed(e: pdfern_pdf::Error) -> String {
+fn failed(e: pdfrond_pdf::Error) -> String {
     format!("Could not change the page: {}", e.0)
 }
 
@@ -476,14 +476,14 @@ impl Viewer {
     }
 
     /// Starts typing in a field of a form.
-    pub(super) fn type_in(&mut self, page: usize, field: &pdfern_pdf::FormField, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn type_in(&mut self, page: usize, field: &pdfrond_pdf::FormField, window: &mut Window, cx: &mut Context<Self>) {
         self.start_editing(Editing::Form(page, field.id), field.text.clone(), window, cx);
         let (multiline, masked) = match field.input {
-            pdfern_pdf::Input::Text { multiline, password, .. } => (multiline, password),
+            pdfrond_pdf::Input::Text { multiline, password, .. } => (multiline, password),
             _ => (false, false),
         };
         let longest = match field.input {
-            pdfern_pdf::Input::Text { max, .. } => max,
+            pdfrond_pdf::Input::Text { max, .. } => max,
             _ => None,
         };
         let align = field.align;
@@ -523,7 +523,7 @@ impl Viewer {
         match editing {
             Editing::Form(page, id) => {
                 if text != self.markup.was {
-                    self.fill(page, id, pdfern_pdf::Fill::Text(&text), cx);
+                    self.fill(page, id, pdfrond_pdf::Fill::Text(&text), cx);
                 }
                 Some(editing)
             }
@@ -996,7 +996,7 @@ impl Viewer {
         let Some(a) = list.iter().rev().find(|a| a.contains((x, y))) else {
             let fields = self.form_fields(page);
             let field = fields.iter().rev().find(|f| !f.read_only && super::forms::holds(f, (x, y)))?;
-            let typed = matches!(field.input, pdfern_pdf::Input::Text { .. });
+            let typed = matches!(field.input, pdfrond_pdf::Input::Text { .. });
             return Some(if typed { CursorStyle::IBeam } else { CursorStyle::PointingHand });
         };
         Some(match a.kind {
@@ -1074,7 +1074,7 @@ impl Viewer {
                     // Upright while typing, as long as the field is.
                     (w, h) = (h, w);
                 }
-                let multiline = matches!(form.input, pdfern_pdf::Input::Text { multiline: true, .. });
+                let multiline = matches!(form.input, pdfrond_pdf::Input::Text { multiline: true, .. });
                 let size = match form.text_size {
                     s if s > 0.0 && s < h * 1.2 => s,
                     _ if multiline => 12.0_f32.min(h * 0.7),

@@ -1,6 +1,6 @@
 //! Signs whole PDF files, and has Poppler's `pdfsig` check them. Does nothing without it, `openssl` or the corpus.
-use pdfern_pdf::{Document, NewSignature};
-use pdfern_sign::{Identity, Verdict, check};
+use pdfrond_pdf::{Document, NewSignature};
+use pdfrond_sign::{Identity, Verdict, check};
 use std::path::Path;
 use std::process::Command;
 
@@ -12,7 +12,7 @@ fn run(folder: &Path, command: &str) -> Option<String> {
 
 #[test]
 fn others_accept_signed_files() {
-    let folder = std::env::temp_dir().join(format!("pdfern-signed-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("pdfrond-signed-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus");
     let ready = run(&folder, "openssl version").is_some() && Command::new("pdfsig").arg("-v").output().is_ok() && corpus.exists();

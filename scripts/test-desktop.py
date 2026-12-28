@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 """Tests the desktop app with real mouse and keyboard input, in a private and invisible GNOME session.
 
-    cargo build --release -p pdfern-app
+    cargo build --release -p pdfrond-app
     scripts/test-desktop.py [folder for a screenshot of each test]
 
 Needs gnome-shell, dbus-run-session, wl-copy, the `gi` module of the system's Python and the test PDFs. The user's own session, settings and files are not touched.
@@ -9,7 +9,7 @@ Needs gnome-shell, dbus-run-session, wl-copy, the `gi` module of the system's Py
 import os, shutil, struct, subprocess, sys, tempfile, time, zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-APP = os.path.join(os.environ.get("CARGO_TARGET_DIR", ROOT + "/target"), "release/pdfern")
+APP = os.path.join(os.environ.get("CARGO_TARGET_DIR", ROOT + "/target"), "release/pdfrond")
 ORIGINAL = ROOT + "/corpus/pdfjs/tracemonkey.pdf"
 FORM = ROOT + "/corpus/pdfjs/annotation-text-widget.pdf"
 TOOLBAR = 22  # The middle of it.
@@ -17,8 +17,8 @@ TOOLBAR = 22  # The middle of it.
 
 def isolated():
     """Runs this script again with folders of its own."""
-    home = tempfile.mkdtemp(prefix="pdfern-test-")
-    env = dict(os.environ, PDFERN_TEST_HOME=home, GSETTINGS_BACKEND="keyfile")
+    home = tempfile.mkdtemp(prefix="pdfrond-test-")
+    env = dict(os.environ, PDFROND_TEST_HOME=home, GSETTINGS_BACKEND="keyfile")
     for name in ["RUNTIME_DIR", "CONFIG_HOME", "DATA_HOME", "CACHE_HOME", "STATE_HOME"]:
         env["XDG_" + name] = f"{home}/{name}"
         os.mkdir(env["XDG_" + name], 0o700)
@@ -43,11 +43,11 @@ def page_text(path, page, length=200):
 def main():
     from desktop import Desktop
     shots = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else None
-    settings = os.environ["XDG_CONFIG_HOME"] + "/pdfern/settings"
+    settings = os.environ["XDG_CONFIG_HOME"] + "/pdfrond/settings"
     # A copy, since the tests change it.
-    PAPER = shutil.copy(ORIGINAL, os.environ["PDFERN_TEST_HOME"])
+    PAPER = shutil.copy(ORIGINAL, os.environ["PDFROND_TEST_HOME"])
     original = open(PAPER, "rb").read()
-    picture = os.environ["PDFERN_TEST_HOME"] + "/picture.png"
+    picture = os.environ["PDFROND_TEST_HOME"] + "/picture.png"
     row = b"\0" + b"\xc8\x32\x32" * 120
     chunk = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
     with open(picture, "wb") as f:
@@ -230,4 +230,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main() if "PDFERN_TEST_HOME" in os.environ else isolated())
+    sys.exit(main() if "PDFROND_TEST_HOME" in os.environ else isolated())

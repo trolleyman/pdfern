@@ -2,8 +2,8 @@
 use super::markup::{Spot, Tool, lines};
 use super::*;
 use crate::field::FieldEvent;
-use pdfern_pdf::NewSignature;
-use pdfern_sign::{Error, Identity, Verdict, check};
+use pdfrond_pdf::NewSignature;
+use pdfrond_sign::{Error, Identity, Verdict, check};
 
 /// Signing, from the password of the certificate to the place on the page.
 pub(super) enum Certifying {
@@ -52,7 +52,7 @@ fn now() -> u64 {
 
 /// What to say about each signature. Takes a moment, for large files.
 pub(super) fn describe(document: &Document) -> Vec<Signed> {
-    let about = |s: &pdfern_pdf::Signature| {
+    let about = |s: &pdfrond_pdf::Signature| {
         let checked = if s.is_sound { check(&s.contents, &document.signed_parts(s)) } else { None };
         // Someone could sign nothing at all, and seem to have signed everything.
         let Some(checked) = checked else { return "A signature could not be checked.".to_string() };
@@ -247,7 +247,7 @@ impl Viewer {
     pub(super) fn signature_down(&mut self, page: usize, at: Spot, cx: &mut Context<Self>) -> bool {
         let Some(document) = self.document.as_ref().filter(|_| !self.signed.is_empty()) else { return false };
         // Where it is now, as pages can have moved.
-        let here = |s: &pdfern_pdf::Signature| {
+        let here = |s: &pdfrond_pdf::Signature| {
             s.place.is_some_and(|(on, r)| on == page && at.0 >= r[0] && at.0 <= r[2] && at.1 >= r[1] && at.1 <= r[3])
         };
         let Some(signature) = document.signatures().into_iter().find(here) else { return false };

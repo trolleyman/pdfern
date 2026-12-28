@@ -9,4 +9,4 @@ a frame whose drawing was refused. That frame is transparent, so the window vani
 - a picture whose texture can not be created is left out of the frame (`push_texture` in `src/wgpu_atlas.rs`);
 - a frame with an error is not presented, and the last good one stays (`draw` in `src/wgpu_renderer.rs`).
 
-The changes are marked with "PDFern:". Remove this folder once GPUI has a fix of its own.
+The changes are marked with "PDFrond:". Remove this folder once GPUI has a fix of its own.

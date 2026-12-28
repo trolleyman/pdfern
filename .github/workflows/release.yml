@@ -26,14 +26,14 @@ jobs:
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo install cargo-packager --version 0.11.8 --locked
-      - run: cargo packager --release -p pdfern-app --formats ${{ matrix.formats }}
+      - run: cargo packager --release -p pdfrond-app --formats ${{ matrix.formats }}
       - name: An archive for other distributions
         if: matrix.name == 'linux'
         run: |
-          mkdir -p pdfern
+          mkdir -p pdfrond
           dpkg-deb -x dist/packages/*.deb package
-          cp -r package/usr/bin package/usr/share pdfern/
-          tar -czf dist/packages/pdfern-linux-x86_64.tar.gz pdfern
+          cp -r package/usr/bin package/usr/share pdfrond/
+          tar -czf dist/packages/pdfrond-linux-x86_64.tar.gz pdfrond
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.name }}
@@ -56,17 +56,17 @@ jobs:
           version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/version = "\(.*\)"/\1/p')
           cargo install wasm-bindgen-cli --version "$version" --locked
       - run: scripts/build-web-app.sh
-      - run: tar -C dist/web -czf pdfern-web.tar.gz .
+      - run: tar -C dist/web -czf pdfrond-web.tar.gz .
       - uses: actions/upload-artifact@v7
         with:
           name: web
-          path: pdfern-web.tar.gz
+          path: pdfrond-web.tar.gz
       - uses: actions/upload-pages-artifact@v5
         if: startsWith(github.ref, 'refs/tags/')
         with:
           path: dist/web
 
-  # The web version, which trolleyman.org/pdfern/ shows.
+  # The web version, which trolleyman.org/pdfrond/ shows.
   pages:
     if: startsWith(github.ref, 'refs/tags/')
     needs: web
@@ -92,7 +92,7 @@ jobs:
         with:
           path: files
           merge-multiple: true
-      - run: gh release create "$TAG" files/* --draft --title "PDFern $TAG" --generate-notes --repo "$REPOSITORY"
+      - run: gh release create "$TAG" files/* --draft --title "PDFrond $TAG" --generate-notes --repo "$REPOSITORY"
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}

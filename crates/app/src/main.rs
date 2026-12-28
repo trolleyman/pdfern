@@ -1,6 +1,6 @@
-//! PDFern. The same code runs on the desktop and the web.
+//! PDFrond. The same code runs on the desktop and the web.
 //!
-//! Desktop: `pdfern [file.pdf] [--bench]`. Web: `?file=path` opens a file from the same site.
+//! Desktop: `pdfrond [file.pdf] [--bench]`. Web: `?file=path` opens a file from the same site.
 #![cfg_attr(target_family = "wasm", no_main)]
 
 mod bench;
@@ -24,8 +24,8 @@ fn start_app(file: Option<Result<Chosen, SharedString>>, bench: bool, cx: &mut A
     let mut options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(size(px(760.0), px(400.0))),
-        titlebar: Some(TitlebarOptions { title: Some("PDFern".into()), ..Default::default() }),
-        app_id: Some("pdfern".into()),
+        titlebar: Some(TitlebarOptions { title: Some("PDFrond".into()), ..Default::default() }),
+        app_id: Some("pdfrond".into()),
         // Used where the system can draw the title bar. GNOME on Wayland can not, and `frame` does it instead.
         window_decorations: Some(WindowDecorations::Server),
         ..Default::default()
@@ -101,7 +101,7 @@ fn main() {
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(1, 6));
         unsafe { std::env::set_var("RTEN_NUM_THREADS", threads.to_string()) };
     }
-    pdfern_pdf::set_system_fonts(platform::system_font);
+    pdfrond_pdf::set_system_fonts(platform::system_font);
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let bench = args.iter().any(|a| a == "--bench");
     let file = args.iter().find(|a| !a.to_string_lossy().starts_with("--")).map(|p| platform::read(p.as_ref()));

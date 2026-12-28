@@ -32,7 +32,7 @@ pub struct WgpuContext {
 #[derive(Default)]
 pub struct DeviceErrorState {
     lost: AtomicBool,
-    /// PDFern: whether an error since the last look was about memory.
+    /// PDFrond: whether an error since the last look was about memory.
     out_of_memory: AtomicBool,
     last_error: Mutex<(u64, Option<String>)>,
 }
@@ -66,7 +66,7 @@ impl DeviceErrorState {
         self.lost.load(Ordering::Relaxed)
     }
 
-    /// PDFern: treats the device as lost, so that the window gets another one.
+    /// PDFrond: treats the device as lost, so that the window gets another one.
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn give_up(&self) {
         self.lost.store(true, Ordering::Relaxed);
@@ -141,20 +141,20 @@ impl raw_window_handle::HasDisplayHandle for WebDisplaySource {
     }
 }
 
-/// PDFern: whether the graphics card had no memory for us, so that the processor draws instead. Another card is no way
+/// PDFrond: whether the graphics card had no memory for us, so that the processor draws instead. Another card is no way
 /// out, as not every desktop can show its images, and one that can not ends the app.
 #[cfg(not(target_family = "wasm"))]
 static FULL: AtomicBool = AtomicBool::new(false);
 
-/// PDFern: whether the processor can not draw either.
+/// PDFrond: whether the processor can not draw either.
 #[cfg(not(target_family = "wasm"))]
 static NOTHING_ELSE: AtomicBool = AtomicBool::new(false);
 
-/// PDFern: whether to draw without a graphics card, and how often that changed.
+/// PDFrond: whether to draw without a graphics card, and how often that changed.
 #[cfg(not(target_family = "wasm"))]
 static SOFTWARE: Mutex<(bool, u64)> = Mutex::new((false, 0));
 
-/// PDFern: tries a graphics card again that was full.
+/// PDFrond: tries a graphics card again that was full.
 #[cfg(not(target_family = "wasm"))]
 pub fn try_card_again() {
     if FULL.swap(false, Ordering::Relaxed) {
@@ -162,7 +162,7 @@ pub fn try_card_again() {
     }
 }
 
-/// PDFern: chooses between a graphics card and the processor. Windows that are open change over with their next frame.
+/// PDFrond: chooses between a graphics card and the processor. Windows that are open change over with their next frame.
 #[cfg(not(target_family = "wasm"))]
 pub fn draw_with_software(software: bool) {
     let mut now = SOFTWARE.lock();
@@ -179,7 +179,7 @@ pub struct CompositorGpuHint {
 }
 
 impl WgpuContext {
-    /// PDFern: gives up the device if another kind was chosen since.
+    /// PDFrond: gives up the device if another kind was chosen since.
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn follow_choice(&self) -> bool {
         let changed = self.choice != SOFTWARE.lock().1;
@@ -189,7 +189,7 @@ impl WgpuContext {
         changed
     }
 
-    /// PDFern: stops using a graphics card whose memory is full of the data of other programs. `false` if there is
+    /// PDFrond: stops using a graphics card whose memory is full of the data of other programs. `false` if there is
     /// nothing else to use.
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn leave_full_card(&self) -> bool {

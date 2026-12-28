@@ -4298,7 +4298,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "pdfern-app"
+name = "pdfrond-app"
 version = "0.1.0"
 dependencies = [
  "ashpd 0.13.13",
@@ -4312,8 +4312,8 @@ dependencies = [
  "log",
  "memmap2",
  "ocrs",
- "pdfern-pdf",
- "pdfern-sign",
+ "pdfrond-pdf",
+ "pdfrond-sign",
  "raw-window-handle",
  "rten",
  "skrifa 0.50.0",
@@ -4327,15 +4327,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "pdfern-bench"
+name = "pdfrond-bench"
 version = "0.1.0"
 dependencies = [
  "hayro",
- "pdfern-pdf",
+ "pdfrond-pdf",
 ]
 
 [[package]]
-name = "pdfern-pdf"
+name = "pdfrond-pdf"
 version = "0.1.0"
 dependencies = [
  "aes 0.8.4",
@@ -4358,13 +4358,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "pdfern-sign"
+name = "pdfrond-sign"
 version = "0.1.0"
 dependencies = [
  "p12-keystore",
  "p256",
  "p384",
- "pdfern-pdf",
+ "pdfrond-pdf",
  "rsa",
  "sha1",
  "sha2 0.11.3",
@@ -4372,10 +4372,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "pdfern-wasm"
+name = "pdfrond-wasm"
 version = "0.1.0"
 dependencies = [
- "pdfern-pdf",
+ "pdfrond-pdf",
 ]
 
 [[package]]

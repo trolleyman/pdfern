@@ -1,7 +1,7 @@
 //! Choosing any colour, with the mouse or by its number.
 use super::markup::color;
 use super::*;
-use pdfern_pdf::Rgb;
+use pdfrond_pdf::Rgb;
 use std::cell::Cell;
 use std::rc::Rc;
 

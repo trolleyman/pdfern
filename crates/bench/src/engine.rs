@@ -11,7 +11,7 @@ use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_syntax::Pdf;
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{PixmapSettings, RenderCache, RenderSettings};
-use pdfern_pdf::Document;
+use pdfrond_pdf::Document;
 use std::path::Path;
 use std::time::Instant;
 

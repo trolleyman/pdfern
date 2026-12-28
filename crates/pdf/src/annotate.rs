@@ -418,7 +418,7 @@ impl<'a> Edit<'a> {
             ("BBox", numbers(bbox)),
             ("Matrix", Object::Array(Arc::new([cos, sin, -sin, cos, 0.0, 0.0].map(|v| Object::Real((v as f64 * 1e6).round() / 1e6)).to_vec()))),
             ("Resources", Object::Dict(resources.into())),
-            ("PdfernFull", numbers([full.0, full.1])),
+            ("PdfrondFull", numbers([full.0, full.1])),
         ]);
         form.0.extend(extra.into_iter().map(|(k, v)| (k.into(), v)));
         let rect = bounds(shape.corners().map(|p| self.to_page(p)));
@@ -643,7 +643,7 @@ impl<'a> Edit<'a> {
         let (sx, sy) = (full.0 / (unit[2] - unit[0]), full.1 / (unit[3] - unit[1]));
         let content = format!("q {sx:.5} 0 0 {sy:.5} {:.4} {:.4} cm /X Do Q", -unit[0] * sx, -unit[1] * sy);
         let objects = Object::Dict(Arc::new(dict([("X", inner)])));
-        self.draw_box(annotation, &content, dict([("XObject", objects)]), shape, vec![("PdfernUnit", numbers(unit))]);
+        self.draw_box(annotation, &content, dict([("XObject", objects)]), shape, vec![("PdfrondUnit", numbers(unit))]);
     }
 }
 
@@ -1014,7 +1014,7 @@ impl Document {
         // On its side, its width grows with the height of the rectangle.
         let on_side = (angle / 90.0).round() as i32 % 2 == 1;
         shape.size = if on_side { (w * grown.1, h * grown.0) } else { (w * grown.0, h * grown.1) };
-        if let Some([fw, fh]) = self.numbers(form, "PdfernFull")
+        if let Some([fw, fh]) = self.numbers(form, "PdfrondFull")
             && fw > 0.0
             && fh > 0.0
         {
@@ -1257,7 +1257,7 @@ impl Document {
     /// What is shown inside a picture's box, and its extent in its own coordinates.
     fn inner(&self, page: &Page, a: &Dict, rect: [f32; 4]) -> Option<(Object, [f32; 4])> {
         let form = self.normal_appearance(a)?;
-        if let Some(unit) = self.numbers(&form.dict, "PdfernUnit") {
+        if let Some(unit) = self.numbers(&form.dict, "PdfrondUnit") {
             let resources = self.file.get(&form.dict, "Resources");
             let objects = self.file.get(resources.dict()?, "XObject");
             return Some((objects.dict()?.raw("X").clone(), unit));

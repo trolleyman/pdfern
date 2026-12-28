@@ -14,7 +14,7 @@ pub use wgpu_context::*;
 pub use wgpu_renderer::WgpuHeadlessRenderer;
 pub use wgpu_renderer::{GpuContext, WgpuRenderer, WgpuSurfaceConfig};
 
-/// PDFern: tells the app that a picture was left out of a frame, so that it can draw another one later.
+/// PDFrond: tells the app that a picture was left out of a frame, so that it can draw another one later.
 pub mod missing {
     use std::sync::Mutex;
     use std::task::{Poll, Waker};

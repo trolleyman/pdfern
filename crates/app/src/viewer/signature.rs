@@ -2,7 +2,7 @@
 use super::markup::{Spot, lines};
 use super::*;
 use crate::settings::signature as store;
-use pdfern_pdf::{New, Rgb};
+use pdfrond_pdf::{New, Rgb};
 use std::cell::Cell;
 use std::rc::Rc;
 

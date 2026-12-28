@@ -1,10 +1,10 @@
 [package]
-name = "pdfern-sign"
+name = "pdfrond-sign"
 version = "0.1.0"
 edition = "2024"
 description = "Certificate signatures (CMS) from PKCS #12 files"
 license = "MIT"
-repository = "https://github.com/trolleyman/pdfern"
+repository = "https://github.com/trolleyman/pdfrond"
 
 [dependencies]
 p12-keystore = "0.4"
@@ -16,4 +16,4 @@ sha2 = { version = "0.11", features = ["oid"] }
 x509-cert = { version = "0.3", default-features = false }
 
 [dev-dependencies]
-pdfern-pdf = { path = "../pdf" }
+pdfrond-pdf = { path = "../pdf" }

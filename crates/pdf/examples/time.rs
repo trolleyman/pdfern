@@ -3,7 +3,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let scale = args[0].parse().unwrap();
     for path in &args[1..] {
-        let Ok(doc) = pdfern_pdf::Document::open(std::fs::read(path).unwrap()) else { continue };
+        let Ok(doc) = pdfrond_pdf::Document::open(std::fs::read(path).unwrap()) else { continue };
         let mut times: Vec<_> = (0..doc.page_count().min(20))
             .map(|i| {
                 let start = std::time::Instant::now();

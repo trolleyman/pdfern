@@ -1,4 +1,4 @@
-//! What PDFern is and what it contains, and the title of the document.
+//! What PDFrond is and what it contains, and the title of the document.
 use super::*;
 use crate::field::FieldEvent;
 use std::sync::LazyLock;
@@ -14,14 +14,14 @@ pub(super) enum About {
     Title,
 }
 
-/// Something that PDFern contains.
+/// Something that PDFrond contains.
 struct Licence {
     name: &'static str,
     kind: &'static str,
     lines: Vec<&'static str>,
 }
 
-/// Made by `scripts/licences.py`. PDFern itself comes first.
+/// Made by `scripts/licences.py`. PDFrond itself comes first.
 static LICENCES: LazyLock<Vec<Licence>> = LazyLock::new(|| {
     let mut parts = include_str!("../../assets/licences.txt").split("\n\u{c}\n");
     let list = parts.next().unwrap_or_default();
@@ -42,7 +42,7 @@ static LICENCES: LazyLock<Vec<Licence>> = LazyLock::new(|| {
     list.lines().filter_map(read).collect()
 });
 static LOGO: LazyLock<Arc<Image>> =
-    LazyLock::new(|| Arc::new(Image::from_bytes(ImageFormat::Png, include_bytes!("../../assets/app/pdfern-256.png").to_vec())));
+    LazyLock::new(|| Arc::new(Image::from_bytes(ImageFormat::Png, include_bytes!("../../assets/app/pdfrond-256.png").to_vec())));
 
 /// The height of a row in the list of licences.
 const ROW: f32 = 28.0;
@@ -82,7 +82,7 @@ impl Viewer {
         self.show_about(None, window, cx);
     }
 
-    /// Rows of the list: a heading and PDFern, then another heading and everything else.
+    /// Rows of the list: a heading and PDFrond, then another heading and everything else.
     fn draw_licences(&mut self, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let t = Theme::of(window, cx);
         let heading = |text: &'static str| {
@@ -144,7 +144,7 @@ impl Viewer {
                         .child(img(LOGO.clone()).flex_none().size(px(72.0)))
                         .child(
                             div()
-                                .child(div().text_size(px(20.0)).font_weight(FontWeight::SEMIBOLD).child("PDFern"))
+                                .child(div().text_size(px(20.0)).font_weight(FontWeight::SEMIBOLD).child("PDFrond"))
                                 .child(div().text_color(t.faint).child(concat!("Version ", env!("CARGO_PKG_VERSION")))),
                         ),
                 )
@@ -156,7 +156,7 @@ impl Viewer {
                         .child(close("licences", "Licences", false, Some(About::Licences)))
                         .child(
                             text_button("source", "Source code", false, t)
-                                .on_click(|_, _, cx| cx.open_url("https://github.com/trolleyman/pdfern")),
+                                .on_click(|_, _, cx| cx.open_url("https://github.com/trolleyman/pdfrond")),
                         )
                         .child(div().flex_1())
                         .child(close("about-close", "Close", true, None)),

@@ -16,4 +16,4 @@ script; update both places together.
 - Skipped: pdf.js `*.link` files (PDFs hosted elsewhere), PDFium `*.in` templates, and the PDFs that
   hayro's test manifests refer to but do not keep in the repository.
 - The files are untrusted input, and some are deliberately malformed. Only parse them, through
-  `pdfern-bench corpus`, which runs each one in a child process with time and memory limits.
+  `pdfrond-bench corpus`, which runs each one in a child process with time and memory limits.

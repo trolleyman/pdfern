@@ -1,4 +1,4 @@
-//! Test and benchmark harness for pdfern-pdf. See `USAGE`.
+//! Test and benchmark harness for pdfrond-pdf. See `USAGE`.
 
 mod corpus;
 mod engine;
@@ -11,7 +11,7 @@ mod run;
 use std::process::ExitCode;
 
 const USAGE: &str = "\
-usage: pdfern-bench <command>
+usage: pdfrond-bench <command>
 
   gen <pages> <out.pdf>
       Write a synthetic text and vector PDF with varied page sizes.

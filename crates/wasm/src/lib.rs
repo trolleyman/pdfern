@@ -1,4 +1,4 @@
-//! Plain C ABI over `pdfern-pdf` for the web workers. One open document per
+//! Plain C ABI over `pdfrond-pdf` for the web workers. One open document per
 //! WASM instance.
 //!
 //! Functions returning `i32` give 1 on success and 0 on failure, in which case
@@ -6,7 +6,7 @@
 //! buffer is filled in when a panic traps. Result pointers stay valid until
 //! the next call that produces the same kind of result.
 
-use pdfern_pdf::{Document, Rendered};
+use pdfrond_pdf::{Document, Rendered};
 use std::cell::{Cell, RefCell};
 
 #[derive(Default)]

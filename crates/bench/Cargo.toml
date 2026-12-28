@@ -1,12 +1,12 @@
 [package]
-name = "pdfern-bench"
+name = "pdfrond-bench"
 version = "0.1.0"
 edition = "2024"
-description = "Rendering comparison of PDFern with hayro and Poppler"
+description = "Rendering comparison of PDFrond with hayro and Poppler"
 license = "MIT"
-repository = "https://github.com/trolleyman/pdfern"
+repository = "https://github.com/trolleyman/pdfrond"
 
 [dependencies]
-pdfern-pdf = { path = "../pdf" }
-# Reference renderer for comparing output only. Must never become a dependency of pdfern-pdf.
+pdfrond-pdf = { path = "../pdf" }
+# Reference renderer for comparing output only. Must never become a dependency of pdfrond-pdf.
 hayro = "0.10"

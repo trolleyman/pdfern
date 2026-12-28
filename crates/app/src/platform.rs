@@ -1,6 +1,6 @@
 //! Choosing, saving and printing files, which work differently on the desktop and the web.
 use gpui::{App, SharedString, Task, Window};
-use pdfern_pdf::Document;
+use pdfrond_pdf::Document;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -38,7 +38,7 @@ mod desktop {
     use super::*;
     #[cfg(target_os = "linux")]
     use crate::settings::Settings;
-    use pdfern_pdf::{Script, SystemFont, Wanted};
+    use pdfrond_pdf::{Script, SystemFont, Wanted};
     use std::collections::BTreeMap;
     use std::io::{Error, ErrorKind, Write};
     use skrifa::MetadataProvider;
@@ -143,7 +143,7 @@ mod desktop {
         }
         let folder = path.parent().unwrap_or(Path::new("."));
         let mut builder = tempfile::Builder::new();
-        builder.prefix(".pdfern-");
+        builder.prefix(".pdfrond-");
         // What new files get, less what the user does not allow.
         #[cfg(unix)]
         builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));

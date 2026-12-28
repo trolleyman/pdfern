@@ -24,7 +24,7 @@ async function open(blob, name) {
     if (attempt !== latest) return;
     viewer.close();
     count = 0;
-    document.title = "PDFern";
+    document.title = "PDFrond";
     $("name").textContent = name;
     $("message").textContent = `Could not open ${name}. ${e.message}`;
     $("empty").hidden = false;
@@ -34,7 +34,7 @@ async function open(blob, name) {
   }
   if (attempt !== latest) return engine.close();
   count = engine.sizes.length / 2;
-  document.title = `${name} - PDFern`;
+  document.title = `${name} - PDFrond`;
   $("name").textContent = $("name").title = name;
   $("empty").hidden = true;
   $("count").textContent = `of ${count}`;
@@ -131,4 +131,4 @@ if (file) {
   else $("message").textContent = `Could not find ${file}.`;
 }
 
-window.pdfern = { viewer, open }; // for bench.mjs
+window.pdfrond = { viewer, open }; // for bench.mjs

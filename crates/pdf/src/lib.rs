@@ -1,4 +1,4 @@
-//! PDFern's own PDF library: parsing, rendering and text extraction.
+//! PDFrond's own PDF library: parsing, rendering and text extraction.
 
 mod annotate;
 mod color;

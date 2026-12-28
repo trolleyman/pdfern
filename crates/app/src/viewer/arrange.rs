@@ -1,7 +1,7 @@
 //! Moving the text and pictures that are part of a page.
 use super::markup::{Spot, Tool, resize};
 use super::*;
-use pdfern_pdf::{Annotation, ItemKind, Items, Kind, Rework, Shape};
+use pdfrond_pdf::{Annotation, ItemKind, Items, Kind, Rework, Shape};
 
 /// Something of the page that is chosen.
 #[derive(Clone)]

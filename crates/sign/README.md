@@ -1,10 +1,10 @@
-# pdfern-sign
+# pdfrond-sign
 
-Certificate signatures for [PDFern](../../README.md): creates and checks CMS signatures, with RSA, P-256 and P-384 keys from
+Certificate signatures for [PDFrond](../../README.md): creates and checks CMS signatures, with RSA, P-256 and P-384 keys from
 `.p12` and `.pfx` files.
 
 ```rust
-use pdfern_sign::{Identity, check};
+use pdfrond_sign::{Identity, check};
 
 let identity = Identity::open(&std::fs::read("me.p12")?, "password")?;
 let signature = identity.sign(&[b"data"])?;
