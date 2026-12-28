@@ -424,10 +424,11 @@ impl Document {
             match &field.input {
                 Input::Check { on, .. } => {
                     let state = self.on_state(&widget).unwrap_or_else(|| "Yes".into());
-                    if !on || self.shows_state(&widget, &state) {
+                    // One that is off can be blank on purpose, if the file says anything about its looks.
+                    if self.shows_state(&widget, &state) || !on && widget.has("AP") {
                         continue;
                     }
-                    widget.0.insert("AS".into(), Object::Name(state.clone()));
+                    widget.0.insert("AS".into(), Object::Name(if *on { state.clone() } else { "Off".into() }));
                     self.tick_appearance(&mut widget, &state, &mut changes);
                 }
                 input => {
@@ -514,7 +515,12 @@ impl Document {
         out
     }
 
-    fn put_appearance(&self, widget: &mut Dict, state: Option<&str>, content: String, resources: Dict, changes: &mut BTreeMap<u32, Object>) {
+    fn put_appearance(&self, widget: &mut Dict, content: String, resources: Dict, changes: &mut BTreeMap<u32, Object>) {
+        let new = self.appearance(widget, content, resources, changes);
+        widget.0.insert("AP".into(), Object::Dict(Arc::new(dict([("N", new)]))));
+    }
+
+    fn appearance(&self, widget: &Dict, content: String, resources: Dict, changes: &mut BTreeMap<u32, Object>) -> Object {
         let (w, h, matrix) = self.widget_box(widget);
         let form = dict([
             ("Type", name("XObject")),
@@ -525,12 +531,7 @@ impl Document {
         ]);
         let num = self.file.fresh_number();
         changes.insert(num, compressed(form, content.as_bytes()));
-        let new = Object::Ref(num, 0);
-        let normal = match state {
-            Some(state) => Object::Dict(Arc::new(dict([(state, new)]))),
-            None => new,
-        };
-        widget.0.insert("AP".into(), Object::Dict(Arc::new(dict([("N", normal)]))));
+        Object::Ref(num, 0)
     }
 
     /// For boxes that come without a picture of being ticked.
@@ -547,7 +548,10 @@ impl Document {
         } else {
             format!("q {r:.3} {g:.3} {b:.3} RG {:.3} w 1 J 1 j {} m {} l {} l S Q", side * 0.12, at(0.22, 0.5), at(0.42, 0.28), at(0.78, 0.74))
         };
-        self.put_appearance(widget, Some(state), frame + &mark, Dict::default(), changes);
+        let on = self.appearance(widget, frame.clone() + &mark, Dict::default(), changes);
+        let off = self.appearance(widget, frame, Dict::default(), changes);
+        let states = Object::Dict(Arc::new(dict([(state, on), ("Off", off)])));
+        widget.0.insert("AP".into(), Object::Dict(Arc::new(dict([("N", states)]))));
     }
 
     fn text_appearance(&self, widget: &mut Dict, text: &str, picked: &[usize], changes: &mut BTreeMap<u32, Object>) {
@@ -657,7 +661,7 @@ impl Document {
         let font = self.file.fresh_number();
         changes.insert(font, Object::Dict(style.font.into()));
         let fonts = Object::Dict(Arc::new(dict([("F", Object::Ref(font, 0))])));
-        self.put_appearance(widget, None, out, dict([("Font", fonts)]), changes);
+        self.put_appearance(widget, out, dict([("Font", fonts)]), changes);
     }
 
     /// The font of a field is often cut down to what was there before, so a standard one like it is used.
