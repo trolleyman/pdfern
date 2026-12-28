@@ -60,7 +60,7 @@ fn start_app(file: Option<Result<Chosen, SharedString>>, bench: bool, cx: &mut A
     cx.spawn(async move |cx| {
         loop {
             gpui_renderer_wgpu::missing::picture().await;
-            cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+            cx.background_executor().timer(std::time::Duration::from_millis(200)).await;
             cx.update(|cx| cx.refresh_windows());
         }
     })

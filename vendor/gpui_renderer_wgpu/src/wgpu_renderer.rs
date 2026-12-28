@@ -269,7 +269,7 @@ pub struct WgpuRenderer {
     dropped_frames: u32,
     /// PDFern: whether the next frame is the first one in another kind of memory, see `recover`.
     #[cfg(not(target_family = "wasm"))]
-    changes_memory: bool,
+    other_format: Option<wgpu::CompositeAlphaMode>,
     device_errors: Arc<DeviceErrorState>,
     observed_error_generation: u64,
     last_surface_error: Option<String>,
@@ -525,7 +525,7 @@ impl WgpuRenderer {
             failed_frame_count: 0,
             dropped_frames: 0,
             #[cfg(not(target_family = "wasm"))]
-            changes_memory: false,
+            other_format: None,
             device_errors: Arc::clone(context.errors()),
             observed_error_generation: 0,
             last_surface_error: None,
@@ -1146,13 +1146,10 @@ impl WgpuRenderer {
         }
 
         #[cfg(not(target_family = "wasm"))]
-        if self.changes_memory {
-            let mut other = self.surface_config.clone();
-            other.alpha_mode = match other.alpha_mode {
-                wgpu::CompositeAlphaMode::Opaque => wgpu::CompositeAlphaMode::PreMultiplied,
-                _ => wgpu::CompositeAlphaMode::Opaque,
-            };
-            surface.configure(&core.resources.device, &other);
+        let other_format = std::mem::take(&mut self.other_format);
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(alpha_mode) = other_format {
+            surface.configure(&core.resources.device, &wgpu::SurfaceConfiguration { alpha_mode, ..self.surface_config.clone() });
         }
 
         let frame = match surface.get_current_texture() {
@@ -1198,7 +1195,9 @@ impl WgpuRenderer {
             // Gives the image back, as only so many can be taken.
             surface.configure(&core.resources.device, &self.surface_config);
             self.needs_redraw = true;
-            self.dropped_frames += 1;
+            if self.device_errors.take_out_of_memory() {
+                self.dropped_frames += 1;
+            }
             #[cfg(not(target_family = "wasm"))]
             if self.dropped_frames >= 4
                 && let Some(context) = self.context.as_ref().and_then(|c| c.borrow().clone())
@@ -1214,7 +1213,7 @@ impl WgpuRenderer {
         core.resources.queue.present(frame);
         self.dropped_frames = 0;
         #[cfg(not(target_family = "wasm"))]
-        if std::mem::take(&mut self.changes_memory) {
+        if other_format.is_some() {
             surface.configure(&core.resources.device, &self.surface_config);
             self.needs_redraw = true;
         }
@@ -2322,11 +2321,18 @@ impl WgpuRenderer {
         // PDFern: GNOME keeps the texture of a window while the size and format stay the same, and if that came from the
         // graphics card, it can not take frames that are drawn without it: the window would seem frozen. So the first
         // frame gets another format.
-        self.changes_memory = self
-            .context
-            .as_ref()
-            .and_then(|c| c.borrow().as_ref().map(|c| c.adapter.get_info().device_type == wgpu::DeviceType::Cpu))
-            .unwrap_or(false);
+        // Not every system has another one, nor this trouble.
+        self.other_format = self.context.as_ref().and_then(|c| {
+            let context = c.borrow();
+            let adapter = &context.as_ref()?.adapter;
+            let RendererState::Ready { surface, .. } = &self.state else { return None };
+            let modes = surface.get_capabilities(adapter).alpha_modes;
+            let now = self.surface_config.alpha_mode;
+            let other = |m: &wgpu::CompositeAlphaMode| {
+                *m != now && matches!(m, wgpu::CompositeAlphaMode::Opaque | wgpu::CompositeAlphaMode::PreMultiplied)
+            };
+            modes.into_iter().find(other).filter(|_| adapter.get_info().device_type == wgpu::DeviceType::Cpu)
+        });
 
         log::info!("GPU recovery complete");
         Ok(())

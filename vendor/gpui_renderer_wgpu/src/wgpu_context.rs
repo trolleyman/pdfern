@@ -32,6 +32,8 @@ pub struct WgpuContext {
 #[derive(Default)]
 pub struct DeviceErrorState {
     lost: AtomicBool,
+    /// PDFern: whether an error since the last look was about memory.
+    out_of_memory: AtomicBool,
     last_error: Mutex<(u64, Option<String>)>,
 }
 
@@ -49,7 +51,12 @@ impl DeviceErrorState {
         });
         device.on_uncaptured_error(Arc::new({
             let errors = Arc::clone(&errors);
-            move |error| errors.record(error.to_string())
+            move |error| {
+                if matches!(error, wgpu::Error::OutOfMemory { .. }) || error.to_string().contains("memory") {
+                    errors.out_of_memory.store(true, Ordering::Relaxed);
+                }
+                errors.record(error.to_string())
+            }
         }));
         errors
     }
@@ -63,6 +70,10 @@ impl DeviceErrorState {
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn give_up(&self) {
         self.lost.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn take_out_of_memory(&self) -> bool {
+        self.out_of_memory.swap(false, Ordering::Relaxed)
     }
 
     fn record(&self, error: String) {
@@ -135,9 +146,21 @@ impl raw_window_handle::HasDisplayHandle for WebDisplaySource {
 #[cfg(not(target_family = "wasm"))]
 static FULL: AtomicBool = AtomicBool::new(false);
 
+/// PDFern: whether the processor can not draw either.
+#[cfg(not(target_family = "wasm"))]
+static NOTHING_ELSE: AtomicBool = AtomicBool::new(false);
+
 /// PDFern: whether to draw without a graphics card, and how often that changed.
 #[cfg(not(target_family = "wasm"))]
 static SOFTWARE: Mutex<(bool, u64)> = Mutex::new((false, 0));
+
+/// PDFern: tries a graphics card again that was full.
+#[cfg(not(target_family = "wasm"))]
+pub fn try_card_again() {
+    if FULL.swap(false, Ordering::Relaxed) {
+        SOFTWARE.lock().1 += 1;
+    }
+}
 
 /// PDFern: chooses between a graphics card and the processor. Windows that are open change over with their next frame.
 #[cfg(not(target_family = "wasm"))]
@@ -171,11 +194,12 @@ impl WgpuContext {
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn leave_full_card(&self) -> bool {
         let info = self.adapter.get_info();
-        if info.device_type == wgpu::DeviceType::Cpu || FULL.load(Ordering::Relaxed) {
+        if info.device_type == wgpu::DeviceType::Cpu || FULL.load(Ordering::Relaxed) || NOTHING_ELSE.load(Ordering::Relaxed) {
             return false;
         }
         let adapters = gpui::block_on(self.instance.enumerate_adapters(wgpu::Backends::VULKAN));
         if !adapters.iter().any(|a| a.get_info().device_type == wgpu::DeviceType::Cpu) {
+            NOTHING_ELSE.store(true, Ordering::Relaxed);
             return false;
         }
         log::warn!("{} has no memory left, drawing without it", info.name);

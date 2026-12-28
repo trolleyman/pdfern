@@ -19,30 +19,35 @@ pub mod missing {
     use std::sync::Mutex;
     use std::task::{Poll, Waker};
 
-    /// How many pictures in a row were left out.
+    /// Whether a picture was left out of the frame being drawn, and how many frames in a row lacked some.
     #[cfg(not(target_family = "wasm"))]
-    static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    static FRAMES: Mutex<(bool, u32)> = Mutex::new((false, 0));
 
-    #[cfg(not(target_family = "wasm"))]
-    pub(crate) fn none() {
-        COUNT.store(0, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    /// Whether so many were left out that waiting will not help. Then counts from the start again.
+    /// To be called for each frame. Whether so many lacked pictures that waiting will not help.
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn lasts() -> bool {
-        let lasts = COUNT.load(std::sync::atomic::Ordering::Relaxed) >= 8;
+        let mut frames = FRAMES.lock().unwrap();
+        frames.1 = if std::mem::take(&mut frames.0) { frames.1 + 1 } else { 0 };
+        let lasts = frames.1 >= 3;
         if lasts {
-            none();
+            frames.1 = 0;
         }
         lasts
+    }
+
+    static TOTAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    /// How many pictures were left out so far.
+    pub fn total() -> u64 {
+        TOTAL.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     static STATE: Mutex<(bool, Option<Waker>)> = Mutex::new((false, None));
 
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn report() {
-        COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        FRAMES.lock().unwrap().0 = true;
+        TOTAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut state = STATE.lock().unwrap();
         state.0 = true;
         if let Some(waker) = state.1.take() {
