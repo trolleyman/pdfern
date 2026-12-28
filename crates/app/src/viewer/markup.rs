@@ -2265,8 +2265,8 @@ impl Viewer {
     /// The bar of tools at the bottom of the pages, and above it what goes with the one in use.
     pub(super) fn tools(&mut self, t: Theme, cx: &mut Context<Self>) -> Div {
         let room = self.view.1 - 120.0;
-        // The bar beside a text box has the same while that is being typed in.
-        let options = match self.markup.tool.filter(|_| self.markup.draft.is_none()) {
+        // The bar beside what is chosen has the same.
+        let options = match self.markup.tool.filter(|_| self.markup.draft.is_none() && self.markup.chosen.is_none()) {
             Some(tool @ (Tool::Mark(_) | Tool::Comment | Tool::Text | Tool::Draw)) => {
                 let (all, now) = if Markup::is_light(tool) { (LIGHT, self.markup.light) } else { (STRONG, self.markup.strong) };
                 let size = match tool {
@@ -2374,7 +2374,8 @@ impl Viewer {
         let row_at = at.1 + if comment { 120.0 } else { 0.0 };
         let up = row_at > self.view.1 - row_at - 42.0;
         let room = if up { row_at } else { self.view.1 - row_at - 42.0 } - 16.0;
-        let colors = palette.zip(a.as_ref()).filter(|_| !locked).map(|(all, a)| self.colors(all, a.color, true, up, t, cx));
+        let now = self.color_now(true);
+        let colors = palette.zip(a.as_ref()).filter(|_| !locked).map(|(all, a)| self.colors(all, now.unwrap_or(a.color), true, up, t, cx));
         let size = measure.map(|what| self.size_control(what, true, (up, room), t, cx));
         let stack = (!locked && !comment && self.markup.draft.is_none()).then(|| self.stack_control(up, t, cx));
         let row = div().flex().items_center().gap(px(2.0)).when(!locked, |d| {
