@@ -353,6 +353,15 @@ impl Viewer {
         self.picked.pages = pages;
     }
 
+    /// Chooses every page, if the last press was in the sidebar.
+    pub(super) fn pick_all_pages(&mut self) -> bool {
+        if !self.has_picked() {
+            return false;
+        }
+        self.picked.pages = (0..self.sizes.len()).collect();
+        true
+    }
+
     pub(super) fn delete_picked(&mut self, cx: &mut Context<Self>) {
         self.finish_markup(cx);
         let pages = self.picked_pages();

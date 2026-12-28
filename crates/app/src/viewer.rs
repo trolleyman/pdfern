@@ -17,7 +17,7 @@ use crate::field::{Field, FieldEvent, Placed};
 use crate::frame;
 use crate::touch::{self, Hold};
 use crate::platform::{self, Chosen};
-use crate::settings::{Acceleration, Appearance, History, SIDEBAR_WIDTH, SIDEBAR_WIDTHS, Settings, Sidebar, Smooth, Zoom};
+use crate::settings::{Acceleration, Appearance, History, HomeEnd, SIDEBAR_WIDTH, SIDEBAR_WIDTHS, Settings, Sidebar, Smooth, Zoom};
 use crate::style::{Look, Theme, bind, boxed, icon_button, options, text_button, tip};
 use gpui::{prelude::FluentBuilder, *};
 use pdfrond_pdf::{Bookmark, Document, Link, PageText, Target};
@@ -34,7 +34,7 @@ actions!(
     pdfrond,
     [
         Open, Print, Find, FindNext, FindPrevious, CopyText, SelectAll, ZoomIn, ZoomOut, ActualSize, FitWidth, ToggleSidebar,
-        LineUp, LineDown, ScrollLeft, ScrollRight, PageUp, PageDown, FirstPage, LastPage, Dismiss, Close, Back, Forward, ShowSettings,
+        LineUp, LineDown, ScrollLeft, ScrollRight, PageUp, PageDown, FirstPage, LastPage, Dismiss, Close, Back, Forward, Home, End, ToPage, DeleteAnnotations, ShowSettings,
         Highlight, Underline, TextBox, Markup, PastePicture, Remove, Save, SaveAs, Undo, Redo, RotateRight, RotateLeft, Confirm,
         ShowAbout, ShowLicences, ShowSource, ShowDocument, Recognize, AddSignature, SignWithCertificate,
         Bold, Italic, Hide, HideOthers, ShowAll, Minimize, ZoomWindow, FullScreen
@@ -51,14 +51,14 @@ pub fn keys(cx: &App) -> Vec<KeyBinding> {
         "secondary-+" ZoomIn, "secondary--" ZoomOut, "secondary-0" ActualSize, "secondary-1" ActualSize,
         "secondary-2" FitWidth, "f4" ToggleSidebar, "f6" Markup, "secondary-," ShowSettings,
         "secondary-s" Save, "secondary-shift-s" SaveAs, "secondary-]" RotateRight, "secondary-[" RotateLeft,
-        "secondary-b" Bold, "secondary-i" Italic,
+        "secondary-alt-g" ToPage, "secondary-b" Bold, "secondary-i" Italic,
     ];
     #[cfg(not(target_family = "wasm"))]
     keys.extend(bind![None, "secondary-q" Close, "secondary-w" Close, "secondary-t" TextBox]);
     keys.extend(bind![
         Some("Pages"), "secondary-c" CopyText, "secondary-a" SelectAll, "up" LineUp, "down" LineDown,
         "left" ScrollLeft, "right" ScrollRight, "pageup" PageUp, "pagedown" PageDown, "shift-space" PageUp,
-        "space" PageDown, "home" FirstPage, "end" LastPage, "secondary-home" FirstPage, "secondary-end" LastPage,
+        "space" PageDown, "home" Home, "end" End, "secondary-home" FirstPage, "secondary-end" LastPage,
         "escape" Dismiss, "alt-left" Back, "alt-right" Forward, "secondary-z" Undo, "secondary-shift-z" Redo, "secondary-y" Redo, "enter" Confirm,
         "secondary-u" Underline, "secondary-v" PastePicture, "delete" Remove, "backspace" Remove,
     ]);
@@ -1762,7 +1762,7 @@ impl Viewer {
     }
 
     fn draw_zoom_menu(&self, t: Theme, cx: &mut Context<Self>) -> Div {
-        const CHOICES: [f32; 9] = [50.0, 75.0, 100.0, 125.0, 150.0, 200.0, 300.0, 400.0, 800.0];
+        const CHOICES: [f32; 8] = [50.0, 75.0, 125.0, 150.0, 200.0, 300.0, 400.0, 800.0];
         let now = self.zoom / FULL * 100.0;
         let row = |id: ElementId, on: bool| {
             div()
@@ -1777,6 +1777,9 @@ impl Viewer {
                 .child(format!("{percent}%"))
                 .on_click(cx.listener(move |this, _, window, cx| this.choose_zoom(percent, window, cx)))
         });
+        let actual = row("zoom-actual".into(), !self.fit_width && (now - 100.0).abs() < 0.5)
+            .child("Actual size")
+            .on_click(cx.listener(|this, _, window, cx| this.choose_zoom(100.0, window, cx)));
         let fit = row("zoom-fit".into(), self.fit_width).child("Fit width").on_click(cx.listener(|this, _, window, cx| {
             this.fit(cx);
             this.close_zoom_menu(window, cx);
@@ -1804,6 +1807,8 @@ impl Viewer {
             }))
             .child(boxed(&self.zoom_field, t).mb(px(5.0)))
             .child(fit)
+            .child(actual)
+            .child(div().h(px(1.0)).mx_2().my(px(4.0)).flex_none().bg(t.line))
             .children(choices)
     }
 
@@ -2181,10 +2186,6 @@ impl Viewer {
                             icon_button("plus", "Zoom in (Ctrl+=)", look(false), t)
                                 .on_click(cx.listener(|this, _, _, cx| this.zoom_step(true, cx))),
                         ))
-                    .when(wide, |d| d.child(
-                        icon_button("width", "Fit width (Ctrl+2)", look(self.fit_width), t)
-                            .on_click(cx.listener(|this, _, _, cx| this.fit(cx))),
-                    )),
             ))
             .child(
                 group().flex_1().justify_end().child(group()
@@ -2305,8 +2306,8 @@ impl Viewer {
             div().id(name).flex().items_center().child(div().w(px(if small { 112.0 } else { 150.0 })).flex_none().child(name)).child(options.flex_1())
         };
         let now = Settings::of(cx).clone();
-        let (appearance, zoom, sidebar, history, smooth, acceleration) =
-            (change.clone(), change.clone(), change.clone(), change.clone(), change.clone(), change);
+        let (appearance, zoom, sidebar, history, home_end, smooth, acceleration) =
+            (change.clone(), change.clone(), change.clone(), change.clone(), change.clone(), change.clone(), change);
         let panel = div()
             .id("settings-panel")
             .w(px(440.0))
@@ -2336,6 +2337,7 @@ impl Viewer {
             .child(row("Zoom on opening", options(Zoom::ALL, now.zoom, t, move |v, _, cx| zoom(cx, &|s| s.zoom = v))))
             .child(row("Sidebar at start", options(Sidebar::ALL, now.sidebar, t, move |v, _, cx| sidebar(cx, &|s| s.sidebar = v))))
             .child(row("Back and forward", options(History::ALL, now.history, t, move |v, _, cx| history(cx, &|s| s.history = v))))
+            .child(row("Home and End keys", options(HomeEnd::ALL, now.home_end, t, move |v, _, cx| home_end(cx, &|s| s.home_end = v))))
             // macOS smooths by itself.
             .when(!cfg!(target_os = "macos"), |d| {
                 d.child(row("Smooth scrolling", options(Smooth::ALL, now.smooth, t, move |v, _, cx| smooth(cx, &|s| s.smooth = v))))
@@ -2707,7 +2709,18 @@ impl Render for Viewer {
             .on_action(cx.listener(|_, _: &Minimize, window, _| window.minimize_window()))
             .on_action(cx.listener(|_, _: &ZoomWindow, window, _| window.zoom_window()))
             .on_action(cx.listener(|_, _: &FullScreen, window, _| window.toggle_fullscreen()))
+            .on_action(cx.listener(|this, _: &Home, _, cx| this.home_or_end(false, cx)))
+            .on_action(cx.listener(|this, _: &End, _, cx| this.home_or_end(true, cx)))
+            .on_action(cx.listener(|this, _: &ToPage, window, cx| {
+                if this.document.is_some() {
+                    this.page_field.update(cx, |f, cx| f.take_focus(window, cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &DeleteAnnotations, _, cx| this.delete_annotations(cx)))
             .on_action(cx.listener(|this, _: &SelectAll, _, cx| {
+                if this.pick_all_pages() {
+                    return cx.notify();
+                }
                 this.selection = this.sizes.len().checked_sub(1).map(|last| ((0, 0), (last, usize::MAX)));
                 cx.notify();
             }))
@@ -2819,6 +2832,20 @@ impl Render for Viewer {
 }
 
 impl Viewer {
+    /// What the Home and End keys do depends on a setting.
+    fn home_or_end(&mut self, end: bool, cx: &mut Context<Self>) {
+        match Settings::of(cx).home_end {
+            HomeEnd::Document => self.jump(|this| this.nudge(0.0, if end { f32::MAX } else { f32::MIN }, cx)),
+            HomeEnd::Page if !self.sizes.is_empty() => {
+                let page = self.current_page();
+                let bottom = self.top(page) + self.sizes[page].1 * self.zoom + GAP / 2.0 - self.view.1;
+                let to = if end { bottom.max(self.top(page) - GAP / 2.0) } else { self.top(page) - GAP / 2.0 };
+                self.jump(|this| this.nudge(0.0, to - this.scroll.1, cx));
+            }
+            _ => {}
+        }
+    }
+
     fn nudge(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
         self.picked.active = false;
         self.scroll_by(x, y);

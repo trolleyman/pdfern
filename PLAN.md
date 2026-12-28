@@ -45,21 +45,21 @@ In this order. Finished ones are ticked, and removed with the next release.
 
 ## Next
 
-Asked for on 28 December 2026, not started and not in any order yet.
+Asked for on 28 December 2026. Finished ones are ticked.
 
 - [ ] Opacity in the colour picker, everywhere that has it, such as for drawing
-- [ ] The text tool stays on after adding a text box
+- [x] The text tool stays on after adding a text box
 - [ ] Text in several colours: for the selected part, or else for all of the text box
 - [ ] The highlighter where there is no text: draws freely, as wide and see-through as a highlight
-- [ ] Deleting all annotations at once (highlights, comments, text boxes, drawings and so on), from a menu
+- [x] Deleting all annotations at once (highlights, comments, text boxes, drawings and so on), from a menu
 - [ ] Choosing several things, to delete them or change their colour together
 - [ ] A tool to choose things with a rectangle, next to the one for moving. Together with that one, it also chooses what is part of the page.
 - [ ] Moving text of a page takes its highlights, underlines and strike outs along. Otherwise they would mark the wrong words. To be
   confirmed: the other way would be to choose and move those by themselves.
-- [ ] Ctrl+A chooses all pages when one is chosen in the sidebar
-- [ ] A setting so that Home and End do not go to the start and end of the document
-- [ ] Go > To page, as another way to the number in the toolbar
-- [ ] Keys in tooltips look like keys, rather than `(Cmd+F)` as text
+- [x] Ctrl+A chooses all pages when one is chosen in the sidebar
+- [x] A setting so that Home and End do not go to the start and end of the document
+- [x] Go > To page, as another way to the number in the toolbar
+- [x] Keys in tooltips look like keys, rather than `(Cmd+F)` as text
 - [ ] Shapes: rectangles, also with round corners, ovals and maybe more, with a colour and width for the line and a colour for the inside
 - [ ] PowerPoint and Word files: open them as a PDF, drop them in as pages, and add them to the end of one, all as with pictures. By far
   the largest of these, as nothing here can lay out such files yet.

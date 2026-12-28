@@ -81,13 +81,72 @@ pub fn has_icon(name: &str) -> bool {
 
 pub struct Tip(pub SharedString);
 
+/// The keys at the end of a tip, such as `Save (Ctrl+S)`, and what is before them.
+fn split_keys(text: &str) -> (&str, Vec<&str>) {
+    const NAMED: [&str; 13] =
+        ["Ctrl", "Cmd", "Shift", "Alt", "Option", "Enter", "Escape", "Delete", "Del", "Left", "Right", "Home", "End"];
+    let keys = || {
+        let (name, keys) = text.strip_suffix(')')?.rsplit_once(" (")?;
+        // The key itself can be a plus.
+        let mut keys: Vec<&str> = match keys.strip_suffix("++") {
+            Some(first) => first.split('+').chain(["+"]).collect(),
+            None => keys.split('+').collect(),
+        };
+        let last = keys.pop()?;
+        let is_key = NAMED.contains(&last) || last.chars().count() == 1 || last.strip_prefix('F').is_some_and(|n| n.parse::<u8>().is_ok());
+        (is_key && keys.iter().all(|k| NAMED[..5].contains(k))).then(|| (name, keys.into_iter().chain([last]).collect()))
+    };
+    keys().unwrap_or((text, vec![]))
+}
+
+/// What is on the keys of a Mac.
+fn on_key(key: &str) -> String {
+    let symbol = match key {
+        _ if !cfg!(target_os = "macos") => key,
+        "Cmd" => "\u{2318}",
+        "Shift" => "\u{21e7}",
+        "Alt" | "Option" => "\u{2325}",
+        "Ctrl" => "\u{2303}",
+        "Enter" => "\u{21a9}",
+        "Escape" => "esc",
+        "Delete" => "\u{232b}",
+        "Left" => "\u{2190}",
+        "Right" => "\u{2192}",
+        other => other,
+    };
+    symbol.to_string()
+}
+
 impl Render for Tip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::of(window, cx);
+        let (name, keys) = split_keys(&self.0);
+        let cap = |key: &str| {
+            div()
+                .min_w(px(18.0))
+                .h(px(18.0))
+                .px(px(4.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.0))
+                .bg(t.hover)
+                .border_1()
+                // Thicker below, as a key seen from the front.
+                .border_b_2()
+                .border_color(t.line)
+                .text_size(px(11.0))
+                .line_height(px(14.0))
+                .child(on_key(key))
+        };
+        let keys = (!keys.is_empty()).then(|| div().flex().items_center().gap(px(3.0)).children(keys.into_iter().map(cap)));
         div().pt_1().child(
             div()
                 .px_2()
                 .py_1()
+                .flex()
+                .items_center()
+                .gap_2()
                 .rounded_md()
                 .bg(t.panel)
                 .border_1()
@@ -95,7 +154,8 @@ impl Render for Tip {
                 .shadow_md()
                 .text_size(px(12.0))
                 .text_color(t.text)
-                .child(self.0.clone()),
+                .child(SharedString::from(name.to_string()))
+                .children(keys),
         )
     }
 }
@@ -190,7 +250,18 @@ pub fn bind(keys: &str, action: Box<dyn Action>, context: Option<&str>, cx: &App
 
 #[cfg(test)]
 mod tests {
-    use super::keys_here;
+    use super::{keys_here, split_keys};
+
+    #[test]
+    fn keys_at_the_end_of_tips() {
+        assert_eq!(split_keys("Save as (Ctrl+Shift+S)"), ("Save as", vec!["Ctrl", "Shift", "S"]));
+        assert_eq!(split_keys("Zoom out (Ctrl+-)"), ("Zoom out", vec!["Ctrl", "-"]));
+        assert_eq!(split_keys("Zoom in (Ctrl++)"), ("Zoom in", vec!["Ctrl", "+"]));
+        assert_eq!(split_keys("Sidebar (F4)"), ("Sidebar", vec!["F4"]));
+        for other in ["Draw", "/home/a/report (final).pdf", "/home/a/report (copy)", "Notes (Ctrl+Alt)x"] {
+            assert_eq!(split_keys(other), (other, vec![]));
+        }
+    }
 
     #[test]
     fn keys_of_a_mac() {

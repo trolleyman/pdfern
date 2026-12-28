@@ -1453,6 +1453,41 @@ impl Document {
         Ok(edit.done())
     }
 
+    /// A version without anything that was added to its pages, and how many things that were. Links, form fields and attached
+    /// files stay, and so does what the file asks not to change.
+    pub fn remove_annotations(&self) -> Result<(Document, usize), Error> {
+        const KINDS: [&str; 14] = [
+            "Highlight", "Underline", "Squiggly", "StrikeOut", "Text", "FreeText", "Ink", "Stamp", "Square", "Circle", "Line",
+            "Polygon", "PolyLine", "Caret",
+        ];
+        let mut version: Option<Document> = None;
+        let mut count = 0;
+        for page in 0..self.page_count() {
+            let now = version.as_ref().unwrap_or(self);
+            let shown = now.annotations(page);
+            let kept: Vec<usize> = shown.iter().filter(|a| a.locked).map(|a| a.id).collect();
+            let mut edit = Edit::new(now, page)?;
+            let before = edit.annotations.len();
+            let goes = |a: &Object| {
+                let a = now.file.resolve(a);
+                a.dict().is_some_and(|d| {
+                    let kind = now.file.get(d, "Subtype");
+                    // Pop-ups and answers belong to something else.
+                    kind.name().is_some_and(|k| KINDS.contains(&k) || kept.is_empty() && k == "Popup")
+                })
+            };
+            let list = std::mem::take(&mut edit.annotations);
+            edit.annotations = list.into_iter().enumerate().filter(|(id, a)| kept.contains(id) || !goes(a)).map(|(_, a)| a).collect();
+            if edit.annotations.len() == before {
+                continue;
+            }
+            count += shown.len() - kept.len();
+            let new = edit.done();
+            version = Some(new);
+        }
+        version.map(|v| (v, count)).ok_or(Error("there are none".into()))
+    }
+
     /// The strokes of a drawing on the displayed page, and their width.
     fn strokes(&self, page: &Page, a: &Dict) -> (Vec<Vec<(f32, f32)>>, f32) {
         let shown = page_transform(page, 1.0);
@@ -1664,6 +1699,18 @@ mod tests {
         let page = page.change_annotation(0, id, Change::TextSize(12.0)).unwrap();
         let page = Document::open(page.save()).unwrap();
         assert_eq!(page.annotations(0)[id].faces, faces);
+    }
+
+    #[test]
+    fn all_annotations_go_at_once() {
+        let shape = Shape { center: (100.0, 50.0), size: (160.0, 10.0), ..Shape::new([0.0; 4]) };
+        let empty = blank(0);
+        assert!(empty.remove_annotations().is_err());
+        let (page, _) = empty.annotate(0, New::Text { shape, text: "one", faces: &[], size: 10.0, color: RED }).unwrap();
+        let (page, _) = page.annotate(0, New::Comment { at: (50.0, 60.0), text: "two", color: RED }).unwrap();
+        let (cleared, count) = page.remove_annotations().unwrap();
+        assert_eq!((count, cleared.annotations(0).len(), page.annotations(0).len()), (2, 0, 2));
+        assert!(Document::open(cleared.save()).unwrap().annotations(0).is_empty());
     }
 
     #[test]

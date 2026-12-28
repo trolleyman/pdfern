@@ -679,6 +679,23 @@ impl Viewer {
         }
     }
 
+    /// Deletes everything that was added to any page, as one step to undo.
+    pub(super) fn delete_annotations(&mut self, cx: &mut Context<Self>) {
+        self.finish_markup(cx);
+        let Some(document) = self.document.clone() else { return };
+        match document.remove_annotations() {
+            Ok((new, count)) => {
+                self.markup.chosen = None;
+                self.markup.cropping = false;
+                self.drop_float();
+                self.edit(new, cx);
+                let things = if count == 1 { "annotation".into() } else { format!("{count} annotations") };
+                self.say(format!("Deleted {}{things}. Undo brings them back.", if count == 1 { "one " } else { "" }), cx);
+            }
+            Err(_) => self.say("There are no annotations to delete", cx),
+        }
+    }
+
     /// The button for it, also while it is being typed in.
     fn delete_chosen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
@@ -1138,6 +1155,20 @@ impl Viewer {
                 return true;
             }
             Some(Tool::Text) if inside => {
+                if was_editing {
+                    // This press only finished the last one.
+                    self.markup.chosen = None;
+                    return true;
+                }
+                let there = self.annotations(page).iter().rev().find(|a| a.kind == Kind::Text && !a.locked && a.contains((x, y))).cloned();
+                if let Some(a) = there {
+                    self.markup.chosen = Some((page, a.id));
+                    self.edit_text(page, &a, window, cx);
+                    self.press_text(e, window, cx);
+                    self.markup.action = Some(Action::Select);
+                    self.drag = Some(Drag::Markup);
+                    return true;
+                }
                 self.markup.chosen = None;
                 self.markup.action = Some(Action::Text(page, (x, y)));
                 self.drag = Some(Drag::Markup);
@@ -1338,7 +1369,6 @@ impl Viewer {
                 let width = if dragged * self.zoom > 20.0 { dragged } else { 200.0 }.min(w - left).max(30.0);
                 let height = 2.0 * PADDING + self.markup.text_size * LINE;
                 let top = (if dragged * self.zoom > 20.0 { from.1.min(y) } else { from.1 - height / 2.0 }).clamp(0.0, (h - height).max(0.0));
-                self.markup.tool = None;
                 let shape = Shape::new([left, top, left + width, top + height]);
                 let now = Annotation {
                     id: usize::MAX,
@@ -2004,7 +2034,7 @@ impl Viewer {
             .child(tool("text", if cfg!(target_family = "wasm") { "Add a text box" } else { "Add a text box (Ctrl+T)" }, Tool::Text, cx))
             .child(tool("pen", "Draw", Tool::Draw, cx))
             .child(
-                icon_button("picture", "Add a picture (paste one with Ctrl+V)", Look::Normal, t)
+                icon_button("picture", "Add a picture, or paste one (Ctrl+V)", Look::Normal, t)
                     .on_click(cx.listener(|this, _, window, cx| this.insert_picture(window, cx))),
             )
             .child(
@@ -2187,7 +2217,9 @@ pub(super) fn lines(points: impl FnOnce(&dyn Fn(Spot) -> Point<Pixels>) -> Vec<V
         |_, _, _| (),
         move |area, _, window, _| {
             for line in points(&|p| area.origin + point(px(p.0), px(p.1))) {
-                let mut path = PathBuilder::stroke(px(width.max(0.5)));
+                // Round as in the document. Otherwise sharp turns of a thick line stick out far.
+                let round = StrokeOptions { line_width: width.max(0.5), line_cap: LineCap::Round, line_join: LineJoin::Round, ..Default::default() };
+                let mut path = PathBuilder::stroke(px(1.0)).with_style(PathStyle::Stroke(round));
                 let Some(first) = line.first() else { continue };
                 path.move_to(*first);
                 if line.len() == 1 {

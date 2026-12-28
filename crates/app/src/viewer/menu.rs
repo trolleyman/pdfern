@@ -76,6 +76,8 @@ fn menus() -> Menus {
         None,
         e("left", "Back", Place, Back),
         e("right", "Forward", Return, Forward),
+        None,
+        e("page", "To page...", Document, ToPage),
     ];
     let tools = vec![
         e("highlight", "Highlight", Document, Highlight),
@@ -88,6 +90,8 @@ fn menus() -> Menus {
         e("rotate-left", "Rotate page left", Document, RotateLeft),
         None,
         e("scan", "Recognise text in scans", Scans, Recognize),
+        None,
+        e("delete", "Delete all annotations", Document, DeleteAnnotations),
     ];
     let mut help = vec![e("licence", "Licences", Nothing, ShowLicences), e("source", "Source code", Nothing, ShowSource)];
     if !cfg!(target_os = "macos") {
