@@ -2,7 +2,9 @@
 name = "pdfern-bench"
 version = "0.1.0"
 edition = "2024"
+description = "Rendering comparison of PDFern with hayro and Poppler"
 license = "MIT"
+repository = "https://github.com/trolleyman/pdfern"
 
 [dependencies]
 pdfern-pdf = { path = "../pdf" }

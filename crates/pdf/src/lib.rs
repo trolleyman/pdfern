@@ -42,6 +42,14 @@ impl Error {
     }
 }
 
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Error {}
+
 /// A rendered page: opaque RGBA8, row-major, no padding.
 pub struct Rendered {
     pub width: u32,

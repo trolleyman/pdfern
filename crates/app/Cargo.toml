@@ -3,6 +3,7 @@ name = "pdfern-app"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
+repository = "https://github.com/trolleyman/pdfern"
 description = "Fast, open source, local-first PDF editor for desktop and web"
 
 [[bin]]

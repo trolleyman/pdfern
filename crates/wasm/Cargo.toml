@@ -2,7 +2,9 @@
 name = "pdfern-wasm"
 version = "0.1.0"
 edition = "2024"
+description = "Earlier web viewer of PDFern, kept for comparison"
 license = "MIT"
+repository = "https://github.com/trolleyman/pdfern"
 
 [lib]
 crate-type = ["cdylib"]

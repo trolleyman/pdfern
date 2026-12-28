@@ -2,7 +2,9 @@
 name = "pdfern-sign"
 version = "0.1.0"
 edition = "2024"
+description = "Certificate signatures (CMS) from PKCS #12 files"
 license = "MIT"
+repository = "https://github.com/trolleyman/pdfern"
 
 [dependencies]
 p12-keystore = "0.4"

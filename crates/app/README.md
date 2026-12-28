@@ -1,0 +1,16 @@
+# pdfern-app
+
+The [PDFern](../../README.md) app for desktop and web, using [GPUI](https://www.gpui.rs).
+
+    cargo run --release -p pdfern-app -- file.pdf
+
+| File | Contents |
+| --- | --- |
+| `viewer.rs`, `viewer/` | Main window, with a file for each feature |
+| `platform.rs` | Files, printing and fonts, for each system |
+| `field.rs` | Text field |
+| `frame.rs`, `style.rs` | Title bar, colours and buttons |
+| `ocr.rs` | Text recognition |
+| `settings.rs` | Settings |
+
+Web version: `scripts/build-web-app.sh`. Installers: `cargo packager --release -p pdfern-app`.

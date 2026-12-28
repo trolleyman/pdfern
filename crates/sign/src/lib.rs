@@ -41,6 +41,8 @@ impl std::fmt::Display for Error {
     }
 }
 
+impl std::error::Error for Error {}
+
 fn other(e: impl std::fmt::Display) -> Error {
     Error::Other(e.to_string())
 }
