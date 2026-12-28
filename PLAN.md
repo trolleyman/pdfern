@@ -60,6 +60,7 @@ Asked for on 28 December 2026. Finished ones are ticked.
 - [x] A setting so that Home and End do not go to the start and end of the document
 - [x] Go > To page, as another way to the number in the toolbar
 - [x] Keys in tooltips look like keys, rather than `(Cmd+F)` as text
+- [x] Deleting all pages before or after one, from its menu in the sidebar
 - [ ] Shapes: rectangles, also with round corners, ovals and maybe more, with a colour and width for the line and a colour for the inside
 - [ ] PowerPoint and Word files: open them as a PDF, drop them in as pages, and add them to the end of one, all as with pictures. By far
   the largest of these, as nothing here can lay out such files yet.

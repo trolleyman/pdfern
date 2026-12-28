@@ -363,8 +363,11 @@ impl Viewer {
     }
 
     pub(super) fn delete_picked(&mut self, cx: &mut Context<Self>) {
+        self.delete_these(self.picked_pages(), cx);
+    }
+
+    fn delete_these(&mut self, pages: Vec<usize>, cx: &mut Context<Self>) {
         self.finish_markup(cx);
-        let pages = self.picked_pages();
         let Some(document) = self.document.clone().filter(|_| !pages.is_empty()) else { return };
         if self.change_pages(document.delete_pages(&pages), cx) {
             // The next page is chosen, so that several can be deleted one by one.
@@ -601,16 +604,19 @@ impl Viewer {
         let (first, last) = (*pages.first()?, *pages.last()?);
         let many = pages.len() > 1;
         type Action = Box<dyn Fn(&mut Viewer, &mut Window, &mut Context<Viewer>)>;
-        let row = |id: &'static str, icon: &'static str, name: String, action: Action| {
-            div().id(id).px_2().h(px(28.0)).flex().items_center().rounded(px(5.0)).gap_3().hover(|s| s.bg(t.hover)).child(svg().path(icon).size(px(18.0)).flex_none().text_color(t.text)).child(name).on_click(cx.listener(
+        let row = |id: &'static str, icon: &'static str, name: String, can: bool, action: Action| {
+            div().id(id).when(!can, |d| d.opacity(0.4)).px_2().h(px(28.0)).flex().items_center().rounded(px(5.0)).gap_3().when(can, |d| d.hover(|s| s.bg(t.hover))).child(svg().path(icon).size(px(18.0)).flex_none().text_color(t.text)).child(name).on_click(cx.listener(
                 move |this, _, window, cx| {
+                    if !can {
+                        return;
+                    }
                     this.close_page_menu();
                     action(this, window, cx);
                     cx.notify();
                 },
             ))
         };
-        const SIZE: (f32, f32) = (220.0, 170.0);
+        const SIZE: (f32, f32) = (220.0, 235.0);
         let x = (f32::from(at.x) - self.corner.0).min(self.content.0 - SIZE.0 - 8.0).max(4.0);
         let y = (f32::from(at.y) - self.corner.1).min(self.content.1 - SIZE.1 - 8.0).max(4.0);
         let delete = if many { format!("Delete {} pages", pages.len()) } else { "Delete page".into() };
@@ -633,11 +639,16 @@ impl Viewer {
                     this.close_page_menu();
                     cx.notify();
                 }))
-                .child(row("turn-right", "rotate", "Rotate right".into(), Box::new(|this, _, cx| this.rotate_picked(1, cx))))
-                .child(row("turn-left", "rotate-left", "Rotate left".into(), Box::new(|this, _, cx| this.rotate_picked(-1, cx))))
-                .child(row("add-before", "page-before", "Add pages before...".into(), Box::new(move |this, w, cx| this.add_pages(first, w, cx))))
-                .child(row("add-after", "page-after", "Add pages after...".into(), Box::new(move |this, w, cx| this.add_pages(last + 1, w, cx))))
-                .child(row("delete-pages", "delete", delete, Box::new(|this, _, cx| this.delete_picked(cx)))),
+                .child(row("turn-right", "rotate", "Rotate right".into(), true, Box::new(|this, _, cx| this.rotate_picked(1, cx))))
+                .child(row("turn-left", "rotate-left", "Rotate left".into(), true, Box::new(|this, _, cx| this.rotate_picked(-1, cx))))
+                .child(row("add-before", "page-before", "Add pages before...".into(), true, Box::new(move |this, w, cx| this.add_pages(first, w, cx))))
+                .child(row("add-after", "page-after", "Add pages after...".into(), true, Box::new(move |this, w, cx| this.add_pages(last + 1, w, cx))))
+                .child(div().h(px(1.0)).mx_2().my(px(4.0)).flex_none().bg(t.line))
+                .child(row("delete-pages", "delete", delete, true, Box::new(|this, _, cx| this.delete_picked(cx))))
+                .child(row("delete-before", "delete", "Delete pages before".into(), first > 0, Box::new(move |this, _, cx| this.delete_these((0..first).collect(), cx))))
+                .child(row("delete-after", "delete", "Delete pages after".into(), last + 1 < self.sizes.len(), Box::new(move |this, _, cx| {
+                    this.delete_these((last + 1..this.sizes.len()).collect(), cx)
+                }))),
         )
     }
 }
