@@ -3,10 +3,14 @@ use super::*;
 use std::time::Duration;
 use pdfern_pdf::{Annotation, Change, Kind, LINE, Mark, New, PADDING, Picture, Rgb, Shape};
 
-/// For highlights and comments, over text.
-const LIGHT: [Rgb; 5] = [[255, 214, 10], [155, 226, 138], [156, 208, 255], [255, 176, 200], [255, 192, 120]];
-/// For text and lines.
-const STRONG: [Rgb; 5] = [[26, 26, 26], [211, 48, 47], [31, 95, 191], [46, 125, 79], [122, 63, 160]];
+/// Colours to choose from, in the order of the rainbow. As many of each kind, so that the bar keeps its width.
+type Palette = [Rgb; 7];
+/// For highlights and comments, over text: pink, orange, yellow, green, turquoise, blue and purple.
+const LIGHT: Palette =
+    [[255, 176, 200], [255, 192, 120], [255, 214, 10], [155, 226, 138], [140, 226, 216], [156, 208, 255], [208, 184, 255]];
+/// For text and lines: black, red, orange, yellow, green, blue and purple.
+const STRONG: Palette =
+    [[26, 26, 26], [211, 48, 47], [232, 116, 20], [240, 190, 0], [46, 125, 79], [31, 95, 191], [122, 63, 160]];
 /// Looks like the Helvetica that text boxes are saved with, and has the same widths.
 const TEXT_FONT: &str = if cfg!(target_os = "macos") {
     "Helvetica"
@@ -102,7 +106,7 @@ impl Markup {
         Markup {
             open: false,
             tool: None,
-            light: LIGHT[0],
+            light: LIGHT[2],
             strong: STRONG[1],
             lately_light: true,
             picker: None,
@@ -1124,7 +1128,7 @@ impl Viewer {
     }
 
     /// A row of colours to choose from, the last of which can be any.
-    fn colors(all: [Rgb; 5], now: Rgb, chosen: bool, t: Theme, cx: &mut Context<Self>) -> Div {
+    fn colors(all: Palette, now: Rgb, chosen: bool, t: Theme, cx: &mut Context<Self>) -> Div {
         let own = !all.contains(&now);
         let any = div()
             .id("any-color")

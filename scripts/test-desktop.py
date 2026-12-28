@@ -145,7 +145,7 @@ def main():
         d.key("f6")
         w = d.window()
         # The bar with the tools is in the middle of the space beside the sidebar.
-        d.click(*at((200 + w["w"]) / 2 - 115, w["h"] - 35))
+        d.click(*at((200 + w["w"]) / 2 - 140, w["h"] - 35))
         d.click(*at(420, 300))
         d.type("needs a source")
         d.key("escape")
@@ -195,7 +195,7 @@ def main():
         time.sleep(1)
         d.key("f6")
         w = d.window()
-        d.click(*at((200 + w["w"]) / 2 + 55, w["h"] - 35))
+        d.click(*at((200 + w["w"]) / 2 + 30, w["h"] - 35))
         middle = (200 + w["w"]) / 2
         d.drag(at(middle, 165), at(middle, 473))
         d.key("ctrl-s")
