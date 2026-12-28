@@ -65,6 +65,11 @@ impl Shape {
         apply(self.transform().invert().unwrap_or_default(), p)
     }
 
+    /// The other way around.
+    pub fn to_page(&self, p: (f32, f32)) -> (f32, f32) {
+        apply(self.transform(), p)
+    }
+
     pub fn contains(&self, p: (f32, f32)) -> bool {
         let (x, y) = self.to_local(p);
         x.abs() <= self.size.0 / 2.0 && y.abs() <= self.size.1 / 2.0

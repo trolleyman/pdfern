@@ -1,5 +1,6 @@
 //! The main window: page view, thumbnails, search, selection and the toolbar.
 mod edit;
+mod markup;
 
 use crate::bench::Bench;
 use crate::field::{Field, FieldEvent};
@@ -23,7 +24,7 @@ actions!(
     [
         Open, Print, Find, FindNext, FindPrevious, CopyText, SelectAll, ZoomIn, ZoomOut, ActualSize, FitWidth, ToggleSidebar,
         LineUp, LineDown, ScrollLeft, ScrollRight, PageUp, PageDown, FirstPage, LastPage, Dismiss, Close, Back, ShowSettings,
-        Save, SaveAs, Undo, Redo, RotateRight, RotateLeft, Confirm
+        Highlight, Underline, Markup, PastePicture, Remove, Save, SaveAs, Undo, Redo, RotateRight, RotateLeft, Confirm
     ]
 );
 
@@ -35,7 +36,7 @@ pub fn keys(cx: &App) -> Vec<KeyBinding> {
         None, "secondary-o" Open, "secondary-p" Print, "secondary-f" Find, "secondary-g" FindNext,
         "secondary-shift-g" FindPrevious, "f3" FindNext, "shift-f3" FindPrevious, "secondary-=" ZoomIn,
         "secondary-+" ZoomIn, "secondary--" ZoomOut, "secondary-0" ActualSize, "secondary-1" ActualSize,
-        "secondary-2" FitWidth, "f4" ToggleSidebar, "secondary-," ShowSettings,
+        "secondary-2" FitWidth, "f4" ToggleSidebar, "f6" Markup, "secondary-," ShowSettings,
         "secondary-s" Save, "secondary-shift-s" SaveAs, "secondary-]" RotateRight, "secondary-[" RotateLeft,
     ];
     #[cfg(not(target_family = "wasm"))]
@@ -45,6 +46,7 @@ pub fn keys(cx: &App) -> Vec<KeyBinding> {
         "left" ScrollLeft, "right" ScrollRight, "pageup" PageUp, "pagedown" PageDown, "shift-space" PageUp,
         "space" PageDown, "home" FirstPage, "end" LastPage, "secondary-home" FirstPage, "secondary-end" LastPage,
         "escape" Dismiss, "alt-left" Back, "secondary-z" Undo, "secondary-shift-z" Redo, "secondary-y" Redo, "enter" Confirm,
+        "secondary-h" Highlight, "secondary-u" Underline, "secondary-v" PastePicture, "delete" Remove, "backspace" Remove,
     ]);
     keys
 }
@@ -75,6 +77,8 @@ struct Bitmap {
     /// The part of the page shown, in pixels at `scale`: x, y, width, height.
     area: [u32; 4],
     used: u64,
+    /// The number of the edit it shows. An older one is shown until the new one is drawn.
+    edit: u64,
 }
 
 impl Bitmap {
@@ -94,7 +98,8 @@ enum Job {
 
 enum Done {
     Bitmap(Bitmap),
-    Text(PageText, Vec<Link>),
+    /// With the number of the edit it belongs to.
+    Text(PageText, Vec<Link>, u64),
     Failed,
 }
 
@@ -155,12 +160,17 @@ enum Drag {
     SidebarScrollbar(f32),
     /// Changing the width of the sidebar, holding it this far left of its edge.
     SidebarEdge(f32),
+    /// Moving, drawing or changing something on a page.
+    Markup,
 }
 
 pub struct Viewer {
     focus: FocusHandle,
     document: Option<Arc<Document>>,
     versions: edit::Versions,
+    markup: markup::Markup,
+    /// The shape of the mouse over something that can be changed.
+    cursor: Option<CursorStyle>,
     /// What the browser was last told about unsaved changes.
     unsaved: bool,
     name: SharedString,
@@ -188,10 +198,16 @@ pub struct Viewer {
     /// The size of the page area, as of the last frame.
     view: (f32, f32),
     pixels: f32,
+    /// How many edits there were.
+    edits: u64,
+    /// The last edit of each page that has any.
+    edited: HashMap<usize, u64>,
     pages: HashMap<usize, Bitmap>,
     details: HashMap<usize, Bitmap>,
     thumbs: HashMap<usize, Bitmap>,
     texts: HashMap<usize, Arc<PageText>>,
+    /// Pages whose text and links are of an older version.
+    stale_texts: HashSet<usize>,
     pending: HashSet<Job>,
     failed: HashSet<Job>,
     retired: Vec<Arc<RenderImage>>,
@@ -253,7 +269,9 @@ impl Viewer {
         window.on_window_should_close(cx, move |window, cx| {
             this.update(cx, |this, cx| this.may_close(window, cx)).unwrap_or(true)
         });
+        let markup = markup::Markup::new(cx);
         let subscriptions = vec![
+            cx.subscribe_in(markup.field(), window, Self::markup_event),
             cx.subscribe_in(&page_field, window, Self::page_field_event),
             cx.subscribe_in(&zoom_field, window, Self::zoom_field_event),
             cx.subscribe_in(&search_field, window, Self::search_event),
@@ -282,6 +300,11 @@ impl Viewer {
             title_held: false,
             view: (0.0, 0.0),
             pixels: 1.0,
+            edits: 0,
+            edited: HashMap::new(),
+            markup,
+            cursor: None,
+            stale_texts: HashSet::new(),
             pages: HashMap::new(),
             details: HashMap::new(),
             thumbs: HashMap::new(),
@@ -326,7 +349,7 @@ impl Viewer {
     // Opening
 
     fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let chosen = platform::choose(window, cx);
+        let chosen = platform::choose(platform::Files::Documents, window, cx);
         cx.spawn_in(window, async move |this, cx| {
             let chosen = chosen.await;
             let _ = this.update_in(cx, |this, window, cx| match chosen {
@@ -343,6 +366,14 @@ impl Viewer {
         cx.notify();
     }
 
+    /// Opens a file dropped on the window, or adds it to the page if it is a picture.
+    pub fn dropped(&mut self, file: Chosen, window: &mut Window, cx: &mut Context<Self>) {
+        match self.document.is_some().then(|| markup::read_picture(&file.data)).flatten() {
+            Some(picture) => self.place_picture(&picture, cx),
+            None => self.load(file, window, cx),
+        }
+    }
+
     pub fn load(&mut self, file: Chosen, window: &mut Window, cx: &mut Context<Self>) {
         self.unless_modified(edit::After::Open(file), window, cx);
     }
@@ -355,9 +386,16 @@ impl Viewer {
             // Opening takes the data, so keep a copy in case it needs a password.
             let encrypted = data.windows(8).any(|w| w == b"/Encrypt");
             let copy = if encrypted { data.clone() } else { vec![] };
-            let opened = Document::open_with_password(data, &password).map(|document| {
+            let is_pdf = data[..data.len().min(1024)].windows(5).any(|w| w == b"%PDF-");
+            let picture = if is_pdf { None } else { markup::read_picture(&data) };
+            let is_picture = picture.is_some();
+            let opened = match picture {
+                Some(picture) => Document::from_picture(&picture),
+                None => Document::open_with_password(data, &password),
+            };
+            let opened = opened.map(|document| {
                 let bookmarks = document.bookmarks();
-                (document, bookmarks)
+                (document, bookmarks, is_picture)
             });
             (opened, copy, password)
         });
@@ -366,13 +404,13 @@ impl Viewer {
             let _ = this.update_in(cx, |this, window, cx| match result {
                 // Another file was chosen since.
                 _ if this.opening != number => {}
-                Ok((document, bookmarks)) => {
+                Ok((document, bookmarks, picture)) => {
                     this.password = None;
                     let same = match (&this.document, &opening.instead_of) {
                         (Some(a), Some(b)) => Arc::ptr_eq(a, b),
                         (a, b) => a.is_none() && b.is_none(),
                     };
-                    let after = edit::After::Show(Box::new((opening.file, document, bookmarks)));
+                    let after = edit::After::Show(Box::new(edit::Opened { file: opening.file, document, bookmarks, picture }));
                     // The changes there were at the start may go, but not any made since.
                     if same { this.go_on(after, window, cx) } else { this.unless_modified(after, window, cx) }
                 }
@@ -407,24 +445,30 @@ impl Viewer {
         self.widest = self.sizes.iter().map(|s| s.0).fold(0.0, f32::max);
     }
 
-    fn show(&mut self, file: Chosen, document: Document, bookmarks: Vec<Bookmark>, window: &mut Window, cx: &mut Context<Self>) {
+    fn show(&mut self, opened: edit::Opened, window: &mut Window, cx: &mut Context<Self>) {
+        let edit::Opened { file, document, bookmarks, picture } = opened;
         self.name = file.name.into();
         let folder = file.path.as_deref().and_then(platform::folder);
         if folder.is_some() && folder != Settings::of(cx).folder {
             // Not worth a message if it can not be stored.
-            let _ = Settings::change(cx, |s| s.folder = folder);
+            let _ = Settings::change(cx, |s| s.folder = folder.clone());
         }
-        self.path = file.path;
+        // A picture is not where its document is saved.
+        self.path = file.path.filter(|_| !picture);
         self.message = None;
         self.retitle(window);
         self.generation += 1;
         self.lay_out(&document);
         self.document = Some(Arc::new(document));
         self.reset_versions(file.stamp);
+        self.versions.picture = picture.then_some(folder);
+        self.edited.clear();
+        self.reset_markup(cx);
         let bitmaps = self.pages.drain().chain(self.details.drain()).chain(self.thumbs.drain());
         self.retired.extend(bitmaps.map(|(_, b)| b.image));
         self.texts.clear();
         self.links.clear();
+        self.stale_texts.clear();
         self.over_link = None;
         self.pressed_link = None;
         self.history.clear();
@@ -472,6 +516,7 @@ impl Viewer {
     }
 
     fn print(&mut self, cx: &mut Context<Self>) {
+        self.finish_markup(cx);
         let Some(document) = &self.document else { return };
         let done = platform::print(self.name.to_string(), document.clone(), cx);
         cx.spawn(async move |this, cx| {
@@ -727,9 +772,20 @@ impl Viewer {
         (self.thumb_width() / w.max(1.0)).min(self.thumb_width() * THUMB_TALLEST / h.max(1.0)) * self.pixels
     }
 
+    /// The number of the last edit that changed a page.
+    fn edit_of(&self, page: usize) -> u64 {
+        self.edited.get(&page).copied().unwrap_or(0)
+    }
+
+    fn is_ready(&self, page: usize) -> bool {
+        self.pages.get(&page).is_some_and(|b| b.scale == self.page_scale(page) && b.edit == self.edit_of(page))
+    }
+
     fn is_sharp(&self, page: usize) -> bool {
-        self.pages.get(&page).is_some_and(|b| b.scale == self.page_scale(page))
-            && self.detail_area(page).is_none_or(|(scale, area)| self.details.get(&page).is_some_and(|b| covers(b, scale, area)))
+        self.is_ready(page)
+            && self.detail_area(page).is_none_or(|(scale, area)| {
+                self.details.get(&page).is_some_and(|b| b.edit == self.edit_of(page) && covers(b, scale, area))
+            })
     }
 
     pub fn all_sharp(&self) -> bool {
@@ -741,13 +797,13 @@ impl Viewer {
         let Some(document) = self.document.clone() else { return };
         let visible = self.visible();
         let mut jobs: Vec<Job> = vec![];
-        let page_ready = |p: usize| self.pages.get(&p).is_some_and(|b| b.scale == self.page_scale(p));
+        let page_ready = |p: usize| self.is_ready(p);
         jobs.extend(visible.clone().filter(|p| !page_ready(*p)).map(Job::Page));
         jobs.extend(visible.clone().filter(|p| page_ready(*p) && !self.is_sharp(*p)).map(Job::Detail));
-        jobs.extend(visible.clone().filter(|p| !self.texts.contains_key(p)).map(Job::Text));
+        jobs.extend(visible.clone().filter(|p| !self.texts.contains_key(p) || self.stale_texts.contains(p)).map(Job::Text));
         // Until its size is settled, the old thumbnails are shown at the new size.
         if self.sidebar && !matches!(self.drag, Some(Drag::SidebarEdge(_))) {
-            let ready = |p: &usize| self.thumbs.get(p).is_some_and(|b| b.scale == self.thumb_scale(*p));
+            let ready = |p: &usize| self.thumbs.get(p).is_some_and(|b| b.scale == self.thumb_scale(*p) && b.edit == self.edit_of(*p));
             jobs.extend(self.thumb_range.clone().filter(|p| *p < self.sizes.len() && !ready(p)).map(Job::Thumb));
         }
         let next = visible.end..(visible.end + 2).min(self.sizes.len());
@@ -772,9 +828,11 @@ impl Viewer {
                 Job::Detail(p) => self.detail_area(p).map(|(scale, area)| (p, scale, area)),
                 Job::Text(_) => None,
             };
+            let (Job::Page(page) | Job::Thumb(page) | Job::Detail(page) | Job::Text(page)) = job;
+            let edit = self.edit_of(page);
             let task = cx.background_executor().spawn(async move {
                 if let Job::Text(page) = job {
-                    return Done::Text(document.page_text(page), document.links(page));
+                    return Done::Text(document.page_text(page), document.links(page), edit);
                 }
                 let render = || {
                     let (page, scale, area) = bitmap?;
@@ -782,7 +840,7 @@ impl Viewer {
                     // GPUI wants BGRA.
                     r.rgba.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
                     let frame = image::Frame::new(image::RgbaImage::from_raw(r.width, r.height, r.rgba)?);
-                    Some(Bitmap { image: Arc::new(RenderImage::new([frame])), scale, area, used: 0 })
+                    Some(Bitmap { image: Arc::new(RenderImage::new([frame])), scale, area, used: 0, edit })
                 };
                 render().map_or(Done::Failed, Done::Bitmap)
             });
@@ -805,7 +863,12 @@ impl Viewer {
     fn finish(&mut self, job: Job, done: Done) {
         self.clock += 1;
         match (job, done) {
-            (Job::Text(page), Done::Text(text, links)) => {
+            (Job::Text(page), Done::Text(text, links, edit)) => {
+                if edit != self.edit_of(page) {
+                    // It is asked for again.
+                    return;
+                }
+                self.stale_texts.remove(&page);
                 self.links.insert(page, links);
                 self.texts.insert(page, Arc::new(text));
             }
@@ -887,6 +950,8 @@ impl Viewer {
 
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
+        // Otherwise GPUI does the same again afterwards, when a field may have it.
+        window.prevent_default();
         self.mouse = e.position;
         if self.document.is_none() {
             return;
@@ -898,9 +963,10 @@ impl Viewer {
             let grip = if (top..top + height).contains(&y) { y - top } else { height / 2.0 };
             self.drag = Some(Drag::Scrollbar(grip));
             self.drag_scrollbar(y - grip);
-        } else {
+        } else if !self.markup_down(e, window, cx) {
+            let follows = e.click_count == 1 && !e.modifiers.shift && self.markup.tool.is_none();
             self.pressed_link =
-                self.link_at(e.position).filter(|_| e.click_count == 1 && !e.modifiers.shift).map(|l| (l.clone(), e.position));
+                self.link_at(e.position).filter(|_| follows).map(|l| (l.clone(), e.position));
             let (page, x, y) = self.point_on_page(e.position);
             let Some(text) = self.texts.get(&page) else { return };
             let position = (page, text.position(x, y));
@@ -919,15 +985,18 @@ impl Viewer {
         cx.notify();
     }
 
-    fn mouse_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn mouse_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.document.is_none() {
             return;
         }
         self.mouse = e.position;
-        if e.pressed_button.is_none() {
-            self.drag = None;
+        if e.pressed_button.is_none() && self.drag.is_some() {
+            // It was let go where we did not see it.
+            self.pressed_link = None;
+            self.end_drag(window, cx);
         }
         match self.drag {
+            Some(Drag::Markup) => self.markup_move(cx),
             Some(_) => {
                 if let Some((_, start)) = &self.pressed_link {
                     // A slight movement still counts as a click.
@@ -944,8 +1013,10 @@ impl Viewer {
                 let (left, top) = self.local(e.position);
                 let inside = (0.0..self.view.0 - SCROLLBAR).contains(&left) && (0.0..self.view.1).contains(&top);
                 let over = inside && self.texts.get(&page).is_some_and(|t| t.is_over(x, y));
-                let link = if inside { self.link_at(e.position).cloned() } else { None };
-                if over != self.over_text || link != self.over_link {
+                let link = if inside && self.markup.tool.is_none() { self.link_at(e.position).cloned() } else { None };
+                let cursor = if inside { self.markup_cursor() } else { None };
+                if over != self.over_text || link != self.over_link || cursor != self.cursor {
+                    self.cursor = cursor;
                     self.over_text = over;
                     self.over_link = link;
                     cx.notify();
@@ -964,9 +1035,9 @@ impl Viewer {
                     moved.update(cx, |this, cx| this.mouse_move(e, window, cx));
                 }
             });
-            window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
+            window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture && e.button == MouseButton::Left {
-                    this.update(cx, |this, cx| this.end_drag(cx));
+                    this.update(cx, |this, cx| this.end_drag(window, cx));
                 }
             });
         };
@@ -993,14 +1064,16 @@ impl Viewer {
         let _ = (path, window, cx);
         #[cfg(not(target_family = "wasm"))]
         match platform::read(&path) {
-            Ok(file) => self.load(file, window, cx),
+            Ok(file) => self.dropped(file, window, cx),
             Err(e) => self.say(e, cx),
         }
     }
 
-    fn end_drag(&mut self, cx: &mut Context<Self>) {
-        if let Some(Drag::SidebarEdge(_)) = self.drag.take() {
-            self.keep_sidebar_size(cx);
+    fn end_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.drag.take() {
+            Some(Drag::SidebarEdge(_)) => self.keep_sidebar_size(cx),
+            Some(Drag::Markup | Drag::Select(..)) => self.markup_up(window, cx),
+            _ => {}
         }
         if let Some((link, _)) = self.pressed_link.take() {
             self.selection = None;
@@ -1027,7 +1100,7 @@ impl Viewer {
                 }
             }
             Some(Drag::SidebarEdge(grip)) => self.resize_sidebar(f32::from(self.mouse.x) + grip - self.corner.0),
-            None => {}
+            Some(Drag::Markup) | None => {}
         }
     }
 
@@ -1381,7 +1454,7 @@ impl Viewer {
             .children(choices)
     }
 
-    fn draw_page(&mut self, page: usize) -> Div {
+    fn draw_page(&mut self, page: usize, t: Theme) -> Div {
         let (left, top) = self.place(page);
         let (w, h) = (self.sizes[page].0 * self.zoom, self.sizes[page].1 * self.zoom);
         let zoom = self.zoom;
@@ -1414,7 +1487,9 @@ impl Viewer {
         };
         // Until the page is drawn, its thumbnail is better than nothing.
         let whole = self.pages.get_mut(&page).or_else(|| self.thumbs.get_mut(&page)).map(bitmap);
+        // One of an older version may only cover a part.
         let detail = self.details.get_mut(&page).map(bitmap);
+        let markup = self.draw_markup(page, t);
         div()
             .absolute()
             .left(px(left))
@@ -1424,6 +1499,7 @@ impl Viewer {
             .bg(white())
             .shadow_md()
             .child(div().absolute().size_full().overflow_hidden().children(whole).children(detail).children(marks))
+            .children(markup)
     }
 
     fn draw_thumbs(&mut self, t: Theme, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1631,11 +1707,11 @@ impl Viewer {
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
                     )
                     .child(
-                        icon_button("open", "Open a PDF (Ctrl+O)", Look::Normal, t)
+                        icon_button("open", "Open a PDF or picture (Ctrl+O)", Look::Normal, t)
                             .on_click(cx.listener(|this, _, window, cx| this.choose(window, cx))),
                     )
                     .child(
-                        icon_button("save", "Save (Ctrl+S)", able(self.is_modified()), t)
+                        icon_button("save", "Save (Ctrl+S)", able(self.can_save()), t)
                             .on_click(cx.listener(|this, _, window, cx| this.save(false, None, window, cx))),
                     )
                     .child(div().pl_2().min_w_0().truncate().child(self.name.clone()))
@@ -1675,6 +1751,10 @@ impl Viewer {
                     .child(
                         icon_button("redo", "Redo (Ctrl+Shift+Z)", able(self.can_redo()), t)
                             .on_click(cx.listener(|this, _, _, cx| this.redo(cx))),
+                    )
+                    .child(
+                        icon_button("markup", "Mark up (F6)", look(self.markup.open), t)
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_markup(cx))),
                     )
                     .child(
                         icon_button("rotate", "Rotate this page (Ctrl+])", look(false), t)
@@ -1872,7 +1952,7 @@ impl Viewer {
 
     fn draw_pages(&mut self, t: Theme, cx: &mut Context<Self>) -> Div {
         let visible = self.visible();
-        let pages: Vec<Div> = visible.map(|p| self.draw_page(p)).collect();
+        let pages: Vec<Div> = visible.map(|p| self.draw_page(p, t)).collect();
         let bar = self.scrollbar().map(|(top, height)| {
             div()
                 .absolute()
@@ -1891,6 +1971,11 @@ impl Viewer {
             .overflow_hidden()
             .bg(t.desk)
             .map(|d| match () {
+                _ if self.drag == Some(Drag::Markup) => d.cursor(match self.cursor {
+                    Some(CursorStyle::OpenHand) => CursorStyle::ClosedHand,
+                    other => other.unwrap_or(CursorStyle::Arrow),
+                }),
+                _ if self.drag.is_none() && self.cursor.is_some() => d.cursor(self.cursor.unwrap_or(CursorStyle::Arrow)),
                 _ if self.drag.is_none() && self.over_link.is_some() => d.cursor(CursorStyle::PointingHand),
                 _ if self.over_text || matches!(self.drag, Some(Drag::Select(..))) => d.cursor(CursorStyle::IBeam),
                 _ => d,
@@ -1906,6 +1991,9 @@ impl Viewer {
                     this.scroll_by(-f32::from(d.x), -f32::from(d.y));
                 }
                 this.update_drag();
+                if this.drag == Some(Drag::Markup) {
+                    this.markup_move(cx);
+                }
                 cx.notify();
             }))
             .on_pinch(cx.listener(|this, e: &PinchEvent, _, cx| {
@@ -1940,13 +2028,21 @@ impl Viewer {
                 .child(address)
         });
         // The search field is not inside the pages, whose keys would get in the way of typing.
+        // The same goes for text on a page.
+        let typing = self.draw_typing(t);
+        let card = self.card(t, cx);
+        let tools = (self.markup.open && self.document.is_some()).then(|| self.tools(t, cx));
         div()
             .relative()
             .flex_1()
             .h_full()
             .min_w_0()
+            .overflow_hidden()
             .child(pages)
             .children(address)
+            .children(typing)
+            .children(card)
+            .children(tools)
             .when(self.search.open, |d| d.child(self.search_panel(t, cx)))
     }
 }
@@ -2003,7 +2099,8 @@ impl Render for Viewer {
         let message = self.message.clone().map(|m| {
             div()
                 .absolute()
-                .bottom(px(20.0))
+                // Above the tools.
+                .bottom(px(if self.markup.open { 76.0 } else { 20.0 }))
                 .w_full()
                 .flex()
                 .justify_center()
@@ -2054,6 +2151,11 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &SaveAs, window, cx| this.save(true, None, window, cx)))
             .on_action(cx.listener(|this, _: &Undo, _, cx| this.undo(cx)))
             .on_action(cx.listener(|this, _: &Redo, _, cx| this.redo(cx)))
+            .on_action(cx.listener(|this, _: &Markup, _, cx| this.toggle_markup(cx)))
+            .on_action(cx.listener(|this, _: &Highlight, _, cx| this.pick(Some(markup::Tool::Mark(pdfern_pdf::Mark::Highlight)), cx)))
+            .on_action(cx.listener(|this, _: &Underline, _, cx| this.pick(Some(markup::Tool::Mark(pdfern_pdf::Mark::Underline)), cx)))
+            .on_action(cx.listener(|this, _: &PastePicture, _, cx| this.paste(cx)))
+            .on_action(cx.listener(|this, _: &Remove, _, cx| this.remove_chosen(cx)))
             .on_action(cx.listener(|this, _: &RotateRight, _, cx| this.rotate(1, cx)))
             .on_action(cx.listener(|this, _: &RotateLeft, _, cx| this.rotate(-1, cx)))
             .on_action(cx.listener(|this, _: &Confirm, window, cx| this.answer_save(window, cx)))
@@ -2091,6 +2193,9 @@ impl Render for Viewer {
                 }
                 if this.settings_open {
                     return this.toggle_settings(window, cx);
+                }
+                if this.leave_markup(window, cx) {
+                    return;
                 }
                 this.selection = None;
                 this.message = None;

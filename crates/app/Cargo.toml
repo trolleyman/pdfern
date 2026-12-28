@@ -8,7 +8,7 @@ gpui = { version = "0.3", default-features = false, features = ["font-kit", "way
 # Without `multithreaded` the web build works on stable Rust, but renders on the main thread.
 gpui_platform = { version = "0.3", default-features = false, features = ["font-kit", "wayland", "x11"] }
 log = "0.4"
-image = { version = "0.25", default-features = false }
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
 pdfern-pdf = { path = "../pdf" }
 unicode-segmentation = "1"
 

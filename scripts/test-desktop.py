@@ -4,9 +4,9 @@
     cargo build --release -p pdfern-app
     scripts/test-desktop.py [folder for a screenshot of each test]
 
-Needs gnome-shell, dbus-run-session, the `gi` module of the system's Python and the test PDFs. The user's own session, settings and files are not touched.
+Needs gnome-shell, dbus-run-session, wl-copy, the `gi` module of the system's Python and the test PDFs. The user's own session, settings and files are not touched.
 """
-import os, shutil, subprocess, sys, tempfile, time
+import os, shutil, struct, subprocess, sys, tempfile, time, zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 APP = os.path.join(os.environ.get("CARGO_TARGET_DIR", ROOT + "/target"), "release/pdfern-app")
@@ -41,6 +41,12 @@ def main():
     # A copy, since the tests change it.
     PAPER = shutil.copy(ORIGINAL, os.environ["PDFERN_TEST_HOME"])
     original = open(PAPER, "rb").read()
+    picture = os.environ["PDFERN_TEST_HOME"] + "/picture.png"
+    row = b"\0" + b"\xc8\x32\x32" * 120
+    chunk = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    with open(picture, "wb") as f:
+        f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 120, 80, 8, 2, 0, 0, 0))
+                + chunk(b"IDAT", zlib.compress(row * 80)) + chunk(b"IEND", b""))
     d = Desktop()
     failed = []
 
@@ -107,7 +113,7 @@ def main():
         w = d.window()
         # The options are 270 wide and start 70 to the left of the middle.
         left, middle = w["x"] + w["w"] / 2 - 70, w["y"] + 44 + (w["h"] - 44) / 2
-        d.click(left + 270 * 5 / 6, middle - 23)
+        d.click(left + 270 * 5 / 6, middle - 45)
         check("choose dark mode", open(settings).read() if os.path.exists(settings) else "", lambda t: "appearance=dark" in t)
         d.key("escape")
 
@@ -123,8 +129,36 @@ def main():
         saved = open(PAPER, "rb").read()
         check("saving adds to the file", saved.startswith(original) and b"/Rotate 90" in saved[len(original):], True)
 
+        shutil.copy(ORIGINAL, PAPER)
         d.start(APP, PAPER)
+        time.sleep(1.5)
+        d.move(*at(600, 500))
         time.sleep(1)
+        select(1, a, b)
+        d.key("ctrl-h")
+        d.key("f6")
+        w = d.window()
+        # The bar with the tools is in the middle of the space beside the sidebar.
+        d.click(*at((200 + w["w"]) / 2 - 63, w["h"] - 35))
+        d.click(*at(420, 300))
+        d.type("needs a source")
+        d.key("escape")
+        with open(picture, "rb") as f:
+            copy = subprocess.Popen(["wl-copy", "-f", "-t", "image/png"], stdin=f, env=d.env)
+        time.sleep(1)
+        d.key("ctrl-v")
+        time.sleep(1)
+        d.key("ctrl-s")
+        time.sleep(1)
+        copy.kill()
+        marks = open(PAPER, "rb").read()[len(original):]
+        check("highlight a selection", b"/Subtype /Highlight" in marks or b"/Subtype/Highlight" in marks, True)
+        check("add a comment", b"needs a source" in marks, True)
+        check("paste a picture", b"/Stamp" in marks and b"/Image" in marks, True)
+        d.key("delete")
+        d.key("ctrl-s")
+        time.sleep(1)
+        check("remove the picture", len(open(PAPER, "rb").read()) != len(original) + len(marks), True)
         d.key("ctrl-q")
         check("ctrl q closes", d.wait(lambda: d.app.poll() is not None, 5), True)
     finally:

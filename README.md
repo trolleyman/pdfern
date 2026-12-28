@@ -32,13 +32,13 @@ A phone version may come later.
 
 | Part | State |
 | --- | --- |
-| Highlighting (also underline and strike out) | Not started |
-| Comments. The box to type in starts empty, with nothing filled in or suggested. | Not started |
-| Text boxes on the page | Not started |
-| Drawing by hand | Not started |
-| Pasting and inserting pictures, such as screenshots, then moving, resizing, rotating and cropping them | Not started |
+| Highlighting (also underline and strike out) | Done on Linux |
+| Comments. The box to type in starts empty, with nothing filled in or suggested. | Done on Linux |
+| Text boxes on the page | Done on Linux |
+| Drawing by hand | Done on Linux |
+| Pasting and inserting pictures, such as screenshots, then moving, resizing, rotating and cropping them | Done on Linux |
 | Signatures, drawn or from a picture | Not started |
-| Opening a picture in the viewer, and saving it as a PDF | Not started |
+| Opening a picture in the viewer, and saving it as a PDF | Done on Linux |
 
 ### What works
 
@@ -53,6 +53,8 @@ in `scripts/test-desktop.py`, the others were tried once:
 - Choosing the zoom from a list or typing it
 - Printing to a file with the print dialog, also of a PDF with a password. Nothing has been printed on paper.
 - Rotating pages (Ctrl+] and Ctrl+[), undo, redo, saving and saving as. Closing or opening something else asks about changes first.
+- Marking up (F6): highlights, comments, text boxes, drawings and pictures, changing and removing them, and undoing that.
+  A picture that is opened by itself is saved as a PDF. Poppler draws a cropped and turned picture in the same way.
 - Settings (Ctrl+,): light, dark or system appearance, the zoom on opening, whether the sidebar shows at the start,
   and whether the graphics card is used (Linux)
 - High density screens

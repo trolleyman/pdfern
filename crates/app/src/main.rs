@@ -48,7 +48,7 @@ fn start_app(file: Option<Result<Chosen, SharedString>>, bench: bool, cx: &mut A
                 platform::on_drop(move |name, data| {
                     let this = this.clone();
                     let _ = window.clone().update(|window, cx| {
-                        this.update(cx, |v, cx| v.load(Chosen { name, path: None, data, stamp: None }, window, cx))
+                        this.update(cx, |v, cx| v.dropped(Chosen { name, path: None, data, stamp: None }, window, cx))
                     });
                 });
             }

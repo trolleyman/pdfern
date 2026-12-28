@@ -6,6 +6,10 @@ use super::*;
 pub(super) struct Versions {
     undo: Vec<Arc<Document>>,
     redo: Vec<Arc<Document>>,
+    /// The version before a change that is still going on, such as moving something.
+    before: Option<Arc<Document>>,
+    /// The folder, if known, of a picture that was opened as a document.
+    pub(super) picture: Option<Option<PathBuf>>,
     /// The version that is in the file.
     saved: Option<Arc<Document>>,
     /// What the file looked like when it was last read or written here.
@@ -24,7 +28,15 @@ pub(super) enum After {
     Close,
     Open(Chosen),
     /// Shows a file that is already open.
-    Show(Box<(Chosen, Document, Vec<Bookmark>)>),
+    Show(Box<Opened>),
+}
+
+pub(super) struct Opened {
+    pub(super) file: Chosen,
+    pub(super) document: Document,
+    pub(super) bookmarks: Vec<Bookmark>,
+    /// Whether the file is a picture.
+    pub(super) picture: bool,
 }
 
 /// A file being opened.
@@ -36,10 +48,15 @@ pub(super) struct Opening {
 
 impl Viewer {
     pub(super) fn is_modified(&self) -> bool {
-        match (&self.document, &self.versions.saved) {
+        match (self.versions.before.as_ref().or(self.document.as_ref()), &self.versions.saved) {
             (Some(shown), Some(saved)) => !Arc::ptr_eq(shown, saved),
             _ => false,
         }
+    }
+
+    /// Whether there is something to save: changes, or a picture that is not a PDF yet.
+    pub(super) fn can_save(&self) -> bool {
+        self.is_modified() || self.versions.picture.is_some()
     }
 
     pub(super) fn can_undo(&self) -> bool {
@@ -55,27 +72,65 @@ impl Viewer {
         self.versions = Versions { saved: self.document.clone(), stamp, ..Default::default() };
     }
 
-    fn edit(&mut self, new: Document, cx: &mut Context<Self>) {
-        let old = self.show_version(new.into(), cx);
-        self.versions.undo.extend(old);
+    pub(super) fn edit(&mut self, new: Document, cx: &mut Context<Self>) {
+        let before = self.versions.before.take();
+        let old = self.show_version(new.into(), false, cx);
+        self.versions.undo.extend(before.or(old));
         self.versions.redo.clear();
     }
 
+    /// Shows a change that is still going on.
+    pub(super) fn preview(&mut self, new: Document, cx: &mut Context<Self>) {
+        let old = self.show_version(new.into(), true, cx);
+        if self.versions.before.is_none() {
+            self.versions.before = old;
+        }
+    }
+
+    /// The version that a change still going on starts from.
+    pub(super) fn base(&self) -> Option<Arc<Document>> {
+        self.versions.before.clone().or_else(|| self.document.clone())
+    }
+
+    pub(super) fn is_changing(&self) -> bool {
+        self.versions.before.is_some()
+    }
+
+    /// Keeps the change that was going on, as one step to undo.
+    pub(super) fn settle(&mut self, cx: &mut Context<Self>) {
+        let (Some(before), Some(document)) = (self.versions.before.take(), &self.document) else { return };
+        let changed = (0..document.page_count()).filter(|p| !document.same_page(&before, *p));
+        self.stale_texts.extend(changed);
+        self.versions.undo.push(before);
+        self.versions.redo.clear();
+        cx.notify();
+    }
+
+    /// Goes back to before the change that was going on.
+    pub(super) fn abandon(&mut self, cx: &mut Context<Self>) {
+        if let Some(before) = self.versions.before.take() {
+            self.show_version(before, false, cx);
+        }
+    }
+
     pub(super) fn undo(&mut self, cx: &mut Context<Self>) {
+        self.finish_markup(cx);
         if let Some(version) = self.versions.undo.pop() {
-            let old = self.show_version(version, cx);
+            let old = self.show_version(version, false, cx);
             self.versions.redo.extend(old);
         }
     }
 
     pub(super) fn redo(&mut self, cx: &mut Context<Self>) {
+        self.finish_markup(cx);
         if let Some(version) = self.versions.redo.pop() {
-            let old = self.show_version(version, cx);
+            let old = self.show_version(version, false, cx);
             self.versions.undo.extend(old);
         }
     }
 
     pub(super) fn rotate(&mut self, turns: i32, cx: &mut Context<Self>) {
+        self.finish_markup(cx);
         let Some(document) = &self.document else { return };
         match document.rotate_page(self.current_page(), turns) {
             Ok(new) => self.edit(new, cx),
@@ -83,30 +138,43 @@ impl Viewer {
         }
     }
 
-    /// Shows another version of the same document, and returns the one shown before.
-    fn show_version(&mut self, new: Arc<Document>, cx: &mut Context<Self>) -> Option<Arc<Document>> {
+    /// Shows another version of the same document, and returns the one shown before. `going_on` if more are to follow soon.
+    fn show_version(&mut self, new: Arc<Document>, going_on: bool, cx: &mut Context<Self>) -> Option<Arc<Document>> {
         let old = self.document.replace(new.clone())?;
         let changed: Vec<usize> = (0..new.page_count()).filter(|p| !new.same_page(&old, *p)).collect();
         let page = self.page_at(self.scroll.1);
         let above = (self.scroll.1 - self.top(page)) / self.zoom;
         let seen = self.visible();
 
+        self.failed.clear();
+        self.edits += 1;
+        for page in &changed {
+            self.edited.insert(*page, self.edits);
+            self.markup.forget(*page);
+        }
+        if going_on {
+            cx.notify();
+            return Some(old);
+        }
+
         // Results of work on the old version no longer count.
         self.generation += 1;
         self.pending.clear();
-        self.failed.clear();
         for page in &changed {
-            let bitmaps = [self.pages.remove(page), self.details.remove(page), self.thumbs.remove(page)];
-            self.retired.extend(bitmaps.into_iter().flatten().map(|b| b.image));
-            self.texts.remove(page);
-            self.links.remove(page);
+            // Otherwise the old picture stays until there is a new one.
+            if new.page_size(*page) != old.page_size(*page) {
+                let bitmaps = [self.pages.remove(page), self.details.remove(page), self.thumbs.remove(page)];
+                self.retired.extend(bitmaps.into_iter().flatten().map(|b| b.image));
+                self.texts.remove(page);
+                self.links.remove(page);
+            }
+            self.stale_texts.insert(*page);
         }
         // Links on other pages can lead to a place on a changed one, which may have moved.
         let leads = |l: &Link| matches!(l.target, Target::Page(page, ..) if changed.contains(&page));
         let stale: Vec<usize> = self.links.iter().filter(|(_, links)| links.iter().any(leads)).map(|(p, _)| *p).collect();
         for page in stale {
-            self.links.remove(&page);
-            self.texts.remove(&page);
+            self.stale_texts.insert(page);
         }
         self.selection = None;
         self.drag = None;
@@ -149,8 +217,9 @@ impl Viewer {
     // Saving
 
     pub(super) fn save(&mut self, elsewhere: bool, after: Option<After>, window: &mut Window, cx: &mut Context<Self>) {
+        self.complete_markup(cx);
         let Some(document) = self.document.clone().filter(|_| !self.versions.saving) else { return };
-        if !elsewhere && !self.is_modified() {
+        if !elsewhere && !self.can_save() {
             return;
         }
         let mut path = self.path.clone().filter(|_| !elsewhere);
@@ -163,8 +232,12 @@ impl Viewer {
         self.versions.saving = true;
         self.versions.waiting = after;
         let file = self.versions.file.clone();
-        let folder = self.path.as_deref().and_then(platform::folder);
-        let written = platform::save(self.name.to_string(), folder, path, document.clone(), cx);
+        let folder = self.path.as_deref().and_then(platform::folder).or_else(|| self.versions.picture.clone().flatten());
+        let mut name = self.name.to_string();
+        if self.versions.picture.is_some() {
+            name = std::path::Path::new(&name).with_extension("pdf").to_string_lossy().into_owned();
+        }
+        let written = platform::save(name, folder, path, document.clone(), cx);
         cx.spawn_in(window, async move |this, cx| {
             let written = written.await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -183,6 +256,7 @@ impl Viewer {
                         this.path = place.path;
                         this.versions.stamp = place.stamp;
                         this.versions.saved = Some(document);
+                        this.versions.picture = None;
                         this.message = None;
                         this.retitle(window);
                         if let Some(after) = waiting.or_else(|| this.versions.asking.take()) {
@@ -207,6 +281,7 @@ impl Viewer {
 
     /// Does something that gives up the document, or first asks what to do with its changes.
     pub(super) fn unless_modified(&mut self, after: After, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_markup(cx);
         if self.versions.saving && self.versions.waiting.is_none() {
             // Asking for the same again does not wait.
             self.versions.waiting = Some(after);
@@ -226,15 +301,13 @@ impl Viewer {
                 let instead_of = self.document.clone();
                 self.try_open(Opening { file, instead_of }, String::new(), window, cx)
             }
-            After::Show(ready) => {
-                let (file, document, bookmarks) = *ready;
-                self.show(file, document, bookmarks, window, cx);
-            }
+            After::Show(opened) => self.show(*opened, window, cx),
         }
     }
 
     /// Whether the window can close at once. If not, this asks.
     pub(super) fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.finish_markup(cx);
         let wait = self.is_modified() || (self.versions.saving && self.versions.waiting.is_none());
         if wait {
             self.unless_modified(After::Close, window, cx);

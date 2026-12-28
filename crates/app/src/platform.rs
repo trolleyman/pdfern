@@ -13,6 +13,17 @@ pub struct Chosen {
     pub stamp: Option<Stamp>,
 }
 
+/// What to choose from.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Files {
+    /// PDFs, and pictures to turn into one.
+    Documents,
+    Pictures,
+}
+
+/// The kinds of pictures that can be read.
+const PICTURES: [&str; 8] = ["png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff"];
+
 /// Where a document was saved. There is no path on the web.
 pub struct Saved {
     pub name: String,
@@ -47,7 +58,7 @@ mod desktop {
 
     /// Shows the file chooser, in the folder of the last file. GPUI's own can not be told the folder.
     #[cfg(target_os = "linux")]
-    pub fn choose(window: &Window, cx: &App) -> Task<Result<Option<Chosen>, SharedString>> {
+    pub fn choose(files: Files, window: &Window, cx: &App) -> Task<Result<Option<Chosen>, SharedString>> {
         use ashpd::desktop::file_chooser::{FileFilter, OpenFileRequest};
         use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
         let handle = HasWindowHandle::window_handle(window).map(|w| w.as_raw());
@@ -60,6 +71,19 @@ mod desktop {
                 Ok(handle) => ashpd::WindowIdentifier::from_raw_handle(handle, display.ok().as_ref()).await,
                 Err(_) => None,
             };
+            let any_case = |end: &str| -> String {
+                end.chars().map(|c| if c.is_alphabetic() { format!("[{c}{}]", c.to_uppercase()) } else { c.into() }).collect()
+            };
+            let pictures = |name: &str| {
+                PICTURES.iter().fold(FileFilter::new(name), |f, end| f.glob(&format!("*.{}", any_case(end))))
+            };
+            let filters = match files {
+                Files::Documents => vec![
+                    pictures("PDF files and pictures").mimetype("application/pdf").glob("*.[pP][dD][fF]"),
+                    FileFilter::new("All files").glob("*"),
+                ],
+                Files::Pictures => vec![pictures("Pictures"), FileFilter::new("All files").glob("*")],
+            };
             let shown = async {
                 let request = OpenFileRequest::default()
                     .identifier(parent)
@@ -67,8 +91,7 @@ mod desktop {
                     .title("Open")
                     .accept_label("Open")
                     .current_folder::<PathBuf>(folder)?
-                    .filter(FileFilter::new("PDF files").mimetype("application/pdf").glob("*.[pP][dD][fF]"))
-                    .filter(FileFilter::new("All files").glob("*"));
+                    .filters(filters);
                 request.send().await?.response()
             };
             let chosen = match shown.await {
@@ -83,7 +106,7 @@ mod desktop {
     }
 
     #[cfg(not(target_os = "linux"))]
-    pub fn choose(_: &Window, cx: &App) -> Task<Result<Option<Chosen>, SharedString>> {
+    pub fn choose(_files: Files, _: &Window, cx: &App) -> Task<Result<Option<Chosen>, SharedString>> {
         let options = gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Open".into()) };
         let paths = cx.prompt_for_paths(options);
         cx.background_executor().spawn(async move {
@@ -340,8 +363,9 @@ mod web {
         None
     }
 
-    pub fn choose(_: &Window, cx: &App) -> Task<Result<Option<Chosen>, SharedString>> {
-        let promise = choose_file("application/pdf,.pdf");
+    pub fn choose(files: Files, _: &Window, cx: &App) -> Task<Result<Option<Chosen>, SharedString>> {
+        let pictures = PICTURES.map(|p| format!(".{p}")).join(",");
+        let promise = choose_file(&if files == Files::Pictures { pictures } else { format!("application/pdf,.pdf,{pictures}") });
         cx.foreground_executor().spawn(async move {
             let Ok(value) = JsFuture::from(promise).await else { return Err("Could not read the file".into()) };
             if value.is_null() {

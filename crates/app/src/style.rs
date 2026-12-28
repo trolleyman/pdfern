@@ -72,7 +72,7 @@ macro_rules! icons {
 }
 icons![
     "sidebar", "open", "search", "print", "plus", "minus", "up", "down", "right", "close", "width", "minimize", "maximize", "restore", "settings", "save",
-    "undo", "redo", "rotate"];
+    "undo", "redo", "rotate", "markup", "highlight", "underline", "strike", "comment", "text", "pen", "picture", "crop", "delete"];
 
 struct Tip(SharedString);
 

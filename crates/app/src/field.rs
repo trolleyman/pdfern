@@ -1,9 +1,9 @@
-//! A single line text field, adapted from the `input` example of GPUI (Apache-2.0).
+//! A text field of one or more lines, adapted from the `input` example of GPUI (Apache-2.0).
 use crate::style::bind;
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity, EntityInputHandler,
+    App, AvailableSpace, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity, EntityInputHandler,
     EventEmitter, FocusHandle, Focusable, GlobalElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine, SharedString, Style, TextRun, UTF16Selection,
+    MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, SharedString, Size, Style, TextRun, UTF16Selection, WrappedLine,
     UnderlineStyle, Window, actions, fill, point, prelude::*, px, relative, rgba, size,
 };
 use std::ops::Range;
@@ -11,7 +11,8 @@ use unicode_segmentation::*;
 
 actions!(
     field,
-    [Backspace, Delete, Left, Right, SelectLeft, SelectRight, SelectAll, SelectHome, SelectEnd, Home, End, Paste, Cut, Copy, Enter, ShiftEnter, Escape]
+    [Backspace, Delete, Left, Right, SelectLeft, SelectRight, SelectAll, SelectHome, SelectEnd, Home, End, Paste, Cut, Copy, Enter, ShiftEnter, Escape, Up, Down,
+     SelectUp, SelectDown, Submit]
 );
 
 /// The keys that work while a field has the focus.
@@ -23,7 +24,8 @@ pub fn keys(cx: &App) -> Vec<KeyBinding> {
         "backspace" Backspace, "delete" Delete, "left" Left, "right" Right, "shift-left" SelectLeft,
         "shift-right" SelectRight, "secondary-a" SelectAll, "shift-home" SelectHome, "shift-end" SelectEnd, "home" Home,
         "end" End, "secondary-v" Paste, "secondary-x" Cut, "secondary-c" Copy, "enter" Enter,
-        "shift-enter" ShiftEnter, "escape" Escape,
+        "shift-enter" ShiftEnter, "escape" Escape, "up" Up, "down" Down, "shift-up" SelectUp, "shift-down" SelectDown,
+        "secondary-enter" Submit,
     ]
 }
 
@@ -34,11 +36,79 @@ pub struct Field {
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
-    last_layout: Option<ShapedLine>,
+    last_layout: Option<Layout>,
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
     /// Shows dots, for passwords.
     pub masked: bool,
+    /// Wraps, grows with its text, and takes line breaks.
+    pub multiline: bool,
+}
+
+/// The lines as drawn. Each starts after a line break in the text and may wrap into several rows.
+struct Layout {
+    /// With where they start in the text.
+    lines: Vec<(usize, WrappedLine)>,
+    row: Pixels,
+}
+
+impl Layout {
+    fn new(text: SharedString, runs: &[TextRun], width: Option<Pixels>, window: &Window) -> Layout {
+        let size = window.text_style().font_size.to_pixels(window.rem_size());
+        let shaped = window.text_system().shape_text(text, size, runs, width, None).unwrap_or_default();
+        let mut start = 0;
+        let lines = shaped.into_iter().map(|line| {
+            let at = start;
+            start += line.len() + 1;
+            (at, line)
+        });
+        Layout { lines: lines.collect(), row: window.line_height() }
+    }
+
+    /// The top of a line, from that of the field.
+    fn top(&self, line: usize) -> Pixels {
+        self.lines[..line].iter().map(|(_, l)| l.size(self.row).height).fold(px(0.0), |a, b| a + b)
+    }
+
+    fn height(&self) -> Pixels {
+        self.top(self.lines.len()).max(self.row)
+    }
+
+    /// The top left of the place before a character.
+    fn position(&self, index: usize) -> Point<Pixels> {
+        let Some(line) = self.lines.iter().rposition(|(start, _)| *start <= index) else { return Default::default() };
+        let (start, shaped) = &self.lines[line];
+        let within = shaped.position_for_index((index - start).min(shaped.len()), self.row).unwrap_or_default();
+        point(within.x, within.y + self.top(line))
+    }
+
+    /// The character nearest to a position.
+    fn index(&self, at: Point<Pixels>) -> usize {
+        let line = (0..self.lines.len()).rev().find(|i| self.top(*i) <= at.y).unwrap_or(0);
+        let Some((start, shaped)) = self.lines.get(line) else { return 0 };
+        let lowest = shaped.size(self.row).height - px(1.0);
+        let within = point(at.x, (at.y - self.top(line)).clamp(px(0.0), lowest));
+        let (Ok(index) | Err(index)) = shaped.closest_index_for_position(within, self.row);
+        start + index
+    }
+
+    /// The rectangles of the rows a range covers.
+    fn rects(&self, range: Range<usize>) -> Vec<Bounds<Pixels>> {
+        let mut out = vec![];
+        for (i, (start, line)) in self.lines.iter().enumerate() {
+            let breaks = line.wrap_boundaries().iter().filter_map(|b| Some(line.runs().get(b.run_ix)?.glyphs.get(b.glyph_ix)?.index));
+            let edges: Vec<usize> = std::iter::once(0).chain(breaks).chain([line.len()]).collect();
+            for (row, edge) in edges.windows(2).enumerate() {
+                let (from, to) = (range.start.max(start + edge[0]), range.end.min(start + edge[1]));
+                if from < to {
+                    let x = |index: usize| line.unwrapped_layout.x_for_index(index) - line.unwrapped_layout.x_for_index(edge[0]);
+                    let top = self.top(i) + self.row * row as f32;
+                    out.push(Bounds::from_corners(point(x(from - start), top), point(x(to - start), top + self.row)));
+                }
+            }
+        }
+        out
+    }
 }
 
 /// What the owner of a field may react to.
@@ -63,6 +133,7 @@ impl Field {
             last_bounds: None,
             is_selecting: false,
             masked: false,
+            multiline: false,
         }
     }
 
@@ -96,19 +167,19 @@ impl Field {
     }
 
     fn home(&mut self, _: &Home, window: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(0, window, cx);
+        self.move_to(self.row_edge(false), window, cx);
     }
 
     fn end(&mut self, _: &End, window: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(self.content.len(), window, cx);
+        self.move_to(self.row_edge(true), window, cx);
     }
 
     fn select_home(&mut self, _: &SelectHome, window: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(0, window, cx);
+        self.select_to(self.row_edge(false), window, cx);
     }
 
     fn select_end(&mut self, _: &SelectEnd, window: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(self.content.len(), window, cx);
+        self.select_to(self.row_edge(true), window, cx);
     }
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
@@ -166,7 +237,7 @@ impl Field {
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.replace_text_in_range(None, &text.replace("\n", " "), window, cx);
+            self.replace_text_in_range(None, &if self.multiline { text.replace("\r\n", "\n") } else { text.replace("\n", " ") }, window, cx);
         }
     }
 
@@ -206,17 +277,44 @@ impl Field {
             return 0;
         }
 
-        let (Some(bounds), Some(line)) = (self.last_bounds.as_ref(), self.last_layout.as_ref())
-        else {
-            return 0;
-        };
+        let (Some(bounds), Some(layout)) = (self.last_bounds.as_ref(), self.last_layout.as_ref()) else { return 0 };
         if position.y < bounds.top() {
             return 0;
         }
         if position.y > bounds.bottom() {
             return self.content.len();
         }
-        line.closest_index_for_x(position.x - bounds.left())
+        layout.index(position - bounds.origin).min(self.content.len())
+    }
+
+    /// The place a number of rows further down.
+    fn rows_away(&self, rows: f32) -> usize {
+        let Some(layout) = self.last_layout.as_ref().filter(|_| self.multiline) else { return self.cursor_offset() };
+        let from = layout.position(self.cursor_offset());
+        let y = from.y + layout.row * (rows + 0.5);
+        if y < px(0.0) {
+            0
+        } else if y > layout.height() {
+            self.content.len()
+        } else {
+            layout.index(point(from.x, y)).min(self.content.len())
+        }
+    }
+
+    fn new_line(&mut self, shift: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.multiline {
+            self.replace_text_in_range(None, "\n", window, cx);
+        } else {
+            cx.emit(FieldEvent::Enter { shift });
+        }
+    }
+
+    /// The row the cursor is in, from edge to edge.
+    fn row_edge(&self, end: bool) -> usize {
+        let all = if end { self.content.len() } else { 0 };
+        let Some(layout) = self.last_layout.as_ref().filter(|_| self.multiline) else { return all };
+        let y = layout.position(self.cursor_offset()).y + layout.row / 2.0;
+        layout.index(point(if end { px(1e6) } else { px(0.0) }, y)).min(self.content.len())
     }
 
     fn select_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
@@ -443,21 +541,12 @@ impl EntityInputHandler for Field {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let last_layout = self.last_layout.as_ref()?;
-        if !self.masked && last_layout.text != self.content {
-            return None;
-        }
+        let layout = self.last_layout.as_ref()?;
         let range = self.range_from_utf16(&range_utf16);
-        Some(Bounds::from_corners(
-            point(
-                bounds.left() + last_layout.x_for_index(range.start),
-                bounds.top(),
-            ),
-            point(
-                bounds.left() + last_layout.x_for_index(range.end),
-                bounds.bottom(),
-            ),
-        ))
+        let (from, to) = (layout.position(range.start), layout.position(range.end));
+        // Only its first row, if there are several.
+        let right = if to.y == from.y { to.x } else { bounds.size.width };
+        Some(Bounds::from_corners(bounds.origin + from, bounds.origin + point(right, from.y + layout.row)))
     }
 
     fn selection_bounds_for_range(
@@ -478,14 +567,9 @@ impl EntityInputHandler for Field {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
-        let line_point = self.last_bounds?.localize(&point)?;
-        let last_layout = self.last_layout.as_ref()?;
-
-        if !self.masked && last_layout.text != self.content {
-            return None;
-        }
-        let utf8_index = last_layout.closest_index_for_x(line_point.x);
-        Some(self.offset_to_utf16(utf8_index))
+        let within = self.last_bounds?.localize(&point)?;
+        let index = self.last_layout.as_ref()?.index(within).min(self.content.len());
+        Some(self.offset_to_utf16(index))
     }
 }
 
@@ -494,9 +578,29 @@ struct TextElement {
 }
 
 struct PrepaintState {
-    line: Option<ShapedLine>,
+    layout: Option<Layout>,
     cursor: Option<PaintQuad>,
-    selection: Option<PaintQuad>,
+    selection: Vec<PaintQuad>,
+}
+
+impl Field {
+    /// The text to draw, with its colour and the marks of input methods.
+    fn runs(&self, window: &Window) -> (SharedString, Vec<TextRun>) {
+        let style = window.text_style();
+        // A dot for each byte would be wrong to look at, but an asterisk keeps indices the same.
+        let content: SharedString = if self.masked { "*".repeat(self.content.len()).into() } else { self.content.clone() };
+        let (text, color) =
+            if content.is_empty() { (self.placeholder.clone(), style.color.opacity(0.45)) } else { (content, style.color) };
+        let run = |len: usize| TextRun { len, font: style.font(), color, background_color: None, underline: None, strikethrough: None };
+        let runs = match self.marked_range.clone().filter(|m| m.end <= text.len()) {
+            Some(marked) => {
+                let underline = Some(UnderlineStyle { color: Some(color), thickness: px(1.0), wavy: false });
+                vec![run(marked.start), TextRun { underline, ..run(marked.len()) }, run(text.len() - marked.end)]
+            }
+            None => vec![run(text.len())],
+        };
+        (text, runs.into_iter().filter(|r| r.len > 0).collect())
+    }
 }
 
 impl Element for TextElement {
@@ -520,6 +624,18 @@ impl Element for TextElement {
     ) -> (LayoutId, Self::RequestLayoutState) {
         let mut style = Style::default();
         style.size.width = relative(1.).into();
+        if self.input.read(cx).multiline {
+            let input = self.input.clone();
+            let measure = move |known: Size<Option<Pixels>>, space: Size<AvailableSpace>, window: &mut Window, cx: &mut App| {
+                let width = known.width.or(match space.width {
+                    AvailableSpace::Definite(w) => Some(w),
+                    _ => None,
+                });
+                let (text, runs) = input.read(cx).runs(window);
+                size(width.unwrap_or_default(), Layout::new(text, &runs, width, window).height())
+            };
+            return (window.request_measured_layout(style, measure), ());
+        }
         style.size.height = window.line_height().into();
         (window.request_layout(style, [], cx), ())
     }
@@ -534,93 +650,15 @@ impl Element for TextElement {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let input = self.input.read(cx);
-        // A dot for each byte would be wrong to look at, but an asterisk keeps indices the same.
-        let content = if input.masked { "*".repeat(input.content.len()).into() } else { input.content.clone() };
-        let selected_range = input.selected_range.clone();
-        let cursor = input.cursor_offset();
-        let style = window.text_style();
-
-        let (display_text, text_color) = if content.is_empty() {
-            (input.placeholder.clone(), style.color.opacity(0.45))
-        } else {
-            (content, style.color)
-        };
-
-        let run = TextRun {
-            len: display_text.len(),
-            font: style.font(),
-            color: text_color,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        let runs = if let Some(marked_range) = input.marked_range.as_ref() {
-            vec![
-                TextRun {
-                    len: marked_range.start,
-                    ..run.clone()
-                },
-                TextRun {
-                    len: marked_range.end - marked_range.start,
-                    underline: Some(UnderlineStyle {
-                        color: Some(run.color),
-                        thickness: px(1.0),
-                        wavy: false,
-                    }),
-                    ..run.clone()
-                },
-                TextRun {
-                    len: display_text.len() - marked_range.end,
-                    ..run
-                },
-            ]
-            .into_iter()
-            .filter(|run| run.len > 0)
-            .collect()
-        } else {
-            vec![run]
-        };
-
-        let font_size = style.font_size.to_pixels(window.rem_size());
-        let line = window
-            .text_system()
-            .shape_line(display_text, font_size, &runs, None);
-
-        let cursor_pos = line.x_for_index(cursor);
-        let (selection, cursor) = if selected_range.is_empty() {
-            (
-                None,
-                Some(fill(
-                    Bounds::new(
-                        point(bounds.left() + cursor_pos, bounds.top()),
-                        size(px(1.), bounds.bottom() - bounds.top()),
-                    ),
-                    style.color,
-                )),
-            )
-        } else {
-            (
-                Some(fill(
-                    Bounds::from_corners(
-                        point(
-                            bounds.left() + line.x_for_index(selected_range.start),
-                            bounds.top(),
-                        ),
-                        point(
-                            bounds.left() + line.x_for_index(selected_range.end),
-                            bounds.bottom(),
-                        ),
-                    ),
-                    rgba(0x2a7fff50),
-                )),
-                None,
-            )
-        };
-        PrepaintState {
-            line: Some(line),
-            cursor,
-            selection,
-        }
+        let (text, runs) = input.runs(window);
+        let layout = Layout::new(text, &runs, input.multiline.then_some(bounds.size.width), window);
+        let selected = input.selected_range.clone();
+        let cursor = selected.is_empty().then(|| {
+            let at = bounds.origin + layout.position(input.cursor_offset());
+            fill(Bounds::new(at, size(px(1.), layout.row)), window.text_style().color)
+        });
+        let selection = layout.rects(selected).into_iter().map(|r| fill(r + bounds.origin, rgba(0x2a7fff50))).collect();
+        PrepaintState { layout: Some(layout), cursor, selection }
     }
 
     fn paint(
@@ -639,19 +677,14 @@ impl Element for TextElement {
             ElementInputHandler::new(bounds, self.input.clone()),
             cx,
         );
-        if let Some(selection) = prepaint.selection.take() {
-            window.paint_quad(selection)
+        for quad in prepaint.selection.drain(..) {
+            window.paint_quad(quad)
         }
-        let line = prepaint.line.take().unwrap();
-        line.paint(
-            bounds.origin,
-            window.line_height(),
-            gpui::TextAlign::Left,
-            None,
-            window,
-            cx,
-        )
-        .unwrap();
+        let layout = prepaint.layout.take().expect("made just before");
+        for (i, (_, line)) in layout.lines.iter().enumerate() {
+            let at = bounds.origin + point(px(0.0), layout.top(i));
+            let _ = line.paint(at, layout.row, gpui::TextAlign::Left, None, window, cx);
+        }
 
         if focus_handle.is_focused(window)
             && let Some(cursor) = prepaint.cursor.take()
@@ -660,7 +693,7 @@ impl Element for TextElement {
         }
 
         self.input.update(cx, |input, _cx| {
-            input.last_layout = Some(line);
+            input.last_layout = Some(layout);
             input.last_bounds = Some(bounds);
         });
     }
@@ -692,8 +725,13 @@ impl Render for Field {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .on_action(cx.listener(|_, _: &Enter, _, cx| cx.emit(FieldEvent::Enter { shift: false })))
-            .on_action(cx.listener(|_, _: &ShiftEnter, _, cx| cx.emit(FieldEvent::Enter { shift: true })))
+            .on_action(cx.listener(|this, _: &Enter, window, cx| this.new_line(false, window, cx)))
+            .on_action(cx.listener(|this, _: &ShiftEnter, window, cx| this.new_line(true, window, cx)))
+            .on_action(cx.listener(|_, _: &Submit, _, cx| cx.emit(FieldEvent::Enter { shift: false })))
+            .on_action(cx.listener(|this, _: &Up, window, cx| this.move_to(this.rows_away(-1.0), window, cx)))
+            .on_action(cx.listener(|this, _: &Down, window, cx| this.move_to(this.rows_away(1.0), window, cx)))
+            .on_action(cx.listener(|this, _: &SelectUp, window, cx| this.select_to(this.rows_away(-1.0), window, cx)))
+            .on_action(cx.listener(|this, _: &SelectDown, window, cx| this.select_to(this.rows_away(1.0), window, cx)))
             .on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(FieldEvent::Escape)))
             .child(TextElement { input: cx.entity() })
     }
