@@ -28,6 +28,25 @@ In this order. Finished ones are ticked, and removed with the next release.
 - [ ] Signing the installers: SignPath for Windows and an Apple developer account, both of which need the owner of the project
 - [ ] Rename the local folder to `pdfrond`
 
+### Plan: signatures
+
+Not agreed yet.
+
+- The box starts with the saved signatures as cards, and a card for a new one. A click on one puts it on the page.
+- A new one is drawn or taken from a picture, as two tabs. It is saved with the others, and each can be removed.
+- Signing with a certificate gets a panel and a menu entry of its own, as it signs the whole file: first the file and its password, then
+  how it looks (name and date, or one of the saved signatures), then its place on the page. One line says what it is for.
+
+### Plan: dragging several pages
+
+Not agreed yet. Now the chosen pages stay in the list, only paler, and the line for the new place can be between them.
+
+- When the dragging starts, the chosen pages slide to the mouse and leave the list, which closes up
+- At the mouse there is a stack of up to three of them, with their number
+- The pages in the list make room where the stack would go, instead of a line
+- Let go, they slide out of the stack into the room. Escape, or letting go outside of the sidebar, puts them back.
+- A single page moves in the same way
+
 ## Steps
 
 | Step | What | State |
