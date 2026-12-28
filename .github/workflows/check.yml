@@ -1,4 +1,4 @@
-# Tests on Linux, and that the web version still builds.
+# Tests on Linux and macOS, and that the web version still builds.
 name: Check
 on:
   push:
@@ -21,3 +21,28 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --release -p pdfrond-pdf -p pdfrond-sign -p pdfrond-app
       - run: cargo check --release --target wasm32-unknown-unknown -p pdfrond-app
+
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Apple's own chips, and Intel.
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --release -p pdfrond-pdf -p pdfrond-sign -p pdfrond-app
+      - run: cargo build --release -p pdfrond-app
+      - name: Try the app itself
+        run: |
+          commit=$(sed -n 's/^PDFJS_COMMIT=//p' scripts/fetch-corpus.sh)
+          curl -sSfL --retry 3 "https://raw.githubusercontent.com/mozilla/pdf.js/$commit/test/pdfs/tracemonkey.pdf" -o "$RUNNER_TEMP/paper.pdf"
+          swift scripts/test-macos.swift "$RUNNER_TEMP/paper.pdf" screenshots
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screenshots-${{ matrix.os }}
+          path: screenshots
+          if-no-files-found: ignore

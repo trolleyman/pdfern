@@ -44,8 +44,10 @@ install_pdfs() {
     rm -rf "$dest.new"
     mkdir -p "$dest.new"
     while IFS= read -r -d '' rel; do
-        install -D -m 0644 "$src/$rel" "$dest.new/$rel"
-    done < <(cd "$src" && find . -name .git -prune -o -type f -iname '*.pdf' -size +0 -printf '%P\0')
+        # In steps that macOS knows too.
+        mkdir -p "$(dirname "$dest.new/$rel")"
+        install -m 0644 "$src/$rel" "$dest.new/$rel"
+    done < <(cd "$src" && find . -name .git -prune -o -type f -iname '*.pdf' -size +0 -print0)
     rm -rf "$dest"
     mv "$dest.new" "$dest"
 }
@@ -70,7 +72,10 @@ fetch_pdfium() {
     rm -rf "$WORK/pdfium"
     mkdir -p "$WORK/pdfium"
     curl -sSfL --retry 3 "$url" -o "$WORK/pdfium.tar.gz"
-    tar -xzf "$WORK/pdfium.tar.gz" -C "$WORK/pdfium" --no-same-owner --wildcards '*.pdf'
+    # The tar of macOS always knows wildcards, and does not have the option.
+    local wildcards=--wildcards
+    tar --version | grep -q bsdtar && wildcards=
+    tar -xzf "$WORK/pdfium.tar.gz" -C "$WORK/pdfium" --no-same-owner $wildcards '*.pdf'
     install_pdfs pdfium "$WORK/pdfium"
 }
 
