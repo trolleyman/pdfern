@@ -49,6 +49,10 @@ choice!(
     /// The buttons for going back and forward.
     History, "history-buttons", Shown "shown" "Shown", Hidden "hidden" "Hidden"
 );
+choice!(
+    /// Whether words in text boxes that may be wrong are marked.
+    Spelling, "check-spelling", On "on" "On", Off "off" "Off"
+);
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Settings {
@@ -61,6 +65,7 @@ pub struct Settings {
     pub smooth: Smooth,
     pub history: History,
     pub home_end: HomeEnd,
+    pub spelling: Spelling,
     /// How many pages are next to each other, and how many thumbnails.
     pub columns: usize,
     pub thumb_columns: usize,
@@ -97,6 +102,7 @@ impl Settings {
             smooth: Smooth::read(text),
             history: History::read(text),
             home_end: HomeEnd::read(text),
+            spelling: Spelling::read(text),
             columns: count("columns=", COLUMNS),
             thumb_columns: count("thumbnail-columns=", THUMB_COLUMNS),
             sidebar_width: width.filter(|w| SIDEBAR_WIDTHS.contains(w)).unwrap_or(SIDEBAR_WIDTH),
@@ -114,6 +120,7 @@ impl Settings {
             + &self.smooth.line()
             + &self.history.line()
             + &self.home_end.line()
+            + &self.spelling.line()
             + &format!("columns={}\nthumbnail-columns={}\n", self.columns, self.thumb_columns)
             + &format!("sidebar-width={}\n", self.sidebar_width)
             + &folder.map(|f| format!("folder={f}\n")).unwrap_or_default()
@@ -297,7 +304,7 @@ mod tests {
 
     #[test]
     fn reads_back_what_it_writes() {
-        let settings = Settings { appearance: Appearance::Dark, zoom: Zoom::Width, sidebar: Sidebar::Hidden, acceleration: Acceleration::Off, tools: Tools::Hidden, smooth: Smooth::Off, history: History::Hidden, home_end: HomeEnd::Off, columns: 3, thumb_columns: 4, sidebar_width: 312.0, folder: Some("/a folder/=b ".into()) };
+        let settings = Settings { appearance: Appearance::Dark, zoom: Zoom::Width, sidebar: Sidebar::Hidden, acceleration: Acceleration::Off, tools: Tools::Hidden, smooth: Smooth::Off, history: History::Hidden, home_end: HomeEnd::Off, spelling: Spelling::Off, columns: 3, thumb_columns: 4, sidebar_width: 312.0, folder: Some("/a folder/=b ".into()) };
         assert_eq!(Settings::read(&settings.text()), settings);
     }
 
@@ -305,7 +312,7 @@ mod tests {
     fn uses_defaults_for_what_it_does_not_know() {
         let settings = Settings::read("appearance=purple\nnonsense\nzoom=actual\nsidebar-width=1e9\ncolumns=0\nthumbnail-columns=99");
         let expected =
-            Settings { appearance: Appearance::System, zoom: Zoom::Actual, sidebar: Sidebar::Shown, acceleration: Acceleration::On, tools: Tools::Shown, smooth: Smooth::On, history: History::Shown, home_end: HomeEnd::Document, columns: 1, thumb_columns: 1, sidebar_width: SIDEBAR_WIDTH, folder: None };
+            Settings { appearance: Appearance::System, zoom: Zoom::Actual, sidebar: Sidebar::Shown, acceleration: Acceleration::On, tools: Tools::Shown, smooth: Smooth::On, history: History::Shown, home_end: HomeEnd::Document, spelling: Spelling::On, columns: 1, thumb_columns: 1, sidebar_width: SIDEBAR_WIDTH, folder: None };
         assert_eq!(settings, expected);
     }
 }

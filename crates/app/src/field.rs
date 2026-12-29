@@ -563,6 +563,17 @@ impl Field {
         (None, guide.rects(self.selected_range.clone()))
     }
 
+    /// The rows that a range covers, from the top left of the text that a guide is for.
+    pub fn rects(&self, range: Range<usize>) -> Vec<Bounds<Pixels>> {
+        self.guide.as_ref().map(|g| g.rects(range)).unwrap_or_default()
+    }
+
+    /// Replaces a part of the text as if it was typed.
+    pub fn replace(&mut self, range: Range<usize>, new: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let range = self.range_to_utf16(&range);
+        self.replace_text_in_range(Some(range), new, window, cx);
+    }
+
     pub fn is_focused(&self, window: &Window) -> bool {
         self.focus_handle.is_focused(window)
     }

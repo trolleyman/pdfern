@@ -12,6 +12,7 @@ mod ocr;
 mod open;
 mod platform;
 mod settings;
+mod spelling;
 mod style;
 mod touch;
 mod viewer;

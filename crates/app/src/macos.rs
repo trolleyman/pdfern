@@ -128,7 +128,7 @@ pub fn ask_before_quitting() {
     }
 }
 
-fn string(text: &str) -> Retained<AnyObject> {
+pub fn string(text: &str) -> Retained<AnyObject> {
     let text = CString::new(text.replace('\0', "")).unwrap_or_default();
     // SAFETY: the text ends with a zero, and is copied.
     unsafe { msg_send![class!(NSString), stringWithUTF8String: text.as_ptr()] }

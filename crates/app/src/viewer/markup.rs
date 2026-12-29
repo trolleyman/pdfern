@@ -415,6 +415,11 @@ impl Markup {
         matches!(self.action, Some(Action::Move(..) | Action::Resize(..) | Action::Turn(_)))
     }
 
+    /// Whether that is in a text box.
+    pub(super) fn is_typing_text(&self) -> bool {
+        self.draft.is_some()
+    }
+
     /// Whether it is a text box that says nothing yet.
     pub(super) fn is_blank(&self) -> bool {
         self.draft.as_ref().is_some_and(|d| d.blank)
@@ -928,7 +933,7 @@ impl Viewer {
     }
 
     /// Where the mouse is in the text that is being typed, from its top left in window pixels.
-    fn mouse_in_text(&self) -> Option<Point<Pixels>> {
+    pub(super) fn mouse_in_text(&self) -> Option<Point<Pixels>> {
         let d = self.markup.draft.as_ref()?;
         let (shape, (x, y)) = (d.now.shape, d.now.shape.to_local(self.mouse_on(d.page)));
         Some(point(px((x + shape.size.0 / 2.0 - PADDING) * self.zoom), px((y + shape.size.1 / 2.0 - PADDING) * self.zoom)))
@@ -952,6 +957,20 @@ impl Viewer {
         if let Some(at) = self.mouse_in_text() {
             self.markup.field.update(cx, |f, cx| f.press(at, e.modifiers.shift, e.click_count, window, cx));
         }
+    }
+
+    /// Replaces a part of what is being typed in a text box. The new part looks like the old one.
+    pub(super) fn replace_typed(&mut self, part: std::ops::Range<usize>, new: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = &mut self.markup.draft else { return };
+        if draft.text.get(part.clone()).is_none() || self.markup.field.read(cx).text() != draft.text {
+            return;
+        }
+        draft.next_face = None;
+        draft.text.replace_range(part.clone(), new);
+        draft.faces = super::spelling::replace_faces(&draft.faces, &part, new.len(), draft.text.len());
+        // This reports the change, and the text box is drawn again.
+        self.markup.field.update(cx, |f, cx| f.replace(part, new, window, cx));
+        self.refocus(window, cx);
     }
 
     /// Returns what the text belongs to now, if it is still there.
@@ -1035,7 +1054,7 @@ impl Viewer {
                 }
             }
             FieldEvent::Enter { .. } | FieldEvent::Escape => {
-                if self.put_back(cx) {
+                if self.close_spelling_menu(cx) || self.put_back(cx) {
                     return;
                 }
                 self.form_menu = None;
@@ -1858,6 +1877,10 @@ impl Viewer {
                 let (x, y) = shape.to_page(p);
                 (x * zoom, y * zoom)
             };
+            let (wrong, red) = self.wrong_words(cx);
+            let waves = (!wrong.is_empty()).then(|| {
+                lines(move |to| super::spelling::waves(&wrong).iter().map(|w| w.iter().map(|p| to(at(*p))).collect()).collect(), 1.0, red)
+            });
             let corners = |b: &Bounds<Pixels>| [b.origin, b.top_right(), b.bottom_right(), b.bottom_left()].map(at);
             let field = self.markup.field.read(cx);
             let (cursor, selected) = field.marks();
@@ -1875,7 +1898,7 @@ impl Viewer {
                 .child(self.markup.field.clone());
             let (w, h) = self.sizes[page];
             let area = div().absolute().left(px(left)).top(px(top)).w(px(w * zoom)).h(px(h * zoom));
-            return Some(area.child(field).child(areas(selected, rgba(0x2a7fff50).into())).children(cursor));
+            return Some(area.child(field).child(areas(selected, rgba(0x2a7fff50).into())).children(waves).children(cursor));
         }
         let (page, look) = self.typing_look()?;
         self.markup.field.update(cx, |f, _| f.tallest = Some(px((look.high * self.zoom).max(1.0))));
