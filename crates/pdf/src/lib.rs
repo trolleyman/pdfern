@@ -143,6 +143,11 @@ impl Document {
         self.file.save()
     }
 
+    /// The same without anything that is no longer in use, such as pages that were deleted.
+    pub fn save_anew(&self) -> Vec<u8> {
+        self.file.save_anew()
+    }
+
     /// The same without a password, for programs that can not ask for it.
     pub fn save_unlocked(&self) -> Vec<u8> {
         self.file.unlocked()

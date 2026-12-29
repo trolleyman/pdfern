@@ -380,7 +380,7 @@ impl Viewer {
         out
     }
 
-    fn picked_pages(&self) -> Vec<usize> {
+    pub(super) fn picked_pages(&self) -> Vec<usize> {
         self.picked.pages.iter().copied().filter(|p| *p < self.sizes.len()).collect()
     }
 
@@ -434,9 +434,15 @@ impl Viewer {
     /// Puts copied pages after the chosen ones, or else after the one in view.
     pub(super) fn paste_pages(&mut self, other: &Document, cx: &mut Context<Self>) {
         self.finish_markup(cx);
-        let Some(document) = self.document.clone() else { return };
         let after = self.picked_pages().last().copied().filter(|_| self.has_picked()).unwrap_or(self.current_page());
-        let at = (after + 1).min(document.page_count());
+        self.place_pages(other, after + 1, cx);
+    }
+
+    /// Puts all pages of another document before the page `at`, and chooses them.
+    pub(super) fn place_pages(&mut self, other: &Document, at: usize, cx: &mut Context<Self>) {
+        self.finish_markup(cx);
+        let Some(document) = self.document.clone() else { return };
+        let at = at.min(document.page_count());
         if self.change_pages(document.insert_pages(other, at), cx) {
             self.picked.pages = (at..at + other.page_count()).collect();
             self.picked.anchor = at;
