@@ -14,21 +14,19 @@ It has to be safe to rely on:
 - [ ] Windows: printing is written, and GitHub starts the app there with each change. Needs somebody with Windows to try both.
 - [ ] Signing the installers: SignPath for Windows and an Apple developer account, both of which need the owner of the project
 
-
 To be tried by a person: comments, forms, headers and watermarks in Acrobat, both ways, a few exports in Word, and forms on turned pages in
 Preview. Known limits: Preview does not open files whose password has accented letters, and fonts stay whole after redaction, so they can
 still show which letters a document uses.
 
 Expected, but few would leave over them:
 
+- [ ] Tabs in the title bar. The design is agreed, see [below](#plan-tabs).
 - [ ] Adding, changing and removing bookmarks and links
 - [ ] Recognising text in more languages than English
 - [ ] Spelling in text boxes outside of macOS. Linux and the web: the `spellbook` crate with SCOWL's dictionaries for British and American
   English, about 190 KB each and free to use. The web fetches one with the first text box. Windows: its own `ISpellChecker`, which needs
   no dictionary.
 - [ ] Saving pages as pictures
-
-- [ ] Tabs in the title bar. The design is agreed, see [below](#plan-tabs).
 - [ ] Text boxes and the like that were added in PDFrond or another program and then saved by Acrobat can not be changed here. **Waiting for
   a sample: ask Callum for a PDF that shows it.** Either Acrobat kept them as annotations, and PDFrond has to recognise them, or they are part
   of the page by then. Editing the text of a page helps with that, but a box that moves as one would be better.
