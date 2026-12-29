@@ -131,6 +131,9 @@ impl Document {
 
     /// The contents of a file with this document and a new signature. `sign` gets the parts to sign.
     pub fn sign(&self, new: &NewSignature, sign: impl FnOnce(&[&[u8]]) -> Result<Vec<u8>, String>) -> Result<Vec<u8>, Error> {
+        if self.changes_password() && self.signatures().iter().any(|s| s.is_sound) {
+            return Err(Error("its password was changed, which breaks the signature it has. Save it and open it again first".into()));
+        }
         if self.breaks_signatures() {
             return Err(Error("the file is damaged, and repairing it would break the signature it has".into()));
         }

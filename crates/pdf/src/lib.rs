@@ -18,6 +18,7 @@ mod page_size;
 mod pages;
 pub mod object;
 mod parser;
+mod password;
 mod save;
 mod scripts;
 mod shading;

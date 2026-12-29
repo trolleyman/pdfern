@@ -9,11 +9,13 @@ repository = "https://github.com/trolleyman/pdfrond"
 [dependencies]
 aes = "0.8"
 cbc = "0.1"
+getrandom = { version = "0.4", features = ["wasm_js"] }
 harfrust = "0.16.2"
 hayro-ccitt = "0.6"
 hayro-cmap = "0.1.2"
 hayro-jbig2 = "0.5"
 hayro-jpeg2000 = "0.6"
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 md-5 = "0.10"
 miniz_oxide = "0.8"
 moxcms = "0.8"

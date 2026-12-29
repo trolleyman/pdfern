@@ -1,7 +1,7 @@
 //! Writing documents. Changes go after the original bytes, which stay as they are, so that nothing we do not understand is
 //! lost and signatures stay valid. Damaged files and unlocked copies are written anew instead.
 use crate::crypt::Crypt;
-use crate::document::File;
+use crate::document::{File, Lock};
 use crate::object::{Dict, Object, Stream};
 use crate::parser::{Parser, is_delim};
 use md5::{Digest, Md5};
@@ -148,14 +148,13 @@ impl File {
         if let Object::Stream(stream) = object {
             let mut dict = stream.dict.clone();
             let bytes = self.bytes(stream);
+            // Otherwise it would name a way to encrypt that is gone, or none.
+            if matches!(self.lock, Lock::New(_)) || self.crypt.is_some() && style.crypt.is_none() {
+                without_crypt(self, &mut dict);
+            }
             let encrypted = match style.crypt {
                 Some((crypt, num, generation)) => crypt.encrypt_stream(num, generation, &dict, bytes),
-                None => {
-                    if self.crypt.is_some() {
-                        without_crypt(self, &mut dict);
-                    }
-                    None
-                }
+                None => None,
             };
             let bytes = encrypted.as_deref().unwrap_or(bytes);
             dict.0.insert("Length".into(), Object::Int(bytes.len() as i64));
@@ -169,25 +168,38 @@ impl File {
         out.extend(b"\nendobj\n");
     }
 
-    /// The document with its changes, locked with the same password as before.
+    /// The document with its changes, locked with the same password as before, or the new one if there is one.
     pub fn save(&self) -> Vec<u8> {
+        if !matches!(self.lock, Lock::AsBefore) {
+            // Nothing may stay of the file as it was, which anyone could read, or whoever knows the old password.
+            return self.save_anew();
+        }
         if self.changes.is_empty() {
             return self.data.to_vec();
         }
         match self.start().filter(|_| self.is_sound() || self.is_signed() && !self.rebuilt) {
             Some(start) => self.append(start),
-            None => self.write_anew(self.crypt.as_deref()),
+            None => self.save_anew(),
         }
     }
 
     /// The same without anything that is no longer in use, which otherwise stays in the file where it was.
     pub fn save_anew(&self) -> Vec<u8> {
-        self.write_anew(self.crypt.as_deref())
+        self.write_anew(self.locked())
+    }
+
+    /// What encrypts the file when it is written anew, and the dictionary that describes it.
+    fn locked(&self) -> Option<(&Crypt, &Dict)> {
+        match &self.lock {
+            Lock::AsBefore => self.crypt.as_deref().map(|c| (c, &self.locks)),
+            Lock::Open => None,
+            Lock::New(new) => Some((&new.0, &new.1)),
+        }
     }
 
     /// The document with its changes, without a password.
     pub fn unlocked(&self) -> Vec<u8> {
-        if self.crypt.is_none() { self.save() } else { self.write_anew(None) }
+        if self.crypt.is_none() && !matches!(self.lock, Lock::New(_)) { self.save() } else { self.write_anew(None) }
     }
 
     /// The trailer for a new version of the file: without what belongs to the cross references, and with a new identifier.
@@ -200,7 +212,7 @@ impl File {
         let first = match trailer.raw("ID") {
             Object::Array(a) => a.first().filter(|o| o.str().is_some()).cloned(),
             // The key depends on it, even on there being none.
-            _ if self.crypt.is_some() => None,
+            _ if self.crypt.is_some() && matches!(self.lock, Lock::AsBefore) => None,
             Object::Null => Some(new.clone()),
             _ => None,
         };
@@ -288,25 +300,27 @@ impl File {
     }
 
     /// Writes every object that is still in use, numbered from 1.
-    fn write_anew(&self, crypt: Option<&Crypt>) -> Vec<u8> {
+    fn write_anew(&self, lock: Option<(&Crypt, &Dict)>) -> Vec<u8> {
+        /// Stands for the numbers of objects that the file did not have as such.
+        const LOCKS: u32 = u32::MAX;
+        const ABOUT: u32 = u32::MAX - 1;
+        let crypt = lock.map(|l| l.0);
         let mut trailer = self.trailer.clone();
-        if crypt.is_none() {
-            trailer.0.remove("Encrypt");
-        }
-        trailer.0.retain(|k, _| matches!(&**k, "Root" | "Info" | "ID" | "Encrypt"));
-        let locks = match trailer.raw("Encrypt") {
-            Object::Ref(num, _) => Some(*num),
-            _ => None,
-        };
+        trailer.0.retain(|k, _| matches!(&**k, "Root" | "Info" | "ID"));
         let mut numbers = HashMap::new();
         let mut queue = VecDeque::new();
         let mut order = vec![];
-        if let Some(locks) = locks {
+        if let Some((_, locks)) = lock {
             // Readers need what is in it before they can decrypt anything, so it refers to nothing.
-            numbers.insert(locks, 1);
-            order.push((locks, Object::Dict(self.locks.clone().into())));
-        } else if trailer.has("Encrypt") {
-            trailer.0.insert("Encrypt".into(), Object::Dict(self.locks.clone().into()));
+            numbers.insert(LOCKS, 1);
+            order.push((LOCKS, Object::Dict(locks.clone().into())));
+            trailer.0.insert("Encrypt".into(), Object::Ref(LOCKS, 0));
+            // What is in the trailer itself is never encrypted.
+            if let about @ Object::Dict(_) = trailer.raw("Info").clone() {
+                numbers.insert(ABOUT, 2);
+                queue.push_back((ABOUT, about));
+                trailer.0.insert("Info".into(), Object::Ref(ABOUT, 0));
+            }
         }
         self.collect_dict(&trailer, &mut numbers, &mut queue);
         while let Some((num, object)) = queue.pop_front() {
@@ -323,12 +337,17 @@ impl File {
 
         // The second line tells other programs that the file is not text.
         let version = self.data.get(5..8).filter(|v| v[0].is_ascii_digit() && v[1] == b'.' && v[2].is_ascii_digit());
-        let mut out = [b"%PDF-", version.unwrap_or(b"1.7"), b"\n%\xE2\xE3\xCF\xD3\n"].concat();
+        let mut version = version.unwrap_or(b"1.7");
+        if matches!(self.lock, Lock::New(_)) && crypt.is_some() {
+            // The way it is encrypted now is part of version 2.
+            version = version.max(b"2.0");
+        }
+        let mut out = [b"%PDF-", version, b"\n%\xE2\xE3\xCF\xD3\n"].concat();
         let mut offsets = Offsets::from([(0, (0, 65535))]);
         for (old, object) in &order {
             let num = numbers[old];
             offsets.insert(num, (out.len(), 0));
-            let crypt = crypt.filter(|_| Some(*old) != locks).map(|c| (c, num, 0));
+            let crypt = crypt.filter(|_| *old != LOCKS).map(|c| (c, num, 0));
             self.write_object(&mut out, num, 0, object, Style { crypt, numbers: Some(&numbers) });
         }
         let id = self.new_trailer(&out).raw("ID").clone();

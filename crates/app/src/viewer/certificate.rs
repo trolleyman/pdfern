@@ -290,13 +290,17 @@ impl Viewer {
         }
         let file = self.versions.file();
         let breaks = saved.breaks_signatures();
+        let relocked = saved.changes_password();
         let work = cx.background_executor().spawn(async move { saved.reopen(saved.save()).map(|d| describe(&d)).unwrap_or_default() });
         cx.spawn(async move |this, cx| {
             let signed = work.await;
             let _ = this.update(cx, |this, cx| {
                 if Arc::ptr_eq(&file, &this.versions.file()) {
+                    let same = signed.iter().map(|s| &s.text).eq(this.signed.iter().map(|s| &s.text));
                     this.signed = signed;
-                    if breaks {
+                    if relocked && !same {
+                        this.say("The password was changed, which made the signature of the file invalid.", cx);
+                    } else if breaks {
                         this.say("The damaged file was repaired, which made its signature invalid.", cx);
                     }
                 }

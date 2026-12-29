@@ -20,7 +20,8 @@ What people open Acrobat for:
 - [ ] Editing the text of a page: a double click with the Move tool, then typing. The text is found already. The hard part is letters that
   the font in the file does not have, for which a similar font has to come in.
 - [x] A list of comments in the sidebar, with answers to them and whether they are done. To be tried with Acrobat, both ways.
-- [ ] Giving a file a password, changing it, and taking it off
+- [x] Giving a file a password, changing it, and taking it off. Preview on macOS does not open files whose password has accented
+  letters, though the file is right and other parts of macOS do.
 - [ ] Making a file smaller: large pictures with fewer pixels, and leaving out what nothing uses any more. It says how much smaller first.
 - [ ] Blacking out text and pictures so that they are really gone: from the page, the text for searching, comments, the title and earlier
   versions in the file. Needs a test that looks for the words in the saved bytes, as a mistake would show what somebody meant to hide.
