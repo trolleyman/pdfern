@@ -25,6 +25,8 @@ For v0.1.2. Finished ones are ticked, and removed with the next release.
 - [x] No button for saving as something else in the toolbar. The menu still has it.
 - [x] File > New, for a document with one empty page
 - [x] File > Save a copy without annotations, of which nothing is left in the copy either
+- [ ] Finding text: mark the thumbnails of pages with matches, with how many, and show where each match is as small ticks along the scroll bar
+- [ ] Say that a Word or PowerPoint file has a password, rather than that it is damaged
 - [ ] Spelling in text boxes: words that may be wrong are underlined, with suggestions. macOS has a checker that apps can ask. Linux, Windows
   and the web need a dictionary that comes along, which has to be small and freely licensed.
 - [ ] v0.1.2 with everything above. New screenshots are needed in `docs` and on the website, as the toolbar changed.
