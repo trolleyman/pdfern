@@ -1626,16 +1626,10 @@ impl Viewer {
 
     /// What the browser pasted. Fields get it from GPUI.
     #[cfg(target_family = "wasm")]
-    pub fn pasted_on_page(&mut self, text: String, picture: Vec<u8>, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.focus.is_focused(window) {
-            return;
+    pub fn pasted_on_page(&mut self, text: String, files: Vec<Chosen>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focus.is_focused(window) {
+            self.pasted_files(Some(text), files, cx);
         }
-        let mut entries = vec![ClipboardEntry::String(ClipboardString::new(text))];
-        if !picture.is_empty() {
-            // Its kind is found out from what is in it.
-            entries.push(ClipboardEntry::Image(Image::from_bytes(ImageFormat::Png, picture)));
-        }
-        self.pasted(ClipboardItem { entries }, cx);
     }
 
     /// Opens a file dropped anywhere on the window. GPUI's own `on_drop` ignores files if the last input was a key.

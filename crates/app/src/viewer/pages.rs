@@ -438,8 +438,12 @@ impl Viewer {
     /// Puts copied pages after the chosen ones, or else after the one in view.
     pub(super) fn paste_pages(&mut self, other: &Document, cx: &mut Context<Self>) {
         self.finish_markup(cx);
-        let after = self.picked_pages().last().copied().filter(|_| self.has_picked()).unwrap_or(self.current_page());
-        self.place_pages(other, after + 1, cx);
+        self.place_pages(other, self.after_picked(), cx);
+    }
+
+    /// The place after the chosen pages, or else after the one in view.
+    pub(super) fn after_picked(&self) -> usize {
+        self.picked_pages().last().copied().filter(|_| self.has_picked()).unwrap_or(self.current_page()) + 1
     }
 
     /// Puts all pages of another document before the page `at`, and chooses them.
@@ -713,7 +717,7 @@ impl Viewer {
     pub(super) fn draw_add(&self, t: Theme, cx: &mut Context<Self>) -> Div {
         let glide = self.glide_of(self.sizes.len()).1;
         div().absolute().top(px(self.thumb_top(self.sizes.len()) + 10.0 + glide)).left_0().w_full().flex().justify_center().child(
-            icon_button("plus", "Add files", Look::Normal, t).on_click(cx.listener(|this, _, window, cx| {
+            icon_button("plus", "Add file", Look::Normal, t).on_click(cx.listener(|this, _, window, cx| {
                 this.add_pages(usize::MAX, window, cx);
             })),
         ).child(
@@ -794,10 +798,10 @@ impl Viewer {
             row("copy-pages", "copy", "Copy", true, Box::new(|this, _, cx| {
                 this.copy_pages(cx);
             })),
-            row("paste-pages", "paste", "Paste", cx.has_global::<Copied>(), Box::new(|this, _, cx| {
-                if let Some(document) = cx.try_global::<Copied>().map(|c| c.document.clone()) {
-                    this.paste_pages(&document, cx);
-                }
+            row("paste-pages", "paste", "Paste", true, Box::new(|this, _, cx| {
+                // Into the sidebar, whatever was pressed before.
+                this.picked.active = true;
+                this.paste(cx);
             })),
             line(),
             row("turn-right", "rotate", "Rotate right", true, Box::new(|this, _, cx| this.rotate_picked(1, cx))),
@@ -807,8 +811,8 @@ impl Viewer {
             line(),
             row("blank-before", "page-add", "Add blank page before", true, Box::new(move |this, _, cx| this.add_blank(first, cx))),
             row("blank-after", "page-add", "Add blank page after", true, Box::new(move |this, _, cx| this.add_blank(last + 1, cx))),
-            row("add-before", "page-before", "Add files before...", true, Box::new(move |this, w, cx| this.add_pages(first, w, cx))),
-            row("add-after", "page-after", "Add files after...", true, Box::new(move |this, w, cx| this.add_pages(last + 1, w, cx))),
+            row("add-before", "page-before", "Add file before...", true, Box::new(move |this, w, cx| this.add_pages(first, w, cx))),
+            row("add-after", "page-after", "Add file after...", true, Box::new(move |this, w, cx| this.add_pages(last + 1, w, cx))),
             line(),
             row("export-images", "picture", export, true, Box::new(|this, w, cx| this.open_imaging(this.picked_pages(), w, cx))),
             line(),

@@ -121,11 +121,11 @@ fn open_window(file: Option<Result<Chosen, SharedString>>, bench: bool, cx: &mut
                 });
                 platform::on_paste({
                     let (this, window) = (this.clone(), window.clone());
-                    move |text, picture| {
+                    move |text, files| {
                         let this = this.clone();
                         let _ = window.clone().update(|window, cx| {
                             let viewer = this.read(cx).viewer().clone();
-                            viewer.update(cx, |v, cx| v.pasted_on_page(text, picture, window, cx))
+                            viewer.update(cx, |v, cx| v.pasted_on_page(text, files, window, cx))
                         });
                     }
                 });

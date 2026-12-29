@@ -527,9 +527,9 @@ mod web {
         export function on_pasted(callback) {
             addEventListener("paste", async (event) => {
                 const text = event.clipboardData?.getData("text/plain") ?? "";
-                const item = [...(event.clipboardData?.items ?? [])].find((i) => i.kind === "file" && i.type.startsWith("image/"));
-                const file = item?.getAsFile();
-                callback(text, file ? new Uint8Array(await file.arrayBuffer()) : new Uint8Array());
+                // They are only there until this function first waits.
+                const files = [...(event.clipboardData?.files ?? [])];
+                callback(text, await Promise.all(files.map(async (f) => [f.name, new Uint8Array(await f.arrayBuffer())])));
             }, true);
         }
         export function on_file_drop(callback) {
@@ -552,7 +552,7 @@ mod web {
         /// Whether the browser should ask before leaving the page.
         pub fn set_unsaved(unsaved: bool);
         fn on_file_drop(callback: &Closure<dyn FnMut(f32, f32, js_sys::Array)>);
-        fn on_pasted(callback: &Closure<dyn FnMut(String, Vec<u8>)>);
+        fn on_pasted(callback: &Closure<dyn FnMut(String, js_sys::Array)>);
         #[wasm_bindgen(js_name = on_two_fingers)]
         fn listen_to_two_fingers(callback: &Closure<dyn FnMut(f32, f32, f32, f32, f32)>);
     }
@@ -636,9 +636,9 @@ mod web {
         closure.forget();
     }
 
-    /// Calls `f` for whatever is pasted: its text, and a picture. Either can be empty.
-    pub fn on_paste(f: impl FnMut(String, Vec<u8>) + 'static) {
-        let closure = Closure::new(f);
+    /// Calls `f` for whatever is pasted: its text, and files, such as images. Either can be empty.
+    pub fn on_paste(mut f: impl FnMut(String, Vec<Chosen>) + 'static) {
+        let closure = Closure::new(move |text: String, files: js_sys::Array| f(text, files_of(files)));
         on_pasted(&closure);
         closure.forget();
     }

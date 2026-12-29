@@ -1196,40 +1196,63 @@ impl Viewer {
         .detach();
     }
 
-    /// Takes what comes from the clipboard: pages, or a picture.
-    pub fn pasted(&mut self, item: ClipboardItem, cx: &mut Context<Self>) {
-        if self.document.is_none() {
+    fn pasted(&mut self, item: ClipboardItem, cx: &mut Context<Self>) {
+        let text = item.text();
+        let files = cx.background_executor().spawn(async move {
+            let mut files = vec![];
+            for entry in item.entries() {
+                match entry {
+                    ClipboardEntry::Image(image) => files.push(Chosen { name: "Pasted image".into(), path: None, data: image.bytes.clone(), stamp: None }),
+                    #[cfg(not(target_family = "wasm"))]
+                    ClipboardEntry::ExternalPaths(paths) => {
+                        // Folders and what can not be read are left out.
+                        files.extend(paths.paths().iter().filter(|p| p.is_file()).filter_map(|p| platform::read(p).ok()));
+                        // Some systems add a picture of the file, or its symbol.
+                        files.retain(|f| f.path.is_some());
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            files
+        });
+        cx.spawn(async move |this, cx| {
+            let files = files.await;
+            let _ = this.update(cx, |this, cx| this.pasted_files(text, files, cx));
+        })
+        .detach();
+    }
+
+    /// Takes what comes from the clipboard: text for a field, copied pages, or files. In the sidebar, files become pages. Elsewhere,
+    /// images go on the page, and only other files become pages.
+    pub fn pasted_files(&mut self, text: Option<String>, files: Vec<Chosen>, cx: &mut Context<Self>) {
+        if self.document.is_none() || self.paste_field(text.clone(), cx) {
             return;
         }
+        let copied = cx.try_global::<pages::Copied>().filter(|c| Some(&c.text) == text.as_ref()).map(|c| c.document.clone());
+        if let Some(document) = copied {
+            return self.paste_pages(&document, cx);
+        }
+        if files.is_empty() {
+            return self.say("Nothing to paste. Copy an image, a file or pages first.", cx);
+        }
+        if self.has_picked() {
+            return self.insert_all(files, self.after_picked(), cx);
+        }
+        let read = cx.background_executor().spawn(async move {
+            files.into_iter().map(|file| read_picture(&file.data).ok_or(file)).collect::<Vec<_>>()
+        });
         cx.spawn(async move |this, cx| {
-            let text = item.text();
-            if this.update(cx, |this, cx| this.paste_field(text.clone(), cx)).unwrap_or(true) {
-                return;
-            }
-            let pages = this.update(cx, |this, cx| {
-                let copied = cx.try_global::<pages::Copied>().filter(|c| Some(&c.text) == text.as_ref()).map(|c| c.document.clone());
-                if let Some(document) = &copied {
-                    this.paste_pages(document, cx);
+            let read = read.await;
+            let _ = this.update(cx, |this, cx| {
+                let mut others = vec![];
+                for one in read {
+                    match one {
+                        Ok(picture) => this.place_picture(&picture, cx),
+                        Err(file) => others.push(file),
+                    }
                 }
-                copied.is_some()
-            });
-            if pages.unwrap_or(true) {
-                return;
-            }
-            let picture = cx
-                .background_executor()
-                .spawn(async move {
-                    item.entries().iter().find_map(|entry| match entry {
-                        ClipboardEntry::Image(image) => read_picture(&image.bytes),
-                        #[cfg(not(target_family = "wasm"))]
-                        ClipboardEntry::ExternalPaths(paths) => read_picture(&std::fs::read(paths.paths().first()?).ok()?),
-                        _ => None,
-                    })
-                })
-                .await;
-            let _ = this.update(cx, |this, cx| match picture {
-                Some(picture) => this.place_picture(&picture, cx),
-                None => this.say("Nothing to paste. Copy a picture or pages first.", cx),
+                this.insert_all(others, this.after_picked(), cx);
             });
         })
         .detach();
