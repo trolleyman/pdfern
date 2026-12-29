@@ -78,7 +78,7 @@ fn answers_come_with_their_comment() {
 fn answering_changing_and_removing() {
     let blank = document(&[""], "");
     let (page, id) = blank.annotate(0, New::Comment { at: (50.0, 60.0), text: "Why?", color: [255, 214, 10] }).unwrap();
-    let page = page.sign_annotation(0, id, ADA).unwrap();
+    let page = page.sign_annotation(0, id, ADA, true).unwrap();
     let (page, first) = page.answer(0, id, "Because", BEN).unwrap();
     let (page, second) = page.answer(0, id, "\u{41f}\u{43e}\u{43d}\u{44f}\u{43b}", ADA).unwrap();
     let before = page.render(0, 1.0).unwrap().rgba;
@@ -90,7 +90,7 @@ fn answering_changing_and_removing() {
     assert_eq!(page.render(0, 1.0).unwrap().rgba, before);
     let changed = page.change_answer(0, first, "So", BEN).unwrap();
     assert_eq!(texts(&changed, 0)[0][2], "So");
-    let removed = changed.remove_answer(0, second).unwrap();
+    let removed = changed.remove_answer(0, second, id).unwrap().0;
     assert_eq!(texts(&removed, 0), [["Why?", "So"]]);
     // All of them go with their comment.
     let none = changed.remove_annotation(0, id).unwrap();
@@ -109,7 +109,7 @@ fn formatting_goes_when_an_answer_changes() {
 fn what_was_answered_to_an_answer_stays() {
     let page = reviewed();
     let id = page.comments(0)[0].answers[0].id;
-    let removed = saved(&page.remove_answer(0, id).unwrap());
+    let removed = saved(&page.remove_answer(0, id, 0).unwrap().0);
     assert_eq!(texts(&removed, 0), [["Why?", "Second"]]);
     // The state of the answer went with it.
     assert_eq!(removed.comments(0)[0].state.as_ref().unwrap().status, Status::Completed);
@@ -198,7 +198,7 @@ fn anything_can_have_words() {
     let new = New::Figure { figure: Figure::Box, shape, width: 2.0, color: [200, 0, 0], fill: None, round: 0.0 };
     let (page, id) = blank.annotate(0, new).unwrap();
     assert!(page.comments(0).is_empty());
-    let page = page.change_annotation(0, id, Change::Text("Look here")).unwrap().sign_annotation(0, id, ADA).unwrap();
+    let page = page.change_annotation(0, id, Change::Text("Look here")).unwrap().sign_annotation(0, id, ADA, true).unwrap();
     // They stay when it changes.
     let page = saved(&page.change_annotation(0, id, Change::Color([0, 0, 200])).unwrap());
     assert_eq!(texts(&page, 0), [["Look here"]]);

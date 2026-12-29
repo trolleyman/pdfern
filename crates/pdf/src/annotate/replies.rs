@@ -326,14 +326,14 @@ impl Document {
         all
     }
 
-    /// A version in which something says who made it, and when it changed.
-    pub fn sign_annotation(&self, page: usize, id: usize, by: Byline) -> Result<Document, Error> {
+    /// A version in which something says when it changed, and if its words are new, also who wrote them.
+    pub fn sign_annotation(&self, page: usize, id: usize, by: Byline, is_new: bool) -> Result<Document, Error> {
         let mut edit = Edit::new(self, page)?;
         let mut a = edit.existing(id)?;
-        if self.words(a.raw("T")).trim().is_empty() && !by.author.is_empty() {
+        if is_new && self.words(a.raw("T")).trim().is_empty() && !by.author.is_empty() {
             a.0.insert("T".into(), string(by.author));
         }
-        if !a.has("CreationDate") {
+        if is_new && !a.has("CreationDate") {
             a.0.insert("CreationDate".into(), string(by.date));
         }
         a.0.insert("M".into(), string(by.date));
@@ -365,19 +365,24 @@ impl Document {
         Ok(edit.done())
     }
 
-    /// A version without an answer. What was answered to it stays, as answers to what it answered itself.
-    pub fn remove_answer(&self, page: usize, id: usize) -> Result<Document, Error> {
+    /// A version without an answer to a comment, and the place that the comment has then. What was answered to the answer stays,
+    /// as answers to what it answered itself.
+    pub fn remove_answer(&self, page: usize, id: usize, comment: usize) -> Result<(Document, usize), Error> {
         let mut edit = Edit::new(self, page)?;
         let gone = edit.existing(id)?;
-        let Some(num) = number(&edit.annotations[id]) else { return self.remove_annotation(page, id) };
+        let missing = || Error("it is not there any more".into());
+        let own = edit.annotations.get(comment).and_then(number).ok_or_else(missing)?;
+        let num = number(&edit.annotations[id]);
         for i in 0..edit.annotations.len() {
             let Ok(mut other) = edit.existing(i) else { continue };
-            if i != id && number(other.raw("IRT")) == Some(num) && !is_state(&other) {
+            if i != id && num.is_some() && number(other.raw("IRT")) == num && !is_state(&other) {
                 other.0.insert("IRT".into(), gone.raw("IRT").clone());
                 edit.put(Some(i), other);
             }
         }
-        edit.done().remove_annotation(page, id)
+        let new = edit.done().remove_annotation(page, id)?;
+        let place = Edit::new(&new, page)?.annotations.iter().position(|a| number(a) == Some(own)).ok_or_else(missing)?;
+        Ok((new, place))
     }
 
     /// A version in which a comment is done, or is not any more.
