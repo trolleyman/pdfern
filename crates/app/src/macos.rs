@@ -1,4 +1,6 @@
 //! What GPUI leaves out on macOS: files opened from the Finder, asking before the system quits the app, and printing.
+pub mod drag;
+
 use block2::RcBlock;
 use futures_channel::oneshot;
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};

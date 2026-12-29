@@ -247,6 +247,19 @@ impl Document {
         Ok(new.with_changes(new.moved_labels(&sound)))
     }
 
+    /// A version with only some pages, to pass on. Nothing leads to the others any more, so `save_anew` leaves them out.
+    pub fn only_pages(&self, pages: &[usize]) -> Result<Document, Error> {
+        let others: Vec<usize> = (0..self.page_count()).filter(|p| !pages.contains(p)).collect();
+        if others.is_empty() {
+            return Ok(self.clone_version());
+        }
+        let new = self.delete_pages(&others)?;
+        let kept: HashSet<u32> = new.file.pages.iter().filter_map(|p| p.num).collect();
+        // Links and bookmarks can still lead to them.
+        let gone = others.iter().filter_map(|p| self.file.pages[*p].num).filter(|num| !kept.contains(num));
+        Ok(new.with(gone.map(|num| (num, Object::Null))))
+    }
+
     /// A version with some pages, in their order, before the one that is now at `to`, or at the end.
     pub fn move_pages(&self, pages: &[usize], to: usize) -> Result<Document, Error> {
         let mut pages: Vec<usize> = pages.iter().copied().filter(|p| *p < self.page_count()).collect();
@@ -728,6 +741,20 @@ mod tests {
         assert_eq!(heights(&four.delete_pages(&[2]).unwrap()), [110.0, 120.0, 140.0]);
         assert!(four.delete_pages(&[0, 1, 2, 3]).is_err());
         assert!(moved.delete_pages(&[2]).unwrap().same_page(&moved, 0));
+    }
+
+    #[test]
+    fn some_pages_are_all_there_is() {
+        let only = four().only_pages(&[1, 3]).unwrap();
+        assert_eq!(heights(&only), [120.0, 140.0]);
+        let saved = only.save_anew();
+        assert_eq!(heights(&Document::open(saved.clone()).unwrap()), [120.0, 140.0]);
+        // A name still leads to the third page.
+        let has = |data: &[u8], what: &[u8]| data.windows(what.len()).any(|w| w == what);
+        assert!(has(&four().delete_pages(&[0, 2]).unwrap().save_anew(), b"130"));
+        assert!(!has(&saved, b"130") && has(&saved, b"140"));
+        assert_eq!(heights(&four().only_pages(&[0, 1, 2, 3]).unwrap()), [110.0, 120.0, 130.0, 140.0]);
+        assert!(four().only_pages(&[]).is_err());
     }
 
     #[test]

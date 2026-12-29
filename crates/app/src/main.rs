@@ -136,6 +136,7 @@ fn follow_system(
 ) {
     use futures_util::StreamExt;
     macos::ask_before_quitting();
+    cx.background_executor().spawn(async { macos::drag::clear() }).detach();
     cx.on_action(|_: &viewer::Hide, cx| cx.hide());
     cx.on_action(|_: &viewer::HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &viewer::ShowAll, cx| cx.unhide_other_apps());

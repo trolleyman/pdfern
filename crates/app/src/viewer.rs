@@ -3,6 +3,8 @@ mod about;
 mod arrange;
 mod certificate;
 mod color;
+#[cfg(target_os = "macos")]
+mod drag_out;
 mod edit;
 mod float;
 mod forms;
@@ -346,6 +348,9 @@ pub struct Viewer {
     form_menu: Option<(usize, usize)>,
     spelling: spelling::Checked,
     picked: pages::Picked,
+    /// Chosen pages that are being dragged out of the window.
+    #[cfg(target_os = "macos")]
+    leaving: Option<drag_out::Leaving>,
     glide: pages::Glide,
     coast: Coast,
     arrange: arrange::Arrange,
@@ -505,6 +510,8 @@ impl Viewer {
             form_menu: None,
             spelling: Default::default(),
             picked: Default::default(),
+            #[cfg(target_os = "macos")]
+            leaving: None,
             glide: Default::default(),
             coast: Default::default(),
             arrange: Default::default(),
@@ -1488,6 +1495,8 @@ impl Viewer {
                     self.pressed_link = None;
                 }
                 self.update_drag();
+                #[cfg(target_os = "macos")]
+                self.drag_out(window, cx);
                 cx.notify();
             }
             None => {
@@ -1560,15 +1569,25 @@ impl Viewer {
     fn open_dropped(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let gap = self.picked.gap.take();
         let Some(path) = self.dropping.take() else { return };
+        #[cfg(target_os = "macos")]
+        if self.drop_carried(&path, gap, window, cx) {
+            return;
+        }
         // On the web, the page itself listens for files.
         #[cfg(target_family = "wasm")]
         let _ = (path, gap, window, cx);
         #[cfg(not(target_family = "wasm"))]
         {
-            let read = cx.background_executor().spawn(async move { platform::read(&path) });
+            let from = path.clone();
+            let read = cx.background_executor().spawn(async move { platform::read(&from) });
             cx.spawn_in(window, async move |this, cx| {
                 let read = read.await;
                 let _ = this.update_in(cx, |this, window, cx| match read {
+                    #[cfg(target_os = "macos")]
+                    Ok(file) if gap.is_none() && crate::macos::drag::is_ours(&path) => {
+                        // Of another PDFrond that runs. Nothing may be saved there, as it will be deleted.
+                        this.dropped(Chosen { path: None, stamp: None, ..file }, window, cx)
+                    }
                     Ok(file) => match gap {
                         Some(at) => this.insert(file, at, cx),
                         None => this.dropped(file, window, cx),
@@ -3274,6 +3293,8 @@ impl Render for Viewer {
                 this.dropping = e.drag(cx).paths().first().cloned();
                 this.mouse = e.event.position;
                 this.aim();
+                #[cfg(target_os = "macos")]
+                this.ignore_own(cx);
                 cx.notify();
             }))
             .child(self.toolbar(window, t, cx))
