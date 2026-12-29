@@ -228,6 +228,8 @@ pub struct Passage {
     siblings: Option<Vec<(Style, usize, Arc<Font>)>>,
     borrowed: Vec<char>,
     lacking: Vec<char>,
+    /// How far letters are raised above or below where the lines are.
+    raised: f32,
     /// Whether it is known which hyphens only divide a word.
     divided: bool,
     /// Writes every operator anew, for testing.
@@ -447,16 +449,32 @@ impl Passage {
             siblings: None,
             borrowed: vec![],
             lacking: vec![],
+            raised: 0.0,
             divided: false,
             all_anew: false,
             items,
         };
+        this.raised = this.raise(&all);
         this.build(document, all);
         this.learn();
         this.find_doubles();
         this.hold_marks(document);
         this.show_original();
         Ok(this)
+    }
+
+    /// How far the boxes of letters are from their lines.
+    fn raise(&self, all: &[Vec<Letter>]) -> f32 {
+        let steps: HashSet<usize> = all.iter().flatten().map(|l| l.step).collect();
+        let far = |step: usize| -> Option<f32> {
+            let (ctm, tm, glyphs, look) = show(&self.items, step)?;
+            let c = self.items.chars.get(self.items.shown.get(glyphs.start)?.char)?;
+            let y = apply(self.back, apply(ctm.pre_concat(tm), (0.0, 0.0))).1;
+            let size = direction(ctm, tm, look)?.2 / look.font.em();
+            let [_, top, _, _] = bounds(corners([c.x, c.y, c.x + c.width, c.y + c.height]).map(|p| self.to_local(p)));
+            Some((top + 0.8 * size - y).abs()).filter(|v| *v < 10.0 * size)
+        };
+        steps.into_iter().filter_map(far).fold(0.0, f32::max)
     }
 
     /// Makes cells and lines out of the letters, and finds out how the paragraph is set.
@@ -1370,7 +1388,7 @@ impl Passage {
 
     /// The part of the page that it covers and covered before.
     pub fn rect(&self) -> [f32; 4] {
-        let around = |left: f32, right: f32, y: f32, size: f32| [left - size, y - 1.3 * size, right + size, y + 0.6 * size];
+        let around = |left: f32, right: f32, y: f32, size: f32| [left - size, y - 1.3 * size - self.raised, right + size, y + 0.6 * size + self.raised];
         let now = self.rows.iter().map(|r| around(r.left, r.right, r.y, r.size));
         let all = now.chain(self.lines.iter().map(|l| around(l.left, l.right, l.y, l.size))).reduce(union).unwrap_or_default();
         bounds(corners(all).map(|p| self.to_page(p)))

@@ -94,6 +94,7 @@ fn try_file(path: &Path, pages: usize, lines: usize, add: &mut dyn FnMut(String,
                 let written = passage.written(&document).and_then(|d| Document::open(d.save()));
                 let area = passage.rect();
                 let borrowed = passage.borrowed().len() + passage.lacking().len() > 0;
+                let new_text = new;
                 let new = match written {
                     Ok(new) => new,
                     Err(e) => {
@@ -116,8 +117,17 @@ fn try_file(path: &Path, pages: usize, lines: usize, add: &mut dyn FnMut(String,
                     let wanted: Vec<String> = text.split('\n').map(plain).collect();
                     wanted.iter().all(|w| read.contains(w.as_str()))
                 };
+                // The same letters in another order: what is on a line was not drawn from left to right.
+                let sorted = |text: &str| {
+                    let mut chars: Vec<char> = plain(text).chars().collect();
+                    chars.sort_unstable();
+                    chars
+                };
+                let read_before = plain(&document.text(page).unwrap_or_default().iter().map(|c| c.text.as_str()).collect::<String>());
+                let (gone, came) = (plain(&was[part.start..part.end]), plain(&new_text));
+                let same = sorted(&format!("{read_before}{came}")) == sorted(&format!("{read}{gone}"));
                 let mark = if borrowed { ", similar font" } else { "" };
-                add(format!("{what}: {}{mark}", if found { "right" } else { "reads differently" }), format!("{place} rows {rows}"));
+                add(format!("{what}: {}{mark}", if found { "right" } else if same { "right letters, drawn in another order" } else { "reads differently" }), format!("{place} rows {rows}"));
                 passage.retype(&document, &was, 0);
                 if passage.is_changed() {
                     add("undone, but still changed".into(), place.clone());
