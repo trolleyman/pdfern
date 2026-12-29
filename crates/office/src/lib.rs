@@ -4,6 +4,7 @@ mod lines;
 mod numbering;
 mod package;
 mod pptx;
+mod table;
 mod text;
 mod theme;
 
