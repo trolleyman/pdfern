@@ -2255,7 +2255,7 @@ impl Viewer {
         let circle = div().size_full().rounded_full().bg(white()).border_1().border_color(t.line).relative().child(strike);
         let ring = if inside.is_none() { t.accent } else { gpui::transparent_black() };
         let none = div().id("no-color").size(px(20.0)).ml(px(4.0)).rounded_full().border_2().border_color(ring).p(px(2.0)).child(circle);
-        Some(none.tooltip(crate::style::tip("Nothing inside".into())).on_click(cx.listener(move |this, _, _, cx| this.set_inside(chosen, None, false, cx))))
+        Some(none.tooltip(crate::style::tip("No fill".into())).on_click(cx.listener(move |this, _, _, cx| this.set_inside(chosen, None, false, cx))))
     }
 
     /// The figures to choose from, which stay there as long as the tool is in use.
@@ -2291,7 +2291,7 @@ impl Viewer {
                 cx.notify();
             }))
         };
-        let (edge, inside) = (part("edge", "Line", false), part("inside", "Inside", true));
+        let (edge, inside) = (part("edge", "Line", false), part("inside", "Fill", true));
         let round = (figure == Figure::Box).then(|| self.size_control(Measure::Round, chosen, space, t, cx));
         let round = round.map(|r| div().flex().items_center().child(line()).child(div().px(px(5.0)).text_color(t.faint).child("Corners")).child(r));
         div().flex().items_center().gap(px(2.0)).child(edge).child(inside).children(round)
@@ -2551,7 +2551,7 @@ impl Viewer {
             Some(Tool::Select) => {
                 let on = self.group.deep;
                 let deep = div().id("deep").h(px(30.0)).px(px(8.0)).flex().items_center().rounded(px(6.0));
-                let deep = deep.map(|d| if on { d.bg(t.pressed) } else { d.hover(|s| s.bg(t.hover)) }).child("Also text and pictures of the page");
+                let deep = deep.map(|d| if on { d.bg(t.pressed) } else { d.hover(|s| s.bg(t.hover)) }).child("Include page content");
                 Some(bar(t).child(deep.on_click(cx.listener(|this, _, _, cx| {
                     this.group.deep = !this.group.deep;
                     cx.notify();
@@ -2566,25 +2566,25 @@ impl Viewer {
         let figures = if let Some(Tool::Figure(now)) = self.markup.tool { Some(self.figures(now, t, cx)) } else { None };
         let line = || div().w(px(1.0)).h(px(20.0)).mx_1().bg(t.line);
         let tools = bar(t)
-            .child(tool("highlight", "Highlight text (Ctrl+H)", Tool::Mark(Mark::Highlight), cx))
-            .child(tool("underline", "Underline text (Ctrl+U)", Tool::Mark(Mark::Underline), cx))
-            .child(tool("strike", "Strike out text", Tool::Mark(Mark::StrikeOut), cx))
+            .child(tool("highlight", "Highlight (Ctrl+H)", Tool::Mark(Mark::Highlight), cx))
+            .child(tool("underline", "Underline (Ctrl+U)", Tool::Mark(Mark::Underline), cx))
+            .child(tool("strike", "Strikethrough", Tool::Mark(Mark::StrikeOut), cx))
             .child(line())
-            .child(tool("comment", "Add a comment", Tool::Comment, cx))
-            .child(tool("text", if cfg!(target_family = "wasm") { "Add a text box" } else { "Add a text box (Ctrl+T)" }, Tool::Text, cx))
+            .child(tool("comment", "Add comment", Tool::Comment, cx))
+            .child(tool("text", if cfg!(target_family = "wasm") { "Add text box" } else { "Add text box (Ctrl+T)" }, Tool::Text, cx))
             .child(tool("pen", "Draw", Tool::Draw, cx))
-            .child(tool("shapes", "Add a shape", Tool::Figure(self.markup.figure), cx))
+            .child(tool("shapes", "Add shape", Tool::Figure(self.markup.figure), cx))
             .child(
-                icon_button("picture", "Add a picture, or paste one (Ctrl+V)", Look::Normal, t)
+                icon_button("picture", "Add picture", Look::Normal, t)
                     .on_click(cx.listener(|this, _, window, cx| this.insert_picture(window, cx))),
             )
             .child(
-                icon_button("sign", "Add your signature", Look::Normal, t)
+                icon_button("sign", "Add signature", Look::Normal, t)
                     .on_click(cx.listener(|this, _, window, cx| this.sign(window, cx))),
             )
             .child(line())
-            .child(tool("select", "Choose several things", Tool::Select, cx))
-            .child(tool("arrange", "Move text and pictures", Tool::Arrange, cx));
+            .child(tool("select", "Select box", Tool::Select, cx))
+            .child(tool("arrange", "Move elements", Tool::Arrange, cx));
         div().absolute().bottom(px(16.0)).w_full().flex().flex_col().items_center().gap(px(8.0)).children(options).children(figures).child(tools)
     }
 

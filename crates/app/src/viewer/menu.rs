@@ -40,7 +40,7 @@ fn menus() -> Menus {
         None,
         e("save", "Save", Changes, Save),
         e("save-as", "Save as...", Document, SaveAs),
-        e("save-as", "Save a copy without annotations...", Document, SaveClean),
+        e("save-as", "Save without annotations...", Document, SaveClean),
         None,
         e("info", "Document details", Document, ShowDocument),
         e("print", "Print...", Document, Print),
@@ -75,7 +75,7 @@ fn menus() -> Menus {
         e("columns-3", "Three columns", Document, ThreeColumns),
         e("columns-4", "Four columns", Document, FourColumns),
         e("sidebar", "Sidebar", Document, ToggleSidebar),
-        e("markup", "Tools at the bottom", Document, Markup),
+        e("markup", "Tools", Document, Markup),
     ];
     let go = vec![
         e("up", "First page", Document, FirstPage),
@@ -89,16 +89,16 @@ fn menus() -> Menus {
     let tools = vec![
         e("highlight", "Highlight", Document, Highlight),
         e("underline", "Underline", Document, Underline),
-        e("text", "Text box", Document, TextBox),
-        e("sign", "Signature...", Document, AddSignature),
-        e("certificate", "Sign with a certificate...", Document, SignWithCertificate),
+        e("text", "Add text box", Document, TextBox),
+        e("sign", "Add signature...", Document, AddSignature),
+        e("certificate", "Sign with certificate...", Document, SignWithCertificate),
         None,
         e("rotate", "Rotate page right", Document, RotateRight),
         e("rotate-left", "Rotate page left", Document, RotateLeft),
         None,
-        e("scan", "Recognise text in scans", Scans, Recognize),
+        e("scan", "Recognise text", Scans, Recognize),
         None,
-        e("delete", "Delete all annotations", Document, DeleteAnnotations),
+        e("delete", "Delete annotations", Document, DeleteAnnotations),
     ];
     let mut help = vec![e("licence", "Licences", Nothing, ShowLicences), e("source", "Source code", Nothing, ShowSource)];
     if !cfg!(target_os = "macos") {

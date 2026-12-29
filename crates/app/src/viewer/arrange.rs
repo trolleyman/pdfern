@@ -203,7 +203,7 @@ impl Viewer {
         // Below it, or above if the tools are in the way.
         let top = if to.1 + 54.0 < self.view.1 - 64.0 { to.1 + 12.0 } else { (from.1 - 54.0).max(8.0) };
         let copy = (!chosen.text.is_empty()).then(|| {
-            icon_button("copy", "Copy text", Look::Normal, t).on_click(cx.listener(|this, _, _, cx| {
+            icon_button("copy", "Copy", Look::Normal, t).on_click(cx.listener(|this, _, _, cx| {
                 if let Some(chosen) = &this.arrange.chosen {
                     cx.write_to_clipboard(ClipboardItem::new_string(chosen.text.clone()));
                 }

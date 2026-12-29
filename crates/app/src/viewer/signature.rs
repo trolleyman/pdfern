@@ -425,7 +425,7 @@ impl Viewer {
         };
         let shown = match new {
             Signature::Drawn(_) if signing.by_picture => {
-                let choose = text_button("signature-picture", "Choose a picture...", false, t);
+                let choose = text_button("signature-picture", "Choose picture...", false, t);
                 let choose = choose.on_click(cx.listener(|this, _, window, cx| this.sign_with_picture(window, cx)));
                 div().size_full().flex().items_center().justify_center().bg(t.panel).child(choose).into_any_element()
             }

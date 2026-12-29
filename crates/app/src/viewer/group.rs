@@ -309,7 +309,7 @@ impl Viewer {
         let rects = marks.iter().map(|a| a.rect).chain(self.group.items.iter().flat_map(|i| i.rects.iter().copied()));
         let all = rects.reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])?;
         let (from, to) = (self.on_view(page, (all[0], all[1])), self.on_view(page, (all[2], all[3])));
-        let count = div().px_2().text_color(t.faint).whitespace_nowrap().child(format!("{} chosen", self.group.count()));
+        let count = div().px_2().text_color(t.faint).whitespace_nowrap().child(format!("{} selected", self.group.count()));
         let colors = self.group_color().map(|now| self.group_colors(now, to.1 + 54.0 > self.view.1 / 2.0, t, cx));
         let wide = 120.0 + if colors.is_some() { 230.0 } else { 0.0 };
         let left = ((from.0 + to.0 - wide) / 2.0).min(self.view.0 - SCROLLBAR - 8.0 - wide).max(8.0);

@@ -76,6 +76,17 @@ pub fn keys(cx: &App) -> Vec<KeyBinding> {
 const TOOLBAR: f32 = 44.0;
 /// The size of the text of the app.
 const TEXT: f32 = 13.0;
+/// Where the view was, to go back to.
+#[derive(Clone, Copy)]
+struct Stop {
+    page: usize,
+    /// The points above the view on the page, and how far it was scrolled sideways.
+    above: f32,
+    across: f32,
+    zoom: f32,
+    fit: Option<Fit>,
+}
+
 /// What the zoom can follow.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Fit {
@@ -362,9 +373,11 @@ pub struct Viewer {
     /// The link the mouse was pressed on, and where. Moving away selects text instead.
     pressed_link: Option<(Link, Point<Pixels>)>,
     /// Where the view was before each jump, as a page and the points above the view on it.
-    history: Vec<(usize, f32)>,
+    history: Vec<Stop>,
     /// And where it was before going back.
-    future: Vec<(usize, f32)>,
+    future: Vec<Stop>,
+    /// When the zoom last changed, as one gesture is many small changes.
+    zoomed: Option<Instant>,
     /// A file being dragged over the window.
     dropping: Option<PathBuf>,
     /// When the view last scrolled because of a selection past its edge.
@@ -505,6 +518,7 @@ impl Viewer {
             pressed_link: None,
             history: vec![],
             future: vec![],
+            zoomed: None,
             dropping: None,
             autoscrolled: None,
             bench: None,
@@ -1026,8 +1040,10 @@ impl Viewer {
             STEPS.iter().rev().find(|s| **s < now * 0.99)
         };
         if let Some(step) = step {
-            self.fit = None;
-            self.zoom_to(step * FULL, self.view.1 / 2.0);
+            self.zooming(|this| {
+                this.fit = None;
+                this.zoom_to(step * FULL, this.view.1 / 2.0);
+            });
             cx.notify();
         }
     }
@@ -1040,10 +1056,17 @@ impl Viewer {
         }
     }
 
-    /// The page at the top of the view, and the points above the view on it.
-    fn place_now(&self) -> (usize, f32) {
+    fn place_now(&self) -> Stop {
         let page = self.page_at(self.scroll.1);
-        (page, (self.scroll.1 - self.top(page)) / self.zoom)
+        Stop { page, above: (self.scroll.1 - self.top(page)) / self.zoom, across: self.scroll.0, zoom: self.zoom, fit: self.fit }
+    }
+
+    fn remember(&mut self, place: Stop) {
+        self.future.clear();
+        self.history.push(place);
+        if self.history.len() > 100 {
+            self.history.remove(0);
+        }
     }
 
     /// Goes somewhere else, and remembers from where, if it was not there already.
@@ -1053,26 +1076,41 @@ impl Viewer {
         }
         let (place, before) = (self.place_now(), self.scroll.1);
         go(self);
-        if (self.scroll.1 - before).abs() < 1.0 {
-            return;
-        }
-        self.future.clear();
-        self.history.push(place);
-        if self.history.len() > 100 {
-            self.history.remove(0);
+        if (self.scroll.1 - before).abs() >= 1.0 {
+            self.zoomed = None;
+            self.remember(place);
         }
     }
 
-    /// Goes to where the view was before the last jump, or else forward again.
+    /// Changes the zoom, and remembers what it was. Changes shortly after each other count as one.
+    fn zooming(&mut self, change: impl FnOnce(&mut Self)) {
+        if self.sizes.is_empty() {
+            return;
+        }
+        let place = self.place_now();
+        change(self);
+        if (self.zoom / place.zoom - 1.0).abs() > 0.001 {
+            let goes_on = self.zoomed.replace(Instant::now()).is_some_and(|last| last.elapsed().as_secs_f32() < 1.0);
+            if !goes_on {
+                self.remember(place);
+            }
+        }
+    }
+
+    /// Goes to where the view was before the last jump or zoom, or else forward again.
     fn back(&mut self, forward: bool, cx: &mut Context<Self>) {
         if self.sizes.is_empty() {
             return;
         }
         let now = self.place_now();
         let (from, to) = if forward { (&mut self.future, &mut self.history) } else { (&mut self.history, &mut self.future) };
-        if let Some((page, above)) = from.pop() {
+        if let Some(stop) = from.pop() {
             to.push(now);
-            self.scroll_to(self.scroll.0, self.top(page) + above * self.zoom);
+            self.zoomed = None;
+            self.fit = stop.fit;
+            // The window can have another size now.
+            self.zoom = stop.fit.map_or(stop.zoom, |fit| self.fit_zoom(fit, stop.page));
+            self.scroll_to(stop.across, self.top(stop.page) + stop.above * self.zoom);
             cx.notify();
         }
     }
@@ -1520,7 +1558,7 @@ impl Viewer {
         }
         self.fit = self.fit.filter(|_| (larger - 1.0).abs() < 0.001);
         self.scroll_by(-f32::from(moved.x), -f32::from(moved.y));
-        self.zoom_about(self.zoom * larger, x, y);
+        self.zooming(|this| this.zoom_about(this.zoom * larger, x, y));
         cx.notify();
     }
 
@@ -1869,8 +1907,10 @@ impl Viewer {
     }
 
     fn choose_zoom(&mut self, percent: f32, window: &mut Window, cx: &mut Context<Self>) {
-        self.fit = None;
-        self.zoom_to(percent / 100.0 * FULL, self.view.1 / 2.0);
+        self.zooming(|this| {
+            this.fit = None;
+            this.zoom_to(percent / 100.0 * FULL, this.view.1 / 2.0);
+        });
         self.close_zoom_menu(window, cx);
     }
 
@@ -2191,7 +2231,7 @@ impl Viewer {
             .h(px(20.0))
             .relative()
             .cursor(CursorStyle::PointingHand)
-            .tooltip(tip("Pages in a row".into()))
+            .tooltip(tip("Pages per row".into()))
             .child(touch::handle(Hold::Touch, |_, _| true))
             .child(canvas(move |area, _, _| place.set(area), |_, _, _, _| ()).absolute().size_full())
             .child(line)
@@ -2204,7 +2244,7 @@ impl Viewer {
                 cx.notify();
             }));
         let row = div().flex_none().h(px(30.0)).px(px(14.0)).gap(px(12.0)).flex().items_center().border_t_1().border_color(t.line);
-        row.child(bar).child(div().flex_none().text_size(px(12.0)).text_color(t.faint).child(format!("{columns} in a row")))
+        row.child(bar).child(div().flex_none().text_size(px(12.0)).text_color(t.faint).child(format!("{columns} per row")))
     }
 
     fn draw_sidebar(&mut self, t: Theme, cx: &mut Context<Self>) -> Div {
@@ -2361,7 +2401,7 @@ impl Viewer {
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
                     )
                     .when(!small, |d| d.child(
-                        icon_button("open", "Open a file (Ctrl+O)", Look::Normal, t)
+                        icon_button("open", "Open (Ctrl+O)", Look::Normal, t)
                             .on_click(cx.listener(|this, _, window, cx| this.choose(window, cx))),
                     ))
                     .child(
@@ -2415,7 +2455,7 @@ impl Viewer {
                             .on_click(cx.listener(|this, _, _, cx| this.redo(cx))),
                     )
                     .when(wide, |d| d.child(between()).child(
-                        icon_button("rotate", "Rotate this page (Ctrl+])", look(false), t)
+                        icon_button("rotate", "Rotate page (Ctrl+])", look(false), t)
                             .on_click(cx.listener(|this, _, _, cx| this.rotate(1, cx))),
                     ))
                     .when(!small, |d| d.child(between()))
@@ -2517,8 +2557,10 @@ impl Viewer {
         if self.document.is_none() {
             return;
         }
-        self.fit = Some(fit);
-        self.refit(fit);
+        self.zooming(|this| {
+            this.fit = Some(fit);
+            this.refit(fit);
+        });
         cx.notify();
     }
 
@@ -2607,15 +2649,15 @@ impl Viewer {
                     .justify_between()
                     .child(div().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).child("Settings"))
                     .child(
-                        icon_button("close", "Close settings (Escape)", Look::Normal, t)
+                        icon_button("close", "Close (Escape)", Look::Normal, t)
                             .on_click(cx.listener(|this, _, window, cx| this.toggle_settings(window, cx))),
                     ),
             )
             .child(row("Appearance", options(Appearance::ALL, now.appearance, t, move |v, _, cx| appearance(cx, &|s| s.appearance = v))))
-            .child(row("Zoom on opening", options(Zoom::ALL, now.zoom, t, move |v, _, cx| zoom(cx, &|s| s.zoom = v))))
+            .child(row("Initial zoom", options(Zoom::ALL, now.zoom, t, move |v, _, cx| zoom(cx, &|s| s.zoom = v))))
             .child(row("Sidebar at start", options(Sidebar::ALL, now.sidebar, t, move |v, _, cx| sidebar(cx, &|s| s.sidebar = v))))
             .child(row("Back and forward", options(History::ALL, now.history, t, move |v, _, cx| history(cx, &|s| s.history = v))))
-            .child(row("Home and End keys", options(HomeEnd::ALL, now.home_end, t, move |v, _, cx| home_end(cx, &|s| s.home_end = v))))
+            .child(row("Home/End keys", options(HomeEnd::ALL, now.home_end, t, move |v, _, cx| home_end(cx, &|s| s.home_end = v))))
             // macOS smooths by itself.
             .when(!cfg!(target_os = "macos"), |d| {
                 d.child(row("Smooth scrolling", options(Smooth::ALL, now.smooth, t, move |v, _, cx| smooth(cx, &|s| s.smooth = v))))
@@ -2689,7 +2731,7 @@ impl Viewer {
                     .flex()
                     .gap_2()
                     .child(
-                        text_button("choose", "Open a file", true, t)
+                        text_button("choose", "Open file", true, t)
                             .on_click(cx.listener(|this, _, window, cx| this.choose(window, cx))),
                     )
                     .child(
@@ -2758,8 +2800,10 @@ impl Viewer {
                 let d = e.delta.pixel_delta(px(40.0));
                 if e.modifiers.secondary(cx) {
                     let (x, y) = this.local(e.position);
-                    this.fit = None;
-                    this.zoom_about(this.zoom * (f32::from(d.y) / 500.0).exp(), x, y);
+                    this.zooming(|this| {
+                        this.fit = None;
+                        this.zoom_about(this.zoom * (f32::from(d.y) / 500.0).exp(), x, y);
+                    });
                 } else if Self::is_step(e, cx) {
                     let (x, y) = this.coast.pages;
                     this.coast.pages = (x - f32::from(d.x), y - f32::from(d.y));
@@ -2774,8 +2818,10 @@ impl Viewer {
             }))
             .on_pinch(cx.listener(|this, e: &PinchEvent, _, cx| {
                 let (x, y) = this.local(e.position);
-                this.fit = None;
-                this.zoom_about(this.zoom * (1.0 + e.delta), x, y);
+                this.zooming(|this| {
+                    this.fit = None;
+                    this.zoom_about(this.zoom * (1.0 + e.delta), x, y);
+                });
                 cx.notify();
             }))
             .children(pages)
@@ -3014,8 +3060,10 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom_step(true, cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom_step(false, cx)))
             .on_action(cx.listener(|this, _: &ActualSize, _, cx| {
-                this.fit = None;
-                this.zoom_to(FULL, this.view.1 / 2.0);
+                this.zooming(|this| {
+                    this.fit = None;
+                    this.zoom_to(FULL, this.view.1 / 2.0);
+                });
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &Back, _, cx| {

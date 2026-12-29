@@ -95,7 +95,7 @@ impl Viewer {
         self.search.hits = std::mem::take(&mut self.search.hits).into_iter().filter_map(|(p, h)| Some((*to.get(&p)?, h))).collect();
         self.search.current = self.search.current.and_then(|(p, i)| Some((*to.get(&p)?, i)));
         for places in [&mut self.history, &mut self.future] {
-            *places = places.iter().filter_map(|(p, y)| Some((*to.get(p)?, *y))).collect();
+            *places = places.iter().filter_map(|s| Some(Stop { page: *to.get(&s.page)?, ..*s })).collect();
         }
         self.picked.pages = self.picked.pages.iter().filter_map(|p| to.get(p).copied()).collect();
     }
