@@ -44,6 +44,8 @@ pub(super) enum Tool {
     Arrange,
     /// Making a form.
     Field,
+    /// Marking what is to be redacted.
+    Redact,
     /// Dragging the place of a certificate signature.
     Certify,
 }
@@ -798,7 +800,7 @@ impl Viewer {
             self.close_sizes(window, cx);
             return true;
         }
-        if self.maker_release(cx) {
+        if self.redact_release(cx) || self.maker_release(cx) {
             return true;
         }
         if self.close_picker(cx) {
@@ -1346,6 +1348,10 @@ impl Viewer {
             self.maker_down(e, cx);
             return true;
         }
+        if self.is_redacting() {
+            self.redact_down(e, cx);
+            return true;
+        }
         if self.text_down(e, window, cx) {
             return true;
         }
@@ -1569,6 +1575,9 @@ impl Viewer {
         if self.is_making_forms() {
             return self.maker_move(cx);
         }
+        if self.is_redacting() {
+            return cx.notify();
+        }
         if self.text_drag(window, cx) {
             return;
         }
@@ -1710,6 +1719,9 @@ impl Viewer {
     pub(super) fn markup_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_making_forms() {
             return self.maker_up(cx);
+        }
+        if self.is_redacting() {
+            return self.redact_up(cx);
         }
         if self.text_up() {
             return cx.notify();
@@ -1868,6 +1880,7 @@ impl Viewer {
             Some(Tool::Arrange) if !over_added => return Some(self.arrange_cursor()),
             Some(Tool::Arrange) => {}
             Some(Tool::Field) => return Some(self.maker_cursor()),
+            Some(Tool::Redact) => return Some(self.redact_cursor()),
             Some(Tool::Select) | None => {}
             Some(_) => return Some(CursorStyle::Crosshair),
         }
@@ -2794,6 +2807,7 @@ impl Viewer {
                 }))))
             }
             Some(Tool::Field) => self.field_bar(room - 50.0, t, cx),
+            Some(Tool::Redact) => Some(self.redact_bar(t, cx)),
             _ => None,
         };
         let tool = |icon: &'static str, tip: &'static str, tool: Tool, cx: &mut Context<Self>| {

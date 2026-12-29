@@ -105,6 +105,11 @@ fn write_value(out: &mut Vec<u8>, value: &Object, style: Style) {
     }
 }
 
+/// A value as it is in the content of a page.
+pub(crate) fn write_plain(out: &mut Vec<u8>, value: &Object) {
+    write_value(out, value, Style::default());
+}
+
 /// Runs of consecutive numbers.
 fn runs<T>(entries: &BTreeMap<u32, T>) -> Vec<Vec<(u32, &T)>> {
     let mut runs: Vec<Vec<(u32, &T)>> = vec![];
@@ -185,8 +190,8 @@ impl File {
 
     /// The document with its changes, locked with the same password as before, or the new one if there is one.
     pub fn save(&self) -> Vec<u8> {
-        if !matches!(self.lock, Lock::AsBefore) {
-            // Nothing may stay of the file as it was, which anyone could read, or whoever knows the old password.
+        if self.anew || !matches!(self.lock, Lock::AsBefore) {
+            // Nothing may stay of the file as it was: what was redacted, or what the old password opens.
             return self.save_anew();
         }
         if self.changes.is_empty() {

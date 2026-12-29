@@ -62,6 +62,10 @@ impl Viewer {
     /// For some pages, or the current one.
     pub(super) fn open_crop(&mut self, pages: Vec<usize>, window: &mut Window, cx: &mut Context<Self>) {
         self.finish_markup(cx);
+        // Their places are on the page as it is.
+        if self.has_open_redactions(cx) {
+            return;
+        }
         let Some(document) = self.document.clone() else { return };
         let page = pages.first().copied().unwrap_or_else(|| self.current_page());
         let margins = document.margins(page);

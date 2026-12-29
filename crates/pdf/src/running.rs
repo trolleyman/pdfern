@@ -680,6 +680,42 @@ impl Document {
         (any, None)
     }
 
+    /// Without what a page says about its header, footer and watermark for changing them later, which has their text. For redaction.
+    pub(crate) fn without_settings(&self, index: usize) -> Document {
+        let file = &self.file;
+        let Some(page) = file.pages.get(index) else { return self.with([]) };
+        let mut resources = page.resources.dict().cloned().unwrap_or_default();
+        let mut objects = file.get(&resources, "XObject").dict().cloned().unwrap_or_default();
+        let mut changes = vec![];
+        for object in objects.0.values_mut() {
+            let resolved = file.resolve(object);
+            let Some(form) = resolved.stream() else { continue };
+            let Some(mut about) = file.get(&form.dict, "PieceInfo").dict().cloned() else { continue };
+            // Acrobat keeps the text in its own settings.
+            let compound = file.get(&about, COMPOUND).dict().cloned();
+            let has_own = compound.as_ref().is_some_and(|c| c.has("DocSettings"));
+            if about.0.remove("PDFrond").is_none() && !has_own {
+                continue;
+            }
+            if let Some(mut compound) = compound {
+                compound.0.remove("DocSettings");
+                about.0.insert(COMPOUND.into(), Object::Dict(compound.into()));
+            }
+            // Other pages can have the same form.
+            let mut dict = form.dict.clone();
+            dict.0.insert("PieceInfo".into(), Object::Dict(about.into()));
+            let num = file.fresh_number();
+            changes.push((num, Object::Stream(Arc::new(Stream { dict, data: form.data.clone() }))));
+            *object = Object::Ref(num, 0);
+        }
+        let (Some(num), false) = (page.num, changes.is_empty()) else { return self.with([]) };
+        resources.0.insert("XObject".into(), Object::Dict(objects.into()));
+        let mut dict = (*page.dict).clone();
+        dict.0.insert("Resources".into(), Object::Dict(resources.into()));
+        changes.push((num, Object::Dict(dict.into())));
+        self.with(changes)
+    }
+
     /// Whether there are any, also from Acrobat.
     pub fn has_running(&self, kind: Running) -> bool {
         self.running(kind).0
@@ -945,6 +981,22 @@ mod tests {
         assert!(!String::from_utf8_lossy(&content).contains("Watermark"));
         // Its footer is part of the page, as word processors write them, and stays.
         assert!(String::from_utf8_lossy(&content).contains("/Footer"));
+    }
+
+    #[test]
+    fn redaction_forgets_the_settings() {
+        let texts = ["Secret", "", "", "", "Footer", ""].map(str::to_string);
+        let first = HeaderFooter { pages: Some((0, 0)), texts, ..footer() };
+        let old = pages(0, PLAIN).with_header_footer(Some(&first), FACTS, None).unwrap();
+        let new = again(&old.redact(&[(0, [0.0, 0.0, 300.0, 40.0])]).unwrap().document);
+        assert!(words(&new, 0).contains("Footer") && !words(&new, 0).contains("Secret"));
+        assert_eq!(new.header_footer(), None);
+        let all: String = new.file.objects().iter().map(|(n, _)| new.dump(*n)).map(|(o, d)| o + &String::from_utf8_lossy(&d)).collect();
+        let bytes: String = "Secret".bytes().map(|b| format!("{b}, ")).collect();
+        assert!(!all.contains("Secret") && !all.contains(bytes.trim_end_matches(", ")) && !all.contains("536563726574"));
+        // What is left can still be removed.
+        let gone = new.with_header_footer(None, FACTS, None).unwrap();
+        assert!(!words(&gone, 0).contains("Footer"));
     }
 
     #[test]

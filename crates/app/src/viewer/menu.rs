@@ -107,6 +107,7 @@ fn menus() -> Menus {
         e("watermark", "Watermark...", Document, EditWatermark),
         None,
         e("scan", "Recognise text", Scans, Recognize),
+        e("redact", "Redact", Document, super::Redact),
         None,
         e("delete", "Delete annotations", Document, DeleteAnnotations),
     ];

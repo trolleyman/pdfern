@@ -348,6 +348,9 @@ impl Viewer {
 
     /// Asks where to save a copy without annotations. The open document and its file stay as they are.
     pub(super) fn save_clean(&mut self, cx: &mut Context<Self>) {
+        if self.has_open_redactions(cx) {
+            return;
+        }
         self.finish_markup(cx);
         let Some(document) = self.document.clone() else { return };
         let made = cx.background_executor().spawn(async move { document.without_annotations() });
@@ -372,6 +375,9 @@ impl Viewer {
     }
 
     pub(super) fn save(&mut self, elsewhere: bool, after: Option<After>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.has_open_redactions(cx) {
+            return;
+        }
         // As if the mouse was let go. What is dragged would go on from its old place otherwise.
         if let Some(Drag::Markup) = self.drag {
             self.drag = None;

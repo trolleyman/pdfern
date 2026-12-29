@@ -25,8 +25,9 @@ What people open Acrobat for:
 - [x] Giving a file a password, changing it, and taking it off. Preview on macOS does not open files whose password has accented
   letters, though the file is right and other parts of macOS do.
 - [x] Compressing files: images with a lower resolution, and without what nothing uses any more. It shows the size first. Fonts stay whole.
-- [ ] Redaction: blacking out text and pictures so that they are really gone: from the page, the text for searching, comments, the title and earlier
-  versions in the file. Needs a test that looks for the words in the saved bytes, as a mistake would show what somebody meant to hide.
+- [x] Redaction: text, pixels and lines in marked areas are taken out of the page, its forms, patterns, masks and hidden layers, and comments
+  and fields there go. Title, bookmarks and metadata that mention the text go too, and the file is written anew without its old version.
+  Fonts stay whole, so they can still show which letters the document uses. A document can't be saved while marks are not applied.
 - [x] Sums and formats in forms: the usual scripts that Acrobat writes itself and short formulas, not all of JavaScript
 - [x] Making forms to fill in, with a single tool in the bar at the bottom. To be tried in Acrobat.
 - [x] Export to Word, with headings, lists, tables, columns and footnotes. To be tried in Word itself. Drawings become pictures.
@@ -43,7 +44,7 @@ Expected, but few would leave over them:
   no dictionary.
 - [ ] Saving pages as pictures
 
-- [ ] Tabs in the title bar. Only planned so far, see [below](#plan-tabs).
+- [ ] Tabs in the title bar. The design is agreed, see [below](#plan-tabs).
 - [ ] Text boxes and the like that were added in PDFrond or another program and then saved by Acrobat can not be changed here. **Waiting for
   a sample: ask Callum for a PDF that shows it.** Either Acrobat kept them as annotations, and PDFrond has to recognise them, or they are part
   of the page by then. Editing the text of a page helps with that, but a box that moves as one would be better.
@@ -54,7 +55,7 @@ Left out: measuring, what print shops need, 3D and video, portfolios, accounts, 
 
 ### Plan: tabs
 
-Asked for on 29 December 2026, to be agreed before it is built.
+Agreed on 29 December 2026: files open in tabs, and Ctrl+T makes a new one.
 
 How it looks:
 
@@ -91,8 +92,6 @@ How it is built, in this order, each of which works by itself:
 
 The largest risk is step 2 on Windows and Linux, as snapping, resizing and the buttons then depend on GPUI. If that goes badly, the same tabs
 can sit in a row of their own below the title bar.
-
-To be decided: whether Ctrl+T may move away from text boxes, and whether files open in tabs or windows by default (this says tabs).
 
 ### Plan: signatures
 
