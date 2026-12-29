@@ -1,4 +1,4 @@
-//! Standard security handler: opens files given the user or owner password.
+//! Standard security handler: opens files given the user or owner password, and locks them with a new one.
 use crate::object::{Dict, Object};
 use aes::cipher::{BlockDecryptMut, BlockEncryptMut, KeyIvInit, block_padding::NoPadding};
 use md5::{Digest, Md5};
@@ -63,12 +63,20 @@ fn aes_decrypt(key: &[u8], iv: &[u8], data: &[u8]) -> Vec<u8> {
 
 /// Encrypts with a new initialisation vector, which goes first.
 fn aes_encrypt(key: &[u8], num: u32, data: &[u8]) -> Vec<u8> {
-    // Made from the key and the data, so it needs no random numbers yet can not be predicted from outside.
-    let iv = &Sha256::digest([key, &num.to_le_bytes(), data].concat())[..16];
+    let mut iv = [0; 16];
+    if getrandom::fill(&mut iv).is_err() {
+        // Made from the key and the data, it can not be predicted from outside either.
+        iv.copy_from_slice(&Sha256::digest([key, &num.to_le_bytes(), data].concat())[..16]);
+    }
     let pad = 16 - data.len() % 16;
-    let mut out = [iv, data, &vec![pad as u8; pad]].concat();
-    let len = out.len() - 16;
-    let buf = &mut out[16..];
+    let mut out = [&iv, data, &vec![pad as u8; pad]].concat();
+    aes_encrypt_blocks(key, &iv, &mut out[16..]);
+    out
+}
+
+/// Encrypts whole blocks in place.
+fn aes_encrypt_blocks(key: &[u8], iv: &[u8], buf: &mut [u8]) {
+    let len = buf.len();
     if key.len() == 32 {
         let cipher = cbc::Encryptor::<aes::Aes256>::new_from_slices(key, iv).expect("fixed sizes");
         cipher.encrypt_padded_mut::<NoPadding>(buf, len).expect("whole blocks");
@@ -76,7 +84,22 @@ fn aes_encrypt(key: &[u8], num: u32, data: &[u8]) -> Vec<u8> {
         let cipher = cbc::Encryptor::<aes::Aes128>::new_from_slices(key, iv).expect("fixed sizes");
         cipher.encrypt_padded_mut::<NoPadding>(buf, len).expect("whole blocks");
     }
-    out
+}
+
+/// The longest password in bytes that revision 6 knows.
+const LONGEST: usize = 127;
+
+/// A password in the form that is encrypted, so that it is the same however it was typed (SASLprep, RFC 4013).
+fn prepared(password: &str) -> String {
+    let nothing = |c: &char| {
+        matches!(*c, '\u{AD}' | '\u{34F}' | '\u{1806}' | '\u{180B}'..='\u{180D}' | '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}')
+    };
+    let spaces = |c: char| match c {
+        '\u{A0}' | '\u{1680}' | '\u{2000}'..='\u{200A}' | '\u{202F}' | '\u{205F}' | '\u{3000}' => ' ',
+        c => c,
+    };
+    let mapped: String = password.chars().filter(|c| !nothing(c)).map(spaces).collect();
+    icu_normalizer::ComposingNormalizerBorrowed::new_nfkc().normalize(&mapped).into_owned()
 }
 
 /// The revision 6 hash (ISO 32000-2, algorithm 2.B). `user` is the /U string for owner passwords.
@@ -102,6 +125,61 @@ fn hash_r6(password: &[u8], salt: &[u8], user: &[u8]) -> Vec<u8> {
 }
 
 impl Crypt {
+    /// A lock with a new password and key, and the dictionary that describes it: AES-256, revision 6 (ISO 32000-2).
+    pub fn lock(password: &str) -> Result<(Crypt, Dict), &'static str> {
+        let password = prepared(password);
+        let password = password.as_bytes();
+        if password.is_empty() {
+            return Err("the password is empty");
+        }
+        if password.len() > LONGEST {
+            return Err("the password is too long");
+        }
+        // The key, two salts each for the user and the owner, and the end of /Perms.
+        let mut random = [0; 32 + 32 + 4];
+        getrandom::fill(&mut random).map_err(|_| "the system gave no random numbers")?;
+        let (key, rest) = random.split_at(32);
+        let (salts, noise) = rest.split_at(32);
+        let wrapped = |salt: &[u8], user: &[u8]| {
+            let mut wrapped = key.to_vec();
+            aes_encrypt_blocks(&hash_r6(password, salt, user), &[0; 16], &mut wrapped);
+            wrapped
+        };
+        let u = [&hash_r6(password, &salts[..8], &[]), &salts[..16]].concat();
+        let ue = wrapped(&salts[8..16], &[]);
+        // The same password is the one of the owner, so that whoever can open the file can also change or remove it.
+        let o = [&hash_r6(password, &salts[16..24], &u), &salts[16..]].concat();
+        let oe = wrapped(&salts[24..], &u);
+        // Everything is allowed. The two lowest bits have to be 0.
+        let allowed = -4i32;
+        let mut perms = [&allowed.to_le_bytes()[..], &[255; 4], b"Tadb", noise].concat();
+        aes_encrypt_blocks(key, &[0; 16], &mut perms);
+
+        let name = |n: &str| Object::Name(n.into());
+        let dict = |entries: Vec<(&str, Object)>| Dict(entries.into_iter().map(|(k, v)| (k.into(), v)).collect());
+        let text = |bytes: Vec<u8>| Object::Str(bytes.into());
+        let filter = dict(vec![("CFM", name("AESV3")), ("AuthEvent", name("DocOpen")), ("Length", Object::Int(32))]);
+        let locks = dict(vec![
+            ("Filter", name("Standard")),
+            ("V", Object::Int(5)),
+            ("R", Object::Int(6)),
+            ("Length", Object::Int(256)),
+            ("CF", Object::Dict(dict(vec![("StdCF", Object::Dict(filter.into()))]).into())),
+            ("StmF", name("StdCF")),
+            ("StrF", name("StdCF")),
+            ("U", text(u)),
+            ("UE", text(ue)),
+            ("O", text(o)),
+            ("OE", text(oe)),
+            ("P", Object::Int(allowed as i64)),
+            ("Perms", text(perms)),
+            ("EncryptMetadata", Object::Bool(true)),
+        ]);
+        let all = Method::Aes256;
+        let crypt = Crypt { key: key.to_vec(), strings: all, streams: all, files: all, named: vec![], encrypt_metadata: true };
+        Ok((crypt, locks))
+    }
+
     /// `dict` must have its values resolved.
     pub fn new(dict: &Dict, id: &[u8], password: &str) -> Result<Crypt, &'static str> {
         let int = |k: &str, d| dict.raw(k).int().unwrap_or(d);
@@ -132,18 +210,23 @@ impl Crypt {
             if u.len() < 48 || ue.len() < 32 {
                 return Err("the file is damaged");
             }
-            let password = &password.as_bytes()[..password.len().min(127)];
-            let hash = |salt: &[u8], user: &[u8]| {
-                if r == 5 { Sha256::digest([password, salt, user].concat()).to_vec() } else { hash_r6(password, salt, user) }
-            };
             let oe = bytes("OE");
-            if hash(&u[32..40], &[]) == u[..32] {
-                aes_decrypt(&hash(&u[40..48], &[]), &[0; 16], &ue[..32])
-            } else if o.len() >= 48 && oe.len() >= 32 && hash(&o[32..40], &u[..48]) == o[..32] {
-                aes_decrypt(&hash(&o[40..48], &u[..48]), &[0; 16], &oe[..32])
-            } else {
-                return Err(PASSWORD);
-            }
+            let key = |password: &str| {
+                let password = &password.as_bytes()[..password.len().min(LONGEST)];
+                let hash = |salt: &[u8], user: &[u8]| {
+                    if r == 5 { Sha256::digest([password, salt, user].concat()).to_vec() } else { hash_r6(password, salt, user) }
+                };
+                if hash(&u[32..40], &[]) == u[..32] {
+                    Some(aes_decrypt(&hash(&u[40..48], &[]), &[0; 16], &ue[..32]))
+                } else if o.len() >= 48 && oe.len() >= 32 && hash(&o[32..40], &u[..48]) == o[..32] {
+                    Some(aes_decrypt(&hash(&o[40..48], &u[..48]), &[0; 16], &oe[..32]))
+                } else {
+                    None
+                }
+            };
+            // Not every program prepares it.
+            let other = || Some(prepared(password)).filter(|p| p != password).and_then(|p| key(&p));
+            key(password).or_else(other).ok_or(PASSWORD)?
         } else {
             let len = if r == 2 { 5 } else { (int("Length", 40) / 8).clamp(5, 16) as usize };
             // Version 4 files always use 128 bit keys, whatever /Length says.
@@ -284,5 +367,38 @@ impl Crypt {
             }
             other => other,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn passwords_are_prepared() {
+        // The examples of RFC 4013, a decomposed letter, and a space that does not break.
+        for (typed, meant) in [("I\u{AD}X", "IX"), ("user", "user"), ("\u{AA}", "a"), ("\u{2168}", "IX"), ("e\u{301}", "\u{E9}"), ("a\u{A0}b", "a b")] {
+            assert_eq!(prepared(typed), meant);
+        }
+    }
+
+    #[test]
+    fn locks_open_with_their_password() {
+        for password in ["a", "Gr\u{FC}n \u{1F331}(\\)", "\u{FB01}ne", &"x".repeat(127)] {
+            let (crypt, dict) = Crypt::lock(password).unwrap();
+            let opened = Crypt::new(&dict, &[], password).ok().unwrap();
+            assert_eq!(opened.key, crypt.key);
+            assert_eq!(Crypt::new(&dict, &[], "wrong").err(), Some(PASSWORD));
+            assert_eq!(Crypt::new(&dict, &[], "").err(), Some(PASSWORD));
+            // What is allowed is there a second time, encrypted.
+            let perms = aes_decrypt(&crypt.key, &[0; 16], dict.raw("Perms").str().unwrap());
+            assert_eq!(perms[..12], *b"\xFC\xFF\xFF\xFF\xFF\xFF\xFF\xFFTadb");
+        }
+        // Nothing is the same twice.
+        let [a, b] = [(); 2].map(|_| Crypt::lock("a").ok().unwrap());
+        assert!(a.0.key != b.0.key && ["U", "UE", "O", "OE", "Perms"].iter().all(|k| a.1.raw(k).str() != b.1.raw(k).str()));
+        let secret = a.0.encrypt_string(1, 0, b"secret");
+        assert!(secret != a.0.encrypt_string(1, 0, b"secret") && a.0.apply(a.0.strings, 1, 0, &secret) == b"secret");
+        assert!(Crypt::lock("").is_err() && Crypt::lock("\u{200B}").is_err() && Crypt::lock(&"x".repeat(128)).is_err());
     }
 }

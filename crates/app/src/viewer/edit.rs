@@ -198,6 +198,7 @@ impl Viewer {
         {
             self.go_to(first, cx);
         }
+        self.say_password(&new, &old, cx);
         Some(old)
     }
 

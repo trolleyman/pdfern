@@ -32,6 +32,16 @@ pub struct Page {
     pub rotate: u16,
 }
 
+/// How the file is to be locked when it is saved.
+#[derive(Clone, Default)]
+pub(crate) enum Lock {
+    #[default]
+    AsBefore,
+    Open,
+    /// With a new password, and the dictionary that describes it.
+    New(Arc<(Crypt, Dict)>),
+}
+
 /// A file and the changes made to it. Changed versions share everything else, including the caches.
 #[derive(Clone)]
 pub struct File {
@@ -41,6 +51,7 @@ pub struct File {
     pub(crate) crypt: Option<Arc<Crypt>>,
     /// The encryption dictionary with everything in it, which is itself never encrypted.
     pub(crate) locks: Dict,
+    pub(crate) lock: Lock,
     /// The cross references were unusable, so the file can not be added to.
     pub(crate) rebuilt: bool,
     /// There was something in front of the file, which is left out.
@@ -75,6 +86,7 @@ impl File {
             trailer: Dict::default(),
             crypt: None,
             locks: Dict::default(),
+            lock: Lock::AsBefore,
             rebuilt: false,
             had_junk,
             password: password.into(),
