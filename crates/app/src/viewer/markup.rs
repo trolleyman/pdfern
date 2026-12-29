@@ -1217,6 +1217,8 @@ impl Viewer {
 
     /// Whether the press was for marking up rather than for selecting text or following links.
     pub(super) fn markup_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // The colour that was picked stays.
+        self.close_picker(cx);
         let (page, x, y) = self.point_on_page(e.position);
         let at = self.local(e.position);
         let near = |p: Spot| (p.0 - at.0).hypot(p.1 - at.1) <= REACH;
