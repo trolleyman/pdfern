@@ -45,6 +45,7 @@ fn menus() -> Menus {
         None,
         e("info", "Document details", Document, ShowDocument),
         e("lock", "Password...", Document, SetPassword),
+        e("shrink", "Make smaller...", Document, MakeSmaller),
         e("print", "Print...", Document, Print),
     ];
     let mut edit = vec![
