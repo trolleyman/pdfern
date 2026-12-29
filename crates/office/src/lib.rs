@@ -14,6 +14,7 @@ mod theme;
 mod write_docx;
 
 pub use locked::{is_locked, unlock};
+pub use package::Zip;
 pub use write_docx::write_docx;
 use package::Package;
 

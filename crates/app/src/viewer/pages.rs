@@ -770,7 +770,7 @@ impl Viewer {
                 },
             ))
         };
-        const SIZE: (f32, f32) = (220.0, 356.0);
+        const SIZE: (f32, f32) = (220.0, 384.0);
         let x = (f32::from(at.x) - self.corner.0).min(self.content.0 - SIZE.0 - 8.0).max(4.0);
         let y = (f32::from(at.y) - self.corner.1).min(self.content.1 - SIZE.1 - 8.0).max(4.0);
         let delete = if many { format!("Delete {} pages", pages.len()) } else { "Delete page".into() };
@@ -797,6 +797,9 @@ impl Viewer {
                 .child(row("turn-left", "rotate-left", "Rotate left".into(), true, Box::new(|this, _, cx| this.rotate_picked(-1, cx))))
                 .child(row("page-size", "fit-page", "Page size...".into(), true, Box::new(|this, w, cx| this.open_page_size(w, cx))))
                 .child(row("crop-pages", "crop", "Crop pages...".into(), true, Box::new(|this, w, cx| this.open_crop(this.picked_pages(), w, cx))))
+                .child(row("export-images", "picture", if many { "Export as images..." } else { "Export as image..." }.into(), true, Box::new(|this, w, cx| {
+                    this.open_imaging(this.picked_pages(), w, cx)
+                })))
                 .child(row("blank-before", "page-add", "Add blank page before".into(), true, Box::new(move |this, _, cx| this.add_blank(first, cx))))
                 .child(row("blank-after", "page-add", "Add blank page after".into(), true, Box::new(move |this, _, cx| this.add_blank(last + 1, cx))))
                 .child(row("add-before", "page-before", "Add files before...".into(), true, Box::new(move |this, w, cx| this.add_pages(first, w, cx))))

@@ -1,5 +1,7 @@
 //! The menus: behind a button in the toolbar, and on macOS in the menu bar.
 use super::*;
+#[cfg(target_os = "macos")]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Moves through the open menus.
 const KEYS: [&str; 5] = ["up", "down", "left", "right", "enter"];
@@ -29,7 +31,8 @@ struct Entry {
 /// The menus with what is in them. `None` is a line between groups.
 type Menus = Vec<(&'static str, Vec<Option<Entry>>)>;
 
-fn menus() -> Menus {
+/// `single` is whether the document has only one page.
+fn menus(single: bool) -> Menus {
     use Needs::*;
     fn e(icon: &'static str, name: &'static str, needs: Needs, action: impl Action) -> Option<Entry> {
         Some(Entry { icon, name, needs, action: Box::new(action) })
@@ -42,7 +45,8 @@ fn menus() -> Menus {
         e("save", "Save", Changes, Save),
         e("save-as", "Save as...", Document, SaveAs),
         e("save-as", "Save without annotations...", Document, SaveClean),
-        e("save-as", "Export to Word...", Document, SaveWord),
+        e("save-as", "Export as Word document...", Document, SaveWord),
+        e("picture", if single { "Export as image..." } else { "Export as images..." }, Document, SaveImages),
         None,
         e("info", "Document details", Document, ShowDocument),
         e("lock", "Password...", Document, SetPassword),
@@ -123,6 +127,22 @@ fn menus() -> Menus {
     vec![("File", file), ("Edit", edit), ("View", view), ("Go", go), ("Tools", tools), ("Help", help)]
 }
 
+/// Whether the menu bar of macOS is for a document with only one page.
+#[cfg(target_os = "macos")]
+static SINGLE: AtomicBool = AtomicBool::new(false);
+
+/// Keeps the menu bar of macOS right for the document in front.
+#[cfg(target_os = "macos")]
+pub(super) fn follow_pages(single: bool, cx: &mut App) {
+    if SINGLE.swap(single, Ordering::Relaxed) != single {
+        cx.defer(|cx| {
+            let settings = Settings::of(cx);
+            let menus = menu_bar(settings.columns, &settings.recent);
+            cx.set_menus(menus);
+        });
+    }
+}
+
 /// The same for the menu bar of macOS.
 #[cfg(target_os = "macos")]
 /// `columns` is how many pages are in a row now, and `recent` the files opened last.
@@ -162,7 +182,7 @@ pub fn menu_bar(columns: usize, recent: &[std::path::PathBuf]) -> Vec<Menu> {
         MenuItem::action("Next tab", NextTab),
         MenuItem::action("Previous tab", PreviousTab),
     ]);
-    let others = menus().into_iter().map(|(name, entries)| Menu::new(name).items(entries.into_iter().map(item)));
+    let others = menus(SINGLE.load(Ordering::Relaxed)).into_iter().map(|(name, entries)| Menu::new(name).items(entries.into_iter().map(item)));
     let mut all: Vec<Menu> = std::iter::once(app).chain(others).collect();
     if !recent.is_empty() {
         let entry = |path: &std::path::PathBuf| MenuItem::action(recent::in_words(path).0, OpenRecent(path.clone()));
@@ -255,7 +275,7 @@ impl Viewer {
         let Some(open) = self.menu.as_mut().filter(|_| KEYS.contains(&key)) else { return };
         cx.stop_propagation();
         cx.notify();
-        let all = menus();
+        let all = menus(self.sizes.len() == 1);
         let step = |at: Option<usize>, count: usize| match (at, key) {
             (None, "up") => count - 1,
             (None, _) => 0,
@@ -323,7 +343,7 @@ impl Viewer {
                 .when(on, |d| d.bg(t.pressed))
                 .map(|d| if can { d.hover(|s| s.bg(t.hover)) } else { d.opacity(0.4) })
         };
-        let all = menus();
+        let all = menus(self.sizes.len() == 1);
         let names = all.iter().enumerate().map(|(i, (name, _))| {
             row(("menu", i), open.menu == Some(i), true)
                 .child(div().flex_1().child(*name))
@@ -358,7 +378,7 @@ impl Viewer {
                     })
                     .children(shortcut(&*entry.action, cx).filter(|_| !small).map(|keys| crate::style::keys(&keys, t.faint.into(), cx).pl_4().flex_none()))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        if let Some(Some(entry)) = menus().get(menu).and_then(|m| m.1.get(i)) {
+                        if let Some(Some(entry)) = menus(this.sizes.len() == 1).get(menu).and_then(|m| m.1.get(i)) {
                             this.use_entry(entry, window, cx);
                         }
                     }))
@@ -396,7 +416,7 @@ mod tests {
 
     #[test]
     fn menus_are_in_order() {
-        for (name, entries) in menus() {
+        for (name, entries) in [false, true].into_iter().flat_map(menus) {
             assert!(entries.first().is_some_and(|e| e.is_some()) && entries.last().is_some_and(|e| e.is_some()), "{name}");
             for entry in entries.into_iter().flatten() {
                 assert!(crate::style::has_icon(entry.icon), "{}", entry.icon);

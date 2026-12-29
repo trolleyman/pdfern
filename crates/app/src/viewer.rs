@@ -15,6 +15,7 @@ mod float;
 mod form_maker;
 mod forms;
 mod group;
+mod images;
 mod markup;
 pub mod menu;
 mod ocr;
@@ -61,7 +62,7 @@ actions!(
     [
         Open, Print, Find, FindNext, FindPrevious, CopyText, SelectAll, ZoomIn, ZoomOut, ActualSize, FitWidth, FitPage, OneColumn, TwoColumns, ThreeColumns, FourColumns, NewDocument, NewWindow, Quit, ToggleSidebar,
         LineUp, LineDown, ScrollLeft, ScrollRight, PageUp, PageDown, FirstPage, LastPage, Dismiss, Close, Back, Forward, Home, End, ToPage, DeleteAnnotations, ShowSettings,
-        Highlight, Underline, TextBox, Markup, PastePicture, Remove, Save, SaveAs, SaveClean, SaveWord, SetPassword, Compress, Undo, Redo, RotateRight, RotateLeft, Confirm,
+        Highlight, Underline, TextBox, Markup, PastePicture, Remove, Save, SaveAs, SaveClean, SaveWord, SaveImages, SetPassword, Compress, Undo, Redo, RotateRight, RotateLeft, Confirm,
         ShowAbout, ShowLicences, ShowSource, ShowDocument, Recognize, Redact, AddSignature, SignWithCertificate, AddPageNumbers, EditHeaderFooter, EditWatermark, CropPages,
         Bold, Italic, Hide, HideOthers, ShowAll, Minimize, ZoomWindow, FullScreen, NewTab, NextTab, PreviousTab, ReopenTab, CloseWindow, AddTextBox
     ]
@@ -383,6 +384,8 @@ pub struct Viewer {
     locking: Option<password::Locking>,
     /// The panel that saves a compressed copy.
     compressing: Option<compress::Compressing>,
+    imaging: Option<images::Imaging>,
+    exporting: Option<images::Exporting>,
     /// The panel beside the pages.
     beside: Option<beside::Beside>,
     glide: pages::Glide,
@@ -555,6 +558,8 @@ impl Viewer {
             resizing: None,
             locking: None,
             compressing: None,
+            imaging: None,
+            exporting: None,
             beside: None,
             glide: Default::default(),
             coast: Default::default(),
@@ -755,6 +760,7 @@ impl Viewer {
         self.resizing = None;
         self.locking = None;
         self.compressing = None;
+        self.imaging = None;
         self.beside = None;
         self.glide = Default::default();
         self.arrange.leave();
@@ -1775,7 +1781,7 @@ impl Viewer {
         if self.over_thumbs() {
             return self.pinch_thumbs(larger.max(0.01).ln() * 4.0, cx);
         }
-        let covered = self.settings_open || self.signing.is_some() || self.about.is_some() || self.resizing.is_some() || self.locking.is_some() || self.compressing.is_some() || self.password.is_some() || self.is_small() && self.sidebar_over;
+        let covered = self.settings_open || self.signing.is_some() || self.about.is_some() || self.resizing.is_some() || self.locking.is_some() || self.compressing.is_some() || self.imaging.is_some() || self.password.is_some() || self.is_small() && self.sidebar_over;
         if self.document.is_none() || covered || x < 0.0 || y < 0.0 {
             return;
         }
@@ -3154,6 +3160,10 @@ impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::of(window, cx);
         self.clock += 1;
+        #[cfg(target_os = "macos")]
+        if window.is_window_active() {
+            menu::follow_pages(self.sizes.len() == 1, cx);
+        }
         // Typing can end in many ways, and its field no longer shows then.
         self.leave_field(window, cx);
         self.leave_title(window, cx);
@@ -3266,6 +3276,8 @@ impl Render for Viewer {
         let page_size = self.page_size_panel(t, cx);
         let locking = self.locking_panel(t, cx);
         let compressing = self.compressing_panel(t, cx);
+        let imaging = self.imaging_panel(t, cx);
+        let exporting = self.draw_exporting(t, cx);
         let redacting = self.redact_panel(t, cx);
         let asking = self.versions.asking.is_some().then(|| self.save_panel(t, cx));
         #[cfg(not(target_family = "wasm"))]
@@ -3310,6 +3322,9 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &RotateRight, _, cx| this.rotate(1, cx)))
             .on_action(cx.listener(|this, _: &RotateLeft, _, cx| this.rotate(-1, cx)))
             .on_action(cx.listener(|this, _: &Confirm, window, cx| {
+                if this.imaging.is_some() && this.versions.asking.is_none() {
+                    return this.export_images(window, cx);
+                }
                 if this.beside.is_some() && this.versions.asking.is_none() {
                     return this.apply_beside(window, cx);
                 }
@@ -3379,6 +3394,7 @@ impl Render for Viewer {
                 this.open_crop(if pages.len() > 1 { pages } else { vec![] }, window, cx)
             }))
             .on_action(cx.listener(|this, _: &SaveWord, _, cx| this.save_word(cx)))
+            .on_action(cx.listener(|this, _: &SaveImages, window, cx| this.open_imaging(vec![], window, cx)))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(cx.listener(|this, _: &LineUp, _, cx| this.nudge(0.0, -60.0, cx)))
             .on_action(cx.listener(|this, _: &LineDown, _, cx| this.nudge(0.0, 60.0, cx)))
@@ -3411,7 +3427,7 @@ impl Render for Viewer {
                 if this.settings_open {
                     return this.toggle_settings(window, cx);
                 }
-                if this.close_page_size(window, cx) || this.close_locking(window, cx) || this.close_compressing(window, cx) || this.close_beside(window, cx) || this.put_pages_back(cx) || this.leave_markup(window, cx) {
+                if this.close_page_size(window, cx) || this.close_locking(window, cx) || this.close_compressing(window, cx) || this.close_imaging(window, cx) || this.close_beside(window, cx) || this.put_pages_back(cx) || this.leave_markup(window, cx) {
                     return;
                 }
                 this.selection = None;
@@ -3466,8 +3482,10 @@ impl Render for Viewer {
             .children(page_size)
             .children(locking)
             .children(compressing)
+            .children(imaging)
             .children(redacting)
             .children(recognition)
+            .children(exporting)
             .children(asking)
             .children(found)
             .children(self.menu_backdrop(cx))

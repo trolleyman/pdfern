@@ -256,6 +256,19 @@ mod desktop {
         })
     }
 
+    /// Asks for a folder to put several files in. `None` if the user cancelled.
+    pub fn choose_folder(cx: &App) -> Task<Result<Option<PathBuf>, SharedString>> {
+        let options = gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Export".into()) };
+        let asked = cx.prompt_for_paths(options);
+        cx.background_executor().spawn(async move {
+            match asked.await {
+                Ok(Ok(paths)) => Ok(paths.and_then(|p| p.into_iter().next())),
+                Ok(Err(_)) => Err("Could not show the file chooser".into()),
+                Err(_) => Ok(None),
+            }
+        })
+    }
+
     pub fn put(path: &Path, data: &[u8]) -> Result<(), String> {
         write(path, data).map_err(|e| reason(&e))
     }
@@ -447,7 +460,8 @@ mod web {
             window.open(location.pathname, "_blank");
         }
         export function save_file(name, data) {
-            const url = URL.createObjectURL(new Blob([data], { type: "application/pdf" }));
+            const type = name.endsWith(".pdf") ? "application/pdf" : "application/octet-stream";
+            const url = URL.createObjectURL(new Blob([data], { type }));
             const link = document.createElement("a");
             link.href = url;
             link.download = name;
@@ -603,6 +617,11 @@ mod web {
     /// Downloads have no place to choose, only a name.
     pub fn choose_place(name: String, _: Option<PathBuf>, _: &App) -> Task<Result<Option<PathBuf>, SharedString>> {
         Task::ready(Ok(Some(name.into())))
+    }
+
+    /// There are no folders here. Several files go in a zip file.
+    pub fn choose_folder(_: &App) -> Task<Result<Option<PathBuf>, SharedString>> {
+        Task::ready(Ok(None))
     }
 
     pub fn put(path: &Path, data: &[u8]) -> Result<(), String> {
