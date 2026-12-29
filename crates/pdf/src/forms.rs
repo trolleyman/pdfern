@@ -217,12 +217,13 @@ impl Document {
         })
     }
 
-    /// A version with something else in a field, on every page that shows it.
-    pub fn fill(&self, page: usize, id: usize, fill: Fill) -> Result<Document, Error> {
+    /// A version with something else in a field, on every page that shows it, but not in what is calculated from it: see `fill`.
+    /// What a script calculates also goes where nobody can type.
+    pub(crate) fn fill_in(&self, page: usize, id: usize, fill: Fill, by_script: bool) -> Result<Document, Error> {
         let missing = || Error("the field is not there any more".into());
         let shown = self.file.pages.get(page).ok_or_else(missing)?;
         let field = self.form_fields(page).into_iter().find(|f| f.id == id).ok_or_else(missing)?;
-        if field.read_only {
+        if field.read_only && !by_script {
             return Err(Error("the form does not allow it".into()));
         }
         let own = self.file.get(&shown.dict, "Annots").array().and_then(|a| a.get(id)).cloned().ok_or_else(missing)?;
@@ -234,7 +235,7 @@ impl Document {
             list[id] = Object::Ref(new, 0);
             let mut page_dict = (*shown.dict).clone();
             page_dict.0.insert("Annots".into(), Object::Array(list.into()));
-            return self.with([(new, own), (num, Object::Dict(page_dict.into()))]).fill(page, id, fill);
+            return self.with([(new, own), (num, Object::Dict(page_dict.into()))]).fill_in(page, id, fill, by_script);
         };
         let widget = self.file.object(own).dict().cloned().ok_or_else(missing)?;
 
@@ -603,6 +604,8 @@ impl Document {
         let flags = self.inherited(widget, "Ff").int().unwrap_or(0);
         let kind = field_type(self, widget);
         let is_text = kind.as_deref() == Some("Tx");
+        let formatted = if is_text { self.formatted(widget, text) } else { text.into() };
+        let text = formatted.as_str();
         let list = kind.as_deref() == Some("Ch") && flags & COMBO == 0;
         let multiline = is_text && flags & MULTILINE != 0;
         let max = self.inherited(widget, "MaxLen").int().filter(|m| *m > 0 && *m < 1000);

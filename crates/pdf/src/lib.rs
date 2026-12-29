@@ -19,6 +19,7 @@ mod pages;
 pub mod object;
 mod parser;
 mod save;
+mod scripts;
 mod shading;
 mod sign;
 mod tables;

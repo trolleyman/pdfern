@@ -2845,7 +2845,7 @@ impl Viewer {
         let has_faces = kind == Some(Kind::Text) && !locked && !bare;
         let more = a.as_ref().filter(|_| comment).map_or(0.0, |a| self.more_height(page, a.id));
         let at = if comment {
-            const WIDTH: f32 = 264.0;
+            const WIDTH: f32 = 278.0;
             // Beside it, or below if there is no room.
             let below = to.0 + 10.0 + WIDTH >= self.view.0 - SCROLLBAR;
             let left = if below { (self.view.0 - SCROLLBAR - WIDTH - 8.0).max(8.0) } else { to.0 + 10.0 };
@@ -2938,7 +2938,7 @@ impl Viewer {
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         Some(if comment {
-            card.w(px(264.0))
+            card.w(px(278.0))
                 .children(head)
                 .child(
                     div()

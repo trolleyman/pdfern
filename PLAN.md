@@ -19,13 +19,13 @@ What people open Acrobat for:
 
 - [ ] Editing the text of a page: a double click with the Move tool, then typing. The text is found already. The hard part is letters that
   the font in the file does not have, for which a similar font has to come in.
-- [ ] A list of comments in the sidebar, with the answers to them. Answers do not show at all so far.
+- [x] A list of comments in the sidebar, with answers to them and whether they are done. To be tried with Acrobat, both ways.
 - [ ] Giving a file a password, changing it, and taking it off
 - [ ] Making a file smaller: large pictures with fewer pixels, and leaving out what nothing uses any more. It says how much smaller first.
 - [ ] Blacking out text and pictures so that they are really gone: from the page, the text for searching, comments, the title and earlier
   versions in the file. Needs a test that looks for the words in the saved bytes, as a mistake would show what somebody meant to hide.
-- [ ] Sums and formats in forms: the usual scripts that Acrobat writes itself, not all of JavaScript
-- [ ] Making forms to fill in, with a single tool in the bar at the bottom
+- [x] Sums and formats in forms: the usual scripts that Acrobat writes itself and short formulas, not all of JavaScript
+- [x] Making forms to fill in, with a single tool in the bar at the bottom. To be tried in Acrobat.
 - [ ] Saving as a Word file
 
 Expected, but few would leave over them:
@@ -109,7 +109,7 @@ in `scripts/test-desktop.py`, the others were tried once:
   Any colour can be chosen. A signature is kept on the computer, in a file that only its user can read.
   A picture that is opened by itself is saved as a PDF. Poppler draws a cropped and turned picture in the same way.
 - Filling in forms: typing (Tab goes to the next field), ticking boxes, choosing from lists, and undoing that. Fields that
-  belong together change together, on every page. Scripts in forms, such as sums, do not run. Poppler shows the saved forms alike.
+  belong together change together, on every page. Scripts run if they are the usual ones, such as sums. Poppler shows the saved forms alike.
 - Changing the pages in the sidebar: dragging them to another place, where the others make room, choosing several with Ctrl or Shift, and turning, deleting
   or adding pages with the right mouse button or the plus below the last page. A PDF or picture dropped on the sidebar should be
   added there too, but that was not tried. Pages that are deleted no longer show, but what they contained can stay in the file.
