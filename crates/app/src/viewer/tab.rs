@@ -128,7 +128,7 @@ impl Viewer {
 impl Viewer {
     /// Whether something still goes on that would be lost in another window.
     pub fn is_busy(&self) -> bool {
-        self.is_saving() || self.recognition.is_some() || self.password.is_some() || self.document.is_none()
+        self.is_saving() || self.recognition.is_some() || self.exporting.is_some() || self.password.is_some() || self.document.is_none()
     }
 
     pub fn move_out(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Moved {

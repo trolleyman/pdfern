@@ -145,7 +145,12 @@ impl Viewer {
         let progress = self.recognition.as_ref()?;
         let (done, pages) = (progress.done.load(Ordering::Relaxed), progress.pages.load(Ordering::Relaxed));
         let text = if pages > 0 { format!("Recognising text, page {} of {pages}", (done + 1).min(pages)) } else { "Recognising text".into() };
-        let part = done as f32 / pages.max(1) as f32;
+        let cancel = text_button("stop-reading", "Cancel", false, t).on_click(cx.listener(|this, _, _, cx| this.stop_recognition(cx)));
+        Some(self.progress_card(text, done as f32 / pages.max(1) as f32, cancel, 0.0, t))
+    }
+
+    /// Something below the pages that says how far work in the background is, from 0 to 1. `above` is how much higher it goes.
+    pub(super) fn progress_card(&self, text: String, part: f32, cancel: Stateful<Div>, above: f32, t: Theme) -> Div {
         let bar = div().h(px(4.0)).w_full().rounded(px(2.0)).bg(t.pressed).child(div().h_full().w(relative(part)).rounded(px(2.0)).bg(t.accent));
         let card = div()
             // As wide with every text, so that it does not jump.
@@ -164,9 +169,9 @@ impl Viewer {
             .shadow_lg()
             .occlude()
             .child(div().flex_1().flex().flex_col().gap_1().child(text).child(bar))
-            .child(text_button("stop-reading", "Cancel", false, t).on_click(cx.listener(|this, _, _, cx| this.stop_recognition(cx))));
-        let bottom = px(if self.markup.open { 76.0 } else { 20.0 });
-        Some(div().absolute().bottom(bottom).w_full().px_2().flex().justify_center().child(card))
+            .child(cancel);
+        let bottom = px(above + if self.markup.open { 76.0 } else { 20.0 });
+        div().absolute().bottom(bottom).w_full().px_2().flex().justify_center().child(card)
     }
 }
 

@@ -2,7 +2,7 @@
 use crate::{Error, Result};
 use roxmltree::{Document, Node};
 use std::collections::HashMap;
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Write};
 
 /// More than this unpacked is not a document but an attack.
 const MOST: u64 = 1 << 29;
@@ -147,10 +147,36 @@ pub fn emu(v: f32) -> f32 {
     v / 12700.0
 }
 
+/// A new zip file for files that are compressed already, such as images.
+pub struct Zip(zip::ZipWriter<Cursor<Vec<u8>>>, zip::DateTime);
+
+impl Zip {
+    /// The files in it get this time, written as in a PDF: `D:20261229170000`, with anything after it.
+    pub fn new(time: &str) -> Zip {
+        let part = |from: usize, to: usize| time.get(from..to)?.parse::<u16>().ok();
+        let read = || {
+            let [month, day, hour, minute, second] = [6, 8, 10, 12, 14].map(|at| part(at, at + 2).map(|v| v as u8));
+            zip::DateTime::from_date_and_time(part(2, 6)?, month?, day?, hour?, minute?, second?).ok()
+        };
+        Zip(zip::ZipWriter::new(Cursor::new(vec![])), read().unwrap_or_default())
+    }
+
+    pub fn add(&mut self, name: &str, data: &[u8]) -> Result<()> {
+        let failed = |e: String| Error(format!("the zip file could not be made: {e}"));
+        let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        let options = options.last_modified_time(self.1);
+        self.0.start_file(name, options).map_err(|e| failed(e.to_string()))?;
+        self.0.write_all(data).map_err(|e| failed(e.to_string()))
+    }
+
+    pub fn finish(self) -> Result<Vec<u8>> {
+        Ok(self.0.finish().map_err(|e| Error(format!("the zip file could not be made: {e}")))?.into_inner())
+    }
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use std::io::Write;
 
     /// A file made of parts, for tests.
     pub fn zipped(parts: &[(&str, &str)]) -> Vec<u8> {
@@ -169,6 +195,19 @@ pub mod tests {
         };
         let all: String = all.iter().map(one).collect();
         format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{all}</Relationships>"#)
+    }
+
+    #[test]
+    fn new_zip_files() {
+        let mut zip = Zip::new("D:20261229170102+01'00'");
+        zip.add("Caf\u{E9} - page 1.png", b"one").unwrap();
+        zip.add("Caf\u{E9} - page 2.png", b"two").unwrap();
+        let mut zip = zip::ZipArchive::new(Cursor::new(zip.finish().unwrap())).unwrap();
+        let mut text = String::new();
+        zip.by_name("Caf\u{E9} - page 2.png").unwrap().read_to_string(&mut text).unwrap();
+        assert_eq!((zip.len(), text.as_str()), (2, "two"));
+        assert_eq!(zip.by_index(0).unwrap().last_modified().unwrap().to_string(), "2026-12-29 17:01:02");
+        assert!(Zip::new("").finish().is_ok());
     }
 
     #[test]

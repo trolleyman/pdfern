@@ -38,10 +38,10 @@ pub(super) enum Which {
     Range,
 }
 
-const WHICH: [(Which, &str); 3] = [(Which::All, "All"), (Which::Current, "Current"), (Which::Range, "Range")];
+pub(super) const WHICH: [(Which, &str); 3] = [(Which::All, "All"), (Which::Current, "Current"), (Which::Range, "Range")];
 
 /// Pages as people write them, such as `1-3, 5`. They count from 1, and here from 0.
-fn read_pages(text: &str, count: usize) -> Option<Vec<usize>> {
+pub(super) fn read_pages(text: &str, count: usize) -> Option<Vec<usize>> {
     let mut pages = BTreeSet::new();
     for part in text.split([',', ';']).map(str::trim).filter(|p| !p.is_empty()) {
         let (first, last) = part.split_once(['-', '\u{2013}']).unwrap_or((part, part));

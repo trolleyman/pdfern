@@ -71,7 +71,7 @@ macro_rules! icons {
     };
 }
 icons![
-    "sidebar", "open", "search", "scan", "arrange", "print", "plus", "minus", "up", "down", "menu", "certificate", "copy", "select-all", "page", "licence", "source", "page-before", "page-after", "rotate-left", "left", "right", "info", "lock", "compress", "redact", "close", "width", "minimize", "maximize", "restore", "settings", "save", "save-as",
+    "sidebar", "open", "search", "scan", "arrange", "print", "plus", "minus", "up", "down", "menu", "certificate", "copy", "paste", "select-all", "page", "licence", "source", "page-before", "page-after", "rotate-left", "left", "right", "info", "lock", "compress", "redact", "close", "width", "minimize", "maximize", "restore", "settings", "save", "save-as",
     "undo", "redo", "rotate", "markup", "highlight", "underline", "strike", "comment", "text", "pen", "picture", "sign", "crop", "page-number", "header-footer", "watermark", "delete", "layers", "shapes", "select", "box", "oval", "triangle", "line", "arrow", "fit-page", "columns-1", "columns-2", "columns-3", "columns-4", "check", "two-windows", "page-add",
     "form", "field-text", "field-tick", "field-list", "field-radio",
     "key-command", "key-shift", "key-option", "key-control", "key-enter", "key-erase", "key-left", "key-right", "bookmark", "send"];

@@ -23,11 +23,13 @@ Expected, but few would leave over them:
 - [x] Tabs in the title bar, see [below](#plan-tabs). To be tried by a person: moving a tab to another window, and the title bars of Windows
   and GNOME. The test for GNOME, `scripts/test-desktop.py`, was changed for them but not run.
 - [ ] Adding, changing and removing bookmarks and links
-- [ ] Recognising text in more languages than English
+- [ ] Recognising text in more languages than English. The model for that is English only, as its alphabet has no accents. Proposed: the
+  Latin model of PaddleOCR (PP-OCRv5 mobile, 8 MB, Apache 2.0) in `rten`, with the one from `ocrs` that finds the words. It would replace the
+  English one, on all systems. First a trial against it with scans in five languages, for which the owner has to agree to the download.
 - [ ] Spelling in text boxes outside of macOS. Linux and the web: the `spellbook` crate with SCOWL's dictionaries for British and American
   English, about 190 KB each and free to use. The web fetches one with the first text box. Windows: its own `ISpellChecker`, which needs
   no dictionary.
-- [ ] Saving pages as pictures
+- [x] Exporting pages as PNG or JPEG images
 - [ ] Text boxes and the like that were added in PDFrond or another program and then saved by Acrobat can not be changed here. **Waiting for
   a sample: ask Callum for a PDF that shows it.** Either Acrobat kept them as annotations, and PDFrond has to recognise them, or they are part
   of the page by then. Editing the text of a page helps with that, but a box that moves as one would be better.
