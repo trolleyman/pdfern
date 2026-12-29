@@ -22,6 +22,7 @@ mod password;
 mod save;
 mod scripts;
 mod shading;
+mod shrink;
 mod sign;
 mod tables;
 mod words;
@@ -34,6 +35,7 @@ pub use forms::{Fill, FormField, Input};
 pub use font::{Script, SystemFont, Wanted, set_system_fonts};
 pub use layer::Word;
 pub use links::{Bookmark, Link, Target};
+pub use shrink::{Level, Shrinker};
 pub use sign::{NewSignature, Signature, SignatureMark};
 pub use words::PageText;
 

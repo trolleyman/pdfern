@@ -4,6 +4,7 @@ mod arrange;
 mod certificate;
 mod color;
 mod comments;
+mod compress;
 #[cfg(target_os = "macos")]
 mod drag_out;
 mod edit;
@@ -50,7 +51,7 @@ actions!(
     [
         Open, Print, Find, FindNext, FindPrevious, CopyText, SelectAll, ZoomIn, ZoomOut, ActualSize, FitWidth, FitPage, OneColumn, TwoColumns, ThreeColumns, FourColumns, NewDocument, NewWindow, Quit, ToggleSidebar,
         LineUp, LineDown, ScrollLeft, ScrollRight, PageUp, PageDown, FirstPage, LastPage, Dismiss, Close, Back, Forward, Home, End, ToPage, DeleteAnnotations, ShowSettings,
-        Highlight, Underline, TextBox, Markup, PastePicture, Remove, Save, SaveAs, SaveClean, SetPassword, Undo, Redo, RotateRight, RotateLeft, Confirm,
+        Highlight, Underline, TextBox, Markup, PastePicture, Remove, Save, SaveAs, SaveClean, SetPassword, Compress, Undo, Redo, RotateRight, RotateLeft, Confirm,
         ShowAbout, ShowLicences, ShowSource, ShowDocument, Recognize, AddSignature, SignWithCertificate,
         Bold, Italic, Hide, HideOthers, ShowAll, Minimize, ZoomWindow, FullScreen
     ]
@@ -367,6 +368,8 @@ pub struct Viewer {
     resizing: Option<page_size::Resizing>,
     /// The panel for the password of the file.
     locking: Option<password::Locking>,
+    /// The panel that saves a compressed copy.
+    compressing: Option<compress::Compressing>,
     glide: pages::Glide,
     coast: Coast,
     arrange: arrange::Arrange,
@@ -538,6 +541,7 @@ impl Viewer {
             leaving: None,
             resizing: None,
             locking: None,
+            compressing: None,
             glide: Default::default(),
             coast: Default::default(),
             arrange: Default::default(),
@@ -731,6 +735,7 @@ impl Viewer {
         self.picked = Default::default();
         self.resizing = None;
         self.locking = None;
+        self.compressing = None;
         self.glide = Default::default();
         self.arrange.leave();
         self.maker.leave();
@@ -1734,7 +1739,7 @@ impl Viewer {
         if self.over_thumbs() {
             return self.pinch_thumbs(larger.max(0.01).ln() * 4.0, cx);
         }
-        let covered = self.settings_open || self.signing.is_some() || self.about.is_some() || self.resizing.is_some() || self.locking.is_some() || self.password.is_some() || self.is_small() && self.sidebar_over;
+        let covered = self.settings_open || self.signing.is_some() || self.about.is_some() || self.resizing.is_some() || self.locking.is_some() || self.compressing.is_some() || self.password.is_some() || self.is_small() && self.sidebar_over;
         if self.document.is_none() || covered || x < 0.0 || y < 0.0 {
             return;
         }
@@ -3226,6 +3231,7 @@ impl Render for Viewer {
         let about = self.about_panel(t, cx);
         let page_size = self.page_size_panel(t, cx);
         let locking = self.locking_panel(t, cx);
+        let compressing = self.compressing_panel(t, cx);
         let asking = self.versions.asking.is_some().then(|| self.save_panel(t, cx));
         #[cfg(target_os = "macos")]
         crate::macos::set_unsaved(cx.entity_id().as_u64(), self.is_modified(cx));
@@ -3333,6 +3339,7 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &NewDocument, window, cx| this.new_document(window, cx)))
             .on_action(cx.listener(|this, _: &SaveClean, _, cx| this.save_clean(cx)))
             .on_action(cx.listener(|this, _: &SetPassword, window, cx| this.open_locking(window, cx)))
+            .on_action(cx.listener(|this, _: &Compress, _, cx| this.open_compressing(cx)))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(cx.listener(|this, _: &LineUp, _, cx| this.nudge(0.0, -60.0, cx)))
             .on_action(cx.listener(|this, _: &LineDown, _, cx| this.nudge(0.0, 60.0, cx)))
@@ -3365,7 +3372,7 @@ impl Render for Viewer {
                 if this.settings_open {
                     return this.toggle_settings(window, cx);
                 }
-                if this.close_page_size(window, cx) || this.close_locking(window, cx) || this.put_pages_back(cx) || this.leave_markup(window, cx) {
+                if this.close_page_size(window, cx) || this.close_locking(window, cx) || this.close_compressing(window, cx) || this.put_pages_back(cx) || this.leave_markup(window, cx) {
                     return;
                 }
                 this.selection = None;
@@ -3419,6 +3426,7 @@ impl Render for Viewer {
             .children(about)
             .children(page_size)
             .children(locking)
+            .children(compressing)
             .children(recognition)
             .children(asking)
             .children(found)

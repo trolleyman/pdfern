@@ -585,7 +585,7 @@ impl File {
     }
 
     /// The names of the filters of a stream, with their parameters.
-    fn filters(&self, stream: &Stream) -> Vec<(String, Dict)> {
+    pub(crate) fn filters(&self, stream: &Stream) -> Vec<(String, Dict)> {
         let either = |long, short| {
             let o = self.get(&stream.dict, long);
             if o.is_null() { self.get(&stream.dict, short) } else { o }

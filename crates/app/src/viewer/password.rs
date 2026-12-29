@@ -78,7 +78,7 @@ impl Viewer {
         let (first, second) = (panel.first.read(cx).text(), panel.second.read(cx).text());
         let locked = match problem(first, second) {
             Some(problem) => Err(problem.into()),
-            None => document.with_password(first).map_err(|e| format!("This does not work: {}.", e.0).into()),
+            None => document.with_password(first).map_err(|e| format!("Could not set the password: {}.", e.0).into()),
         };
         match locked {
             Ok(new) => {
@@ -149,7 +149,7 @@ impl Viewer {
                 d.child(faint("Some programs, such as Preview, only accept unaccented letters, digits and punctuation in passwords."))
             })
             .children(panel.problem.clone().map(|p| div().child(p)))
-            .child(faint("A forgotten password cannot be recovered."))
+            .child(faint("A forgotten password can't be recovered, and the file can't be opened without it."))
             .when(signed, |d| d.child("This file is signed. Changing the password will invalidate the signature."))
             .child(
                 div()

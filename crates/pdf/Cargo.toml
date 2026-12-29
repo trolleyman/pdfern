@@ -16,6 +16,7 @@ hayro-cmap = "0.1.2"
 hayro-jbig2 = "0.5"
 hayro-jpeg2000 = "0.6"
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
+jpeg-encoder = { version = "0.7", default-features = false }
 md-5 = "0.10"
 miniz_oxide = "0.8"
 moxcms = "0.8"

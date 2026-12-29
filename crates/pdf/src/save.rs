@@ -5,7 +5,22 @@ use crate::document::{File, Lock};
 use crate::object::{Dict, Object, Stream};
 use crate::parser::{Parser, is_delim};
 use md5::{Digest, Md5};
+use sha2::Sha256;
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+
+/// Stands for the number of an object that the file did not have as such.
+const LOCKS: u32 = u32::MAX;
+const ABOUT: u32 = u32::MAX - 1;
+
+/// What a file written anew consists of.
+struct InUse {
+    trailer: Dict,
+    /// New numbers by old ones, from 1.
+    numbers: HashMap<u32, u32>,
+    /// With their old numbers, in the order of the new ones.
+    order: Vec<(u32, Object)>,
+}
 
 /// How to write what is inside one object.
 #[derive(Clone, Copy, Default)]
@@ -299,12 +314,8 @@ impl File {
         self.write_object(out, num, 0, &Object::Stream(stream.into()), Style::default());
     }
 
-    /// Writes every object that is still in use, numbered from 1.
-    fn write_anew(&self, lock: Option<(&Crypt, &Dict)>) -> Vec<u8> {
-        /// Stands for the numbers of objects that the file did not have as such.
-        const LOCKS: u32 = u32::MAX;
-        const ABOUT: u32 = u32::MAX - 1;
-        let crypt = lock.map(|l| l.0);
+    /// Every object that is still in use.
+    fn in_use(&self, lock: Option<(&Crypt, &Dict)>) -> InUse {
         let mut trailer = self.trailer.clone();
         trailer.0.retain(|k, _| matches!(&**k, "Root" | "Info" | "ID"));
         let mut numbers = HashMap::new();
@@ -334,15 +345,26 @@ impl File {
             }
             order.push((num, object));
         }
+        InUse { trailer, numbers, order }
+    }
 
+    /// The first two lines, for a version of the format that is at least this one.
+    fn header(&self, least: &[u8], crypt: Option<&Crypt>) -> Vec<u8> {
         // The second line tells other programs that the file is not text.
         let version = self.data.get(5..8).filter(|v| v[0].is_ascii_digit() && v[1] == b'.' && v[2].is_ascii_digit());
-        let mut version = version.unwrap_or(b"1.7");
+        let mut version = version.unwrap_or(b"1.7").max(least);
         if matches!(self.lock, Lock::New(_)) && crypt.is_some() {
             // The way it is encrypted now is part of version 2.
             version = version.max(b"2.0");
         }
-        let mut out = [b"%PDF-", version, b"\n%\xE2\xE3\xCF\xD3\n"].concat();
+        [b"%PDF-", version, b"\n%\xE2\xE3\xCF\xD3\n"].concat()
+    }
+
+    /// Writes every object that is still in use, numbered from 1.
+    fn write_anew(&self, lock: Option<(&Crypt, &Dict)>) -> Vec<u8> {
+        let crypt = lock.map(|l| l.0);
+        let InUse { mut trailer, numbers, order } = self.in_use(lock);
+        let mut out = self.header(b"1.0", crypt);
         let mut offsets = Offsets::from([(0, (0, 65535))]);
         for (old, object) in &order {
             let num = numbers[old];
@@ -361,6 +383,171 @@ impl File {
         write_dict(&mut out, &trailer, Style { crypt: None, numbers: Some(&numbers) });
         out.extend(format!("\nstartxref\n{at}\n%%EOF\n").bytes());
         out
+    }
+
+    /// The objects that are in use, with their numbers.
+    pub(crate) fn objects(&self) -> Vec<(u32, Object)> {
+        self.in_use(None).order
+    }
+
+    /// The same as `save_anew` in fewer bytes: equal pictures and fonts are there once, and small objects are packed together.
+    pub(crate) fn save_small(&self) -> Vec<u8> {
+        /// How many objects are packed together, as a reader has to unpack all of them for one.
+        const TOGETHER: usize = 200;
+        let lock = self.locked();
+        let crypt = lock.map(|l| l.0);
+        let InUse { mut trailer, order, .. } = self.in_use(lock);
+        let same = self.equal_parts(&order);
+        let mut numbers: HashMap<u32, u32> = HashMap::new();
+        for (num, _) in order.iter().filter(|(num, _)| !same.contains_key(num)) {
+            numbers.insert(*num, numbers.len() as u32 + 1);
+        }
+        for (num, first) in &same {
+            numbers.insert(*num, numbers[first]);
+        }
+        let mut next = numbers.len() as u32 - same.len() as u32 + 1;
+
+        let mut out = self.header(b"1.5", crypt);
+        // The kind of each entry, and two numbers that depend on it.
+        let mut entries: BTreeMap<u32, [u64; 3]> = BTreeMap::from([(0, [0, 0, 65535])]);
+        let root = if let Object::Ref(num, _) = trailer.raw("Root") { Some(*num) } else { None };
+        let (mut loose, mut packed) = (vec![], vec![]);
+        for (num, object) in order.iter().filter(|(num, _)| !same.contains_key(num)) {
+            // Streams can not be packed, and these two are what readers look for first.
+            let alone = matches!(object, Object::Stream(_)) || *num == LOCKS || Some(*num) == root;
+            if alone { loose.push((*num, object)) } else { packed.push((*num, object)) }
+        }
+        for (old, object) in loose {
+            let num = numbers[&old];
+            entries.insert(num, [1, out.len() as u64, 0]);
+            let crypt = crypt.filter(|_| old != LOCKS).map(|c| (c, num, 0));
+            self.write_object(&mut out, num, 0, object, Style { crypt, numbers: Some(&numbers) });
+        }
+        for some in packed.chunks(TOGETHER) {
+            let (mut places, mut body) = (vec![], vec![]);
+            for (i, (old, object)) in some.iter().enumerate() {
+                entries.insert(numbers[old], [2, next as u64, i as u64]);
+                places.extend(format!("{} {} ", numbers[old], body.len()).bytes());
+                // They are encrypted together.
+                write_value(&mut body, object, Style { crypt: None, numbers: Some(&numbers) });
+                body.push(b'\n');
+            }
+            let entry = |key: &str, value| (key.into(), value);
+            let dict = Dict([
+                entry("Type", Object::Name("ObjStm".into())),
+                entry("N", Object::Int(some.len() as i64)),
+                entry("First", Object::Int(places.len() as i64)),
+            ].into());
+            places.extend(body);
+            entries.insert(next, [1, out.len() as u64, 0]);
+            let crypt = crypt.map(|c| (c, next, 0));
+            let stream = crate::annotate::compressed(dict, &places);
+            self.write_object(&mut out, next, 0, &stream, Style { crypt, numbers: None });
+            next += 1;
+        }
+
+        let id = self.new_trailer(&out).raw("ID").clone();
+        if !id.is_null() {
+            trailer.0.insert("ID".into(), id);
+        }
+        let at = out.len();
+        entries.insert(next, [1, at as u64, 0]);
+        // As few bytes as the numbers need. Most differ little from those in the row above.
+        let bytes = |i: usize| (8 - entries.values().map(|e| e[i]).max().unwrap_or(0).leading_zeros() as usize / 8).max(1);
+        let widths = [1, bytes(1), bytes(2)];
+        let width: usize = widths.iter().sum();
+        let mut before = vec![0; width];
+        let mut rows = vec![];
+        for entry in entries.values() {
+            let row: Vec<u8> = entry.iter().zip(widths).flat_map(|(v, w)| v.to_be_bytes()[8 - w..].to_vec()).collect();
+            rows.push(2);
+            rows.extend(row.iter().zip(&before).map(|(a, b)| a.wrapping_sub(*b)));
+            before = row;
+        }
+        let params = Dict([("Predictor".into(), Object::Int(12)), ("Columns".into(), Object::Int(width as i64))].into());
+        trailer.0.extend([
+            ("Type".into(), Object::Name("XRef".into())),
+            ("Size".into(), Object::Int(next as i64 + 1)),
+            ("W".into(), Object::Array(widths.map(|w| Object::Int(w as i64)).to_vec().into())),
+            ("DecodeParms".into(), Object::Dict(params.into())),
+        ]);
+        let stream = crate::annotate::compressed(trailer, &rows);
+        self.write_object(&mut out, next, 0, &stream, Style { crypt: None, numbers: Some(&numbers) });
+        out.extend(format!("startxref\n{at}\n%%EOF\n").bytes());
+        out
+    }
+
+    /// Pictures, fonts and colour spaces that are the same as an earlier one, with the number of that. Other things can be
+    /// equal by chance, such as two empty pages, and have to stay apart, as changing one of them must not change the other.
+    pub(crate) fn equal_parts(&self, order: &[(u32, Object)]) -> HashMap<u32, u32> {
+        const FONT: [&str; 13] = [
+            "FontFile", "FontFile2", "FontFile3", "FontDescriptor", "DescendantFonts", "ToUnicode", "CIDToGIDMap", "CIDSet", "Encoding",
+            "Widths", "W", "W2", "CharSet",
+        ];
+        const SPACES: [&str; 7] = ["ICCBased", "Indexed", "Separation", "DeviceN", "CalRGB", "CalGray", "Lab"];
+        let mut parts: HashSet<u32> = HashSet::new();
+        let add = |o: &Object, parts: &mut HashSet<u32>| {
+            if let Object::Ref(num, _) = o {
+                parts.insert(*num);
+            }
+        };
+        for (num, object) in order {
+            match object {
+                Object::Stream(s) if s.dict.raw("Subtype").name() == Some("Image") => {
+                    parts.insert(*num);
+                    let space = s.dict.raw("ColorSpace");
+                    add(space, &mut parts);
+                    space.array().unwrap_or_default().iter().for_each(|o| add(o, &mut parts));
+                }
+                Object::Dict(d) if matches!(d.raw("Type").name(), Some("Font" | "FontDescriptor")) => {
+                    parts.insert(*num);
+                    FONT.iter().for_each(|key| add(d.raw(key), &mut parts));
+                }
+                Object::Array(a) if a.first().and_then(Object::name).is_some_and(|n| SPACES.contains(&n)) => {
+                    parts.insert(*num);
+                    a.iter().for_each(|o| add(o, &mut parts));
+                }
+                _ => {}
+            }
+        }
+        // By what they contain, with references to what they refer to in the end. Finding some equal can make others equal.
+        let mut same: HashMap<u32, u32> = HashMap::new();
+        let mut numbers: HashMap<u32, u32> = order.iter().map(|(num, _)| (*num, *num)).collect();
+        let mut contents: HashMap<u32, [u8; 32]> = HashMap::new();
+        loop {
+            let mut seen: HashMap<[u8; 32], u32> = HashMap::new();
+            let before = same.len();
+            for (num, object) in order.iter().filter(|(num, _)| parts.contains(num)) {
+                if same.contains_key(num) {
+                    continue;
+                }
+                let mut text = vec![];
+                let style = Style { crypt: None, numbers: Some(&numbers) };
+                if let Object::Stream(s) = object {
+                    let mut dict = s.dict.clone();
+                    dict.0.remove("Length");
+                    write_dict(&mut text, &dict, style);
+                    text.extend(&*contents.entry(*num).or_insert_with(|| Sha256::digest(self.bytes(s)).into()));
+                } else {
+                    write_value(&mut text, object, style);
+                }
+                match seen.entry(Sha256::digest(&text).into()) {
+                    Entry::Occupied(first) => {
+                        same.insert(*num, *first.get());
+                    }
+                    Entry::Vacant(place) => {
+                        place.insert(*num);
+                    }
+                }
+            }
+            // The first of some equal ones can turn out to be equal to an even earlier one.
+            let firsts: Vec<(u32, u32)> = same.iter().map(|(num, first)| (*num, same.get(first).copied().unwrap_or(*first))).collect();
+            same.extend(firsts.iter().copied());
+            numbers.extend(firsts);
+            if same.len() == before {
+                return same;
+            }
+        }
     }
 
     /// Numbers the objects that a value refers to, and queues those not seen before.
