@@ -118,7 +118,7 @@ impl Viewer {
     /// Where the words that may be wrong are, from the top left of the text that is being typed, and their colour.
     pub(super) fn wrong_words(&mut self, cx: &mut Context<Self>) -> (Vec<Bounds<Pixels>>, Hsla) {
         let field = self.markup.field().read(cx);
-        if !spelling::AVAILABLE || Settings::of(cx).spelling == Spelling::Off {
+        if !spelling::is_available() || Settings::of(cx).spelling == Spelling::Off {
             self.spelling.forget();
         } else if self.spelling.follow(field.text(), &field.selection()) {
             // This drops the one before, so that only the last change counts.

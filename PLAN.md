@@ -26,9 +26,9 @@ Expected, but few would leave over them:
 - [ ] Recognising text in more languages than English. The model for that is English only, as its alphabet has no accents. Proposed: the
   Latin model of PaddleOCR (PP-OCRv5 mobile, 8 MB, Apache 2.0) in `rten`, with the one from `ocrs` that finds the words. It would replace the
   English one, on all systems. First a trial against it with scans in five languages, for which the owner has to agree to the download.
-- [ ] Spelling in text boxes outside of macOS. Linux and the web: the `spellbook` crate with SCOWL's dictionaries for British and American
-  English, about 190 KB each and free to use. The web fetches one with the first text box. Windows: its own `ISpellChecker`, which needs
-  no dictionary.
+- [x] Spelling in text boxes on Windows, with its own checker, and on Linux, with the Hunspell dictionaries that most desktops have. Without
+  one for the language, nothing is marked. To be tried by a person. The installer for Linux could bring SCOWL's English ones, 190 KB each.
+- [ ] Spelling on the web, with the `spellbook` crate as on Linux, and a dictionary that is fetched with the first text box
 - [x] Exporting pages as PNG or JPEG images
 - [ ] Text boxes and the like that were added in PDFrond or another program and then saved by Acrobat can not be changed here. **Waiting for
   a sample: ask Callum for a PDF that shows it.** Either Acrobat kept them as annotations, and PDFrond has to recognise them, or they are part

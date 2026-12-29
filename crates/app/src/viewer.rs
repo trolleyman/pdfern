@@ -2869,7 +2869,7 @@ impl Viewer {
             .child(row("Back/forward buttons", options(History::ALL, now.history, t, move |v, _, cx| history(cx, &|s| s.history = v))))
             .child(row("Home/End keys", options(HomeEnd::ALL, now.home_end, t, move |v, _, cx| home_end(cx, &|s| s.home_end = v))))
             .child(row("Your name", boxed(self.comments.name_field(), t)))
-            .when(crate::spelling::AVAILABLE, |d| {
+            .when(crate::spelling::is_available(), |d| {
                 d.child(row("Check spelling", options(Spelling::ALL, now.spelling, t, move |v, _, cx| spelling(cx, &|s| s.spelling = v))))
             })
             // macOS smooths by itself.

@@ -1,14 +1,12 @@
-//! Which words may be wrong, and what they could be instead. Only macOS has a checker that is used so far.
-//!
-//! For the others, `check` and `suggest` in the `system` module at the end are to be filled in, and `AVAILABLE` set.
-pub use system::{AVAILABLE, LEARNS, check, learn, suggest};
+//! Which words may be wrong, and what they could be instead: from the system on macOS and Windows, and from its dictionaries on Linux.
+pub use system::{LEARNS, check, is_available, learn, suggest};
 
 /// How sure the system has to be that a text is not in the language of the user. Words with mistakes look like many others.
 #[cfg(target_os = "macos")]
 const SURE: f64 = 0.95;
 
 /// Moves ranges that count in UTF-16, as systems do, to bytes. Those that are not within the text are left out.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 fn to_bytes(text: &str, ranges: &[std::ops::Range<usize>]) -> Vec<std::ops::Range<usize>> {
     // Where each unit is. For the second half of a pair, that is where its character starts.
     let places: Vec<usize> = text.char_indices().flat_map(|(i, c)| std::iter::repeat_n(i, c.len_utf16())).chain([text.len()]).collect();
@@ -25,7 +23,10 @@ mod system {
     use std::ffi::{CStr, c_char};
     use std::ops::Range;
 
-    pub const AVAILABLE: bool = true;
+    pub fn is_available() -> bool {
+        true
+    }
+
     /// Whether it can be taught words.
     pub const LEARNS: bool = true;
 
@@ -150,15 +151,241 @@ mod system {
     }
 }
 
-/// TODO: a dictionary for Linux and the web, and ISpellChecker on Windows. Until then nothing is marked.
-#[cfg(not(target_os = "macos"))]
+/// The checker of Windows, which knows the languages that are installed and the words that the user taught it.
+#[cfg(windows)]
+mod system {
+    use std::ops::Range;
+    use windows::Win32::Globalization::{GetUserDefaultLocaleName, IEnumSpellingError, ISpellChecker, ISpellCheckerFactory, SpellCheckerFactory};
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree};
+    use windows::core::{HSTRING, PWSTR};
+
+    pub const LEARNS: bool = true;
+
+    pub fn is_available() -> bool {
+        checker().is_some()
+    }
+
+    fn make() -> Option<ISpellChecker> {
+        // SAFETY: with texts that live until the calls return. Where it was done before, the first one does nothing.
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let factory: ISpellCheckerFactory = CoCreateInstance(&SpellCheckerFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+            let mut name = [0u16; 85];
+            let length = GetUserDefaultLocaleName(&mut name).max(1) as usize - 1;
+            let own = String::from_utf16_lossy(&name[..length]);
+            let known = |name: &&str| factory.IsSupported(&HSTRING::from(*name)).is_ok_and(|b| b.as_bool());
+            let language = [own.as_str(), "en-GB", "en-US"].into_iter().find(known)?;
+            factory.CreateSpellChecker(&HSTRING::from(language)).ok()
+        }
+    }
+
+    fn checker() -> Option<ISpellChecker> {
+        thread_local!(static CHECKER: Option<ISpellChecker> = make());
+        CHECKER.with(Clone::clone)
+    }
+
+    /// The words that may be wrong.
+    pub fn check(text: &str) -> Vec<Range<usize>> {
+        let Some(checker) = checker() else { return vec![] };
+        let mut found = vec![];
+        // A zero would end the text.
+        let words = HSTRING::from(text.replace('\0', " "));
+        // SAFETY: the text lives until the end, and each error is there if the call says so.
+        unsafe {
+            let Ok(errors): Result<IEnumSpellingError, _> = checker.Check(&words) else { return vec![] };
+            loop {
+                let mut error = None;
+                if errors.Next(&mut error).is_err() {
+                    break;
+                }
+                let Some(error) = error else { break };
+                if let (Ok(start), Ok(length)) = (error.StartIndex(), error.Length()) {
+                    found.push(start as usize..start as usize + length as usize);
+                }
+            }
+        }
+        super::to_bytes(text, &found)
+    }
+
+    /// What a wrong word of a text could be, the likeliest first.
+    pub fn suggest(word: &str, _text: &str) -> Vec<String> {
+        let mut all = vec![];
+        let Some(checker) = checker() else { return all };
+        // SAFETY: each text is read before it is given back.
+        unsafe {
+            let Ok(guesses) = checker.Suggest(&HSTRING::from(word)) else { return all };
+            loop {
+                let mut guess = [PWSTR::null()];
+                let mut count = 0;
+                let _ = guesses.Next(&mut guess, Some(&mut count));
+                if count == 0 || guess[0].is_null() {
+                    break;
+                }
+                all.extend(guess[0].to_string());
+                CoTaskMemFree(Some(guess[0].0.cast()));
+            }
+        }
+        all
+    }
+
+    /// Adds a word to the dictionary of the user, for all apps.
+    pub fn learn(word: &str) {
+        if let Some(checker) = checker() {
+            // SAFETY: the text lives until the call returns.
+            let _ = unsafe { checker.Add(&HSTRING::from(word)) };
+        }
+    }
+}
+
+/// Dictionaries in the format of Hunspell, which most desktops on Linux come with.
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+mod hunspell {
+    use spellbook::Dictionary;
+    use std::ops::Range;
+    use std::path::{Path, PathBuf};
+    use unicode_segmentation::UnicodeSegmentation;
+
+    /// The languages to look for, such as `en_GB`, from the settings of the system.
+    pub fn languages(settings: &[Option<String>]) -> Vec<String> {
+        let own = settings.iter().flatten().flat_map(|s| s.split(':')).map(|s| s.split(['.', '@']).next().unwrap_or_default());
+        let mut all: Vec<String> = own.filter(|s| s.len() > 1 && !matches!(*s, "POSIX")).map(str::to_string).collect();
+        all.extend(["en_GB", "en_US"].map(str::to_string));
+        all
+    }
+
+    /// The dictionary for the first of these languages that has one, or else for the same language elsewhere, such as `de_DE` for `de_LU`.
+    pub fn find(folders: &[PathBuf], languages: &[String]) -> Option<PathBuf> {
+        let mut names: Vec<PathBuf> = folders.iter().filter_map(|f| std::fs::read_dir(f).ok()).flatten().flatten().map(|e| e.path()).collect();
+        names.retain(|p| p.extension().is_some_and(|e| e == "dic") && p.with_extension("aff").is_file());
+        names.sort();
+        let stem = |p: &Path| p.file_stem().unwrap_or_default().to_string_lossy().replace('-', "_");
+        languages.iter().find_map(|language| {
+            let short = language.split('_').next().unwrap_or(language);
+            let exact = names.iter().find(|p| stem(p) == *language);
+            exact.or_else(|| names.iter().find(|p| stem(p).split('_').next() == Some(short))).cloned()
+        })
+    }
+
+    /// Files are in UTF-8, or older ones in Latin 1, which says so. Others are left out.
+    fn read(path: &Path, latin: bool) -> Option<String> {
+        let data = std::fs::read(path).ok()?;
+        match String::from_utf8(data) {
+            Ok(text) => Some(text),
+            Err(e) if latin => Some(e.into_bytes().into_iter().map(char::from).collect()),
+            Err(_) => None,
+        }
+    }
+
+    pub fn load(dic: &Path) -> Option<Dictionary> {
+        let aff = dic.with_extension("aff");
+        let head = std::fs::read(&aff).ok()?;
+        let latin = head.split(|b| *b == b'\n').any(|l| l.starts_with(b"SET ISO8859-1") && l.get(13).is_none_or(|b| !b.is_ascii_digit()));
+        Dictionary::new(&read(&aff, latin)?, &read(dic, latin)?).ok()
+    }
+
+    /// The words that may be wrong. Addresses, numbers and abbreviations in capitals are not looked at.
+    pub fn check(dictionary: &Dictionary, text: &str) -> Vec<Range<usize>> {
+        let mut found = vec![];
+        let mut at = 0;
+        for part in text.split_inclusive(char::is_whitespace) {
+            let from = at;
+            at += part.len();
+            if part.contains(['@', '/', '\\', '_']) || part.starts_with("www.") {
+                continue;
+            }
+            for (i, word) in part.unicode_word_indices() {
+                let plain = word.replace('\u{2019}', "'");
+                let is_word = word.chars().count() > 1 && !word.chars().any(char::is_numeric) && word.chars().any(char::is_lowercase);
+                if is_word && !dictionary.check(&plain) {
+                    found.push(from + i..from + i + word.len());
+                }
+            }
+        }
+        found
+    }
+}
+
+/// The dictionaries of the system, and the words that the user added here.
+#[cfg(all(unix, not(target_os = "macos")))]
+mod system {
+    use super::hunspell;
+    use spellbook::Dictionary;
+    use std::ops::Range;
+    use std::path::PathBuf;
+    use std::sync::{OnceLock, RwLock};
+
+    pub const LEARNS: bool = true;
+    static DICTIONARY: OnceLock<Option<RwLock<Dictionary>>> = OnceLock::new();
+
+    fn place() -> Option<&'static PathBuf> {
+        static PLACE: OnceLock<Option<PathBuf>> = OnceLock::new();
+        let find = || {
+            let settings = ["LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"].map(|n| std::env::var(n).ok());
+            let folders = ["/usr/share/hunspell", "/usr/share/myspell", "/usr/share/myspell/dicts", "/app/share/hunspell"].map(PathBuf::from);
+            hunspell::find(&folders, &hunspell::languages(&settings))
+        };
+        PLACE.get_or_init(find).as_ref()
+    }
+
+    fn own_words() -> Option<PathBuf> {
+        Some(crate::settings::folder()?.join("words"))
+    }
+
+    fn dictionary() -> Option<&'static RwLock<Dictionary>> {
+        let load = || {
+            let mut dictionary = hunspell::load(place()?)?;
+            let own = own_words().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+            own.lines().filter(|w| !w.is_empty()).for_each(|w| drop(dictionary.add(w)));
+            Some(RwLock::new(dictionary))
+        };
+        DICTIONARY.get_or_init(load).as_ref()
+    }
+
+    pub fn is_available() -> bool {
+        place().is_some()
+    }
+
+    /// The words that may be wrong.
+    pub fn check(text: &str) -> Vec<Range<usize>> {
+        dictionary().and_then(|d| Some(hunspell::check(&*d.read().ok()?, text))).unwrap_or_default()
+    }
+
+    /// What a wrong word of a text could be, the likeliest first.
+    pub fn suggest(word: &str, _text: &str) -> Vec<String> {
+        let mut all = vec![];
+        if let Some(dictionary) = dictionary().and_then(|d| d.read().ok()) {
+            dictionary.suggest(&word.replace('\u{2019}', "'"), &mut all);
+        }
+        all
+    }
+
+    /// Adds a word to the dictionary of the user, for this app.
+    pub fn learn(word: &str) {
+        use std::io::Write;
+        // A slash would start its flags.
+        let word = word.replace('/', "");
+        if let Some(mut dictionary) = dictionary().and_then(|d| d.write().ok()) {
+            let _ = dictionary.add(&word);
+        }
+        let file = own_words().and_then(|p| std::fs::OpenOptions::new().create(true).append(true).open(p).ok());
+        if let Some(mut file) = file {
+            let _ = writeln!(file, "{word}");
+        }
+    }
+}
+
+/// Browsers check their own text fields, but have nothing for others to ask.
+#[cfg(target_family = "wasm")]
 mod system {
     use std::ops::Range;
 
-    /// Whether there is a checker. Without one the setting for it does not show.
-    pub const AVAILABLE: bool = false;
     /// Whether it can be taught words.
     pub const LEARNS: bool = false;
+
+    /// Whether there is a checker. Without one the setting for it does not show.
+    pub fn is_available() -> bool {
+        false
+    }
 
     /// The words that may be wrong.
     pub fn check(_text: &str) -> Vec<Range<usize>> {
@@ -188,5 +415,45 @@ mod tests {
         assert_eq!(parts("\u{1f600} wrod \u{1f44d}\u{1f3fd} teh e\u{301}h", &[3..7, 13..16, 17..20]), ["wrod", "teh", "e\u{301}h"]);
         // Half of an emoji does not split it, and what is past the end is left out.
         assert_eq!(to_bytes("\u{1f600}ab", &[1..3, 3..9, 9..12, 2..2]), [0..5]);
+    }
+
+    #[test]
+    fn dictionaries_of_the_system() {
+        use super::hunspell;
+        let folder = tempfile::tempdir().unwrap();
+        let write = |name: &str, data: &[u8]| std::fs::write(folder.path().join(name), data).unwrap();
+        write("en_US.aff", b"SET UTF-8\nTRY esianrtolcdugmphbyfvkwz\nSFX S Y 1\nSFX S 0 s .\n");
+        write("en_US.dic", b"5\nthe\nfern/S\nis\ndon't\ngreen\n");
+        // An old one in Latin 1, and one without its other half.
+        write("de_DE.aff", b"SET ISO8859-1\n");
+        write("de_DE.dic", b"1\ngr\xfcn\n");
+        write("fr_FR.dic", b"1\nvert\n");
+        let find = |settings: &[&str]| {
+            let settings: Vec<_> = settings.iter().map(|s| Some(s.to_string())).collect();
+            let found = hunspell::find(&[folder.path().into()], &hunspell::languages(&settings)).unwrap();
+            found.file_stem().unwrap().to_string_lossy().into_owned()
+        };
+        assert_eq!([find(&["en_GB.UTF-8"]), find(&["", "de_LU@euro"]), find(&["C"]), find(&["fr_FR"])], ["en_US", "de_DE", "en_US", "en_US"]);
+        let english = hunspell::load(&folder.path().join("en_US.dic")).unwrap();
+        let wrong = |text: &str| hunspell::check(&english, text).into_iter().map(|r| text[r].to_string()).collect::<Vec<_>>();
+        assert_eq!(wrong("Teh ferns, the grene fern don\u{2019}t"), ["Teh", "grene"]);
+        assert!(wrong("NASA 3rd me@exampel.com https://exampel.com the").is_empty());
+        let mut guesses = vec![];
+        english.suggest("teh", &mut guesses);
+        assert!(guesses.contains(&"the".to_string()), "{guesses:?}");
+        assert!(hunspell::load(&folder.path().join("de_DE.dic")).unwrap().check("gr\u{fc}n"));
+    }
+
+    /// Whichever checker the system has. Some have none for the language of the test.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn asks_the_system() {
+        let text = "This sentence has a mistaek in it";
+        println!("spelling is available: {}", super::is_available());
+        if super::is_available() {
+            let wrong: Vec<&str> = super::check(text).into_iter().map(|r| &text[r]).collect();
+            println!("wrong: {wrong:?}, suggested: {:?}", super::suggest("mistaek", text));
+            assert!(wrong.contains(&"mistaek"));
+        }
     }
 }
