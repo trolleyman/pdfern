@@ -6,36 +6,43 @@ What is done, what comes next, and why things are the way they are. For what PDF
 
 ## Next
 
-Finished ones are ticked, and removed with the next release. In about this order:
+The aim is that nobody has to go back to Acrobat, without what most people never use. Agreed on 29 December 2026, in this order.
+Finished ones are ticked, and removed with the next release.
 
-- [ ] Printing on Windows, which only shows a message there
-- [ ] Spelling in text boxes outside of macOS. Linux and the web: the `spellbook` crate with SCOWL's dictionaries for British and American
-  English, about 190 KB each and free to use. The web fetches one with the first text box. Windows: its own `ISpellChecker`, which needs
-  no dictionary.
+It has to be safe to rely on:
+
+- [ ] After a crash, offering the changes that were not saved
+- [ ] Windows: starting it for the first time, and printing, which only shows a message there. Needs somebody with Windows to try it.
+- [ ] Signing the installers: SignPath for Windows and an Apple developer account, both of which need the owner of the project
+
+What people open Acrobat for:
+
 - [ ] Editing the text of a page: a double click with the Move tool, then typing. The text is found already. The hard part is letters that
   the font in the file does not have, for which a similar font has to come in.
-- [ ] After a crash, offering the changes that were not saved
-- [ ] Making a file smaller: large pictures with fewer pixels, and leaving out what nothing uses any more. It says how much smaller first.
+- [ ] A list of comments in the sidebar, with the answers to them. Answers do not show at all so far.
 - [ ] Giving a file a password, changing it, and taking it off
+- [ ] Making a file smaller: large pictures with fewer pixels, and leaving out what nothing uses any more. It says how much smaller first.
 - [ ] Blacking out text and pictures so that they are really gone: from the page, the text for searching, comments, the title and earlier
   versions in the file. Needs a test that looks for the words in the saved bytes, as a mistake would show what somebody meant to hide.
+- [ ] Sums and formats in forms: the usual scripts that Acrobat writes itself, not all of JavaScript
+- [ ] Making forms to fill in, with a single tool in the bar at the bottom
+- [ ] Saving as a Word file
 
-Smaller ones, in no order:
+Expected, but few would leave over them:
 
-- [ ] A list of comments in the sidebar, with the answers to them. Answers do not show at all so far.
 - [ ] Page numbers, headers, footers and watermarks for all pages or some
 - [ ] Cropping pages, such as the edges of a scan
 - [ ] The files opened last, on the empty window and in the File menu
 - [ ] Adding, changing and removing bookmarks and links
+- [ ] Recognising text in more languages than English
+- [ ] Spelling in text boxes outside of macOS. Linux and the web: the `spellbook` crate with SCOWL's dictionaries for British and American
+  English, about 190 KB each and free to use. The web fetches one with the first text box. Windows: its own `ISpellChecker`, which needs
+  no dictionary.
 - [ ] Saving pages as pictures
 
-Around the app:
+Only if people ask: comparing two PDFs, and checking whether a certificate can be trusted.
 
-- [ ] Signing the installers: SignPath for Windows and an Apple developer account, both of which need the owner of the project
-- [ ] A release makes the installer for Apple's own chips on an Intel Mac if GitHub has no other free. Written, and being tried.
-
-Large ones, not for now: making forms to fill in, comparing two PDFs, saving as Word, and measuring. Nothing with accounts, a cloud or
-AI, as everything stays on the user's computer.
+Left out: measuring, what print shops need, 3D and video, portfolios, accounts, a cloud and AI.
 
 ### Plan: signatures
 
