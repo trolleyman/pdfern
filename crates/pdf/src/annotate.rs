@@ -1875,6 +1875,15 @@ impl Document {
         Ok((there.change_annotation(to, id, change)?, id))
     }
 
+    /// A copy without annotations, of which nothing is left in its file either.
+    pub fn without_annotations(&self) -> Result<Document, Error> {
+        let data = match self.remove_annotations() {
+            Ok((new, _)) => new.file.save_anew(),
+            Err(_) => self.file.save_anew(),
+        };
+        self.reopen(data)
+    }
+
     /// The strokes of a drawing on the displayed page, and their width.
     fn strokes(&self, page: &Page, a: &Dict) -> (Vec<Vec<(f32, f32)>>, f32) {
         let shown = page_transform(page, 1.0);
@@ -1910,6 +1919,16 @@ impl Document {
     }
 
     /// A new document with a picture on a page of its size.
+    /// A document with one empty page.
+    pub fn blank(width: f32, height: f32) -> Result<Document, Error> {
+        let plain = format!(
+            "%PDF-1.7\n1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj 2 0 obj <</Type/Pages/Count 1/Kids[3 0 R]>> endobj\n\
+             3 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 {width:.2} {height:.2}]/Resources<<>>>> endobj\ntrailer <</Root 1 0 R/Size 4>>"
+        );
+        // Written again, as files are, with a table of where everything is.
+        Document::open(Document::open(plain.into_bytes())?.save())
+    }
+
     pub fn from_picture(picture: &Picture) -> Result<Document, Error> {
         // As large as on a screen at 100%, but photos no larger than a sheet of A4.
         let (w, h) = (picture.width as f32 * 0.75, picture.height as f32 * 0.75);
@@ -2201,6 +2220,16 @@ mod tests {
     }
 
     #[test]
+    fn new_documents_can_be_changed() {
+        let page = Document::blank(595.28, 841.89).unwrap();
+        let shape = Shape { center: (100.0, 50.0), size: (160.0, 10.0), ..Shape::new([0.0; 4]) };
+        let (page, _) = page.annotate(0, New::Text { shape, text: "one", faces: &[], size: 10.0, color: RED }).unwrap();
+        let page = Document::open(page.insert_pages(&Document::blank(100.0, 100.0).unwrap(), 1).unwrap().save()).unwrap();
+        assert_eq!((page.page_count(), page.annotations(0).len(), page.page_size(1)), (2, 1, (100.0, 100.0)));
+        assert!((page.page_size(0).0 - 595.28).abs() < 0.01);
+    }
+
+    #[test]
     fn all_annotations_go_at_once() {
         let shape = Shape { center: (100.0, 50.0), size: (160.0, 10.0), ..Shape::new([0.0; 4]) };
         let empty = blank(0);
@@ -2209,6 +2238,12 @@ mod tests {
         let (page, _) = page.annotate(0, New::Comment { at: (50.0, 60.0), text: "two", color: RED }).unwrap();
         assert_eq!(page.remove_several(0, &[0, 1]).unwrap().annotations(0).len(), 0);
         assert_eq!(page.remove_several(0, &[0]).unwrap().annotations(0)[0].text, "two");
+        let has = |d: &Document| d.save().windows(5).any(|w| w == b"(two)");
+        let saved = Document::open(page.save()).unwrap();
+        // Saving as usual only adds to the file.
+        assert!(has(&saved) && has(&saved.remove_annotations().unwrap().0));
+        let copy = saved.without_annotations().unwrap();
+        assert!(!has(&copy) && copy.annotations(0).is_empty() && copy.page_count() == 1);
         let (cleared, count) = page.remove_annotations().unwrap();
         assert_eq!((count, cleared.annotations(0).len(), page.annotations(0).len()), (2, 0, 2));
         assert!(Document::open(cleared.save()).unwrap().annotations(0).is_empty());

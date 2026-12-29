@@ -201,11 +201,11 @@ impl Viewer {
         let mut page = self.page_at(self.scroll.1);
         let mut above = (self.scroll.1 - self.top(page)) / self.zoom;
         let came = new.pages_from(&old);
-        let mut tops: Vec<f32> = vec![];
+        let mut tops: Vec<(f32, f32)> = vec![];
         if came.len() != old.page_count() || came.iter().enumerate().any(|(i, was)| *was != Some(i)) {
             self.drop_float();
             self.group.clear();
-            tops = (0..=old.page_count()).map(|p| self.thumb_top(p)).collect();
+            tops = (0..=old.page_count()).map(|p| self.thumb_place(p)).collect();
             self.renumber(&came);
             self.forget_kept();
             // The page in view stays there, or if it is gone, the next one comes.
@@ -279,10 +279,10 @@ impl Viewer {
         if !tops.is_empty() {
             self.glide_from(&tops, &came);
         }
-        if self.fit_width {
-            self.zoom = self.width_zoom();
-        }
         let page = page.min(self.sizes.len() - 1);
+        if let Some(fit) = self.fit {
+            self.zoom = self.fit_zoom(fit, page);
+        }
         self.scroll_to(self.scroll.0, self.top(page) + above.min(self.sizes[page].1) * self.zoom);
 
         // Finding text in many pages takes too long to wait for.
@@ -305,6 +305,31 @@ impl Viewer {
     }
 
     // Saving
+
+    /// Asks where to save a copy without annotations. The open document and its file stay as they are.
+    pub(super) fn save_clean(&mut self, cx: &mut Context<Self>) {
+        self.finish_markup(cx);
+        let Some(document) = self.document.clone() else { return };
+        let made = cx.background_executor().spawn(async move { document.without_annotations() });
+        let folder = self.path.as_deref().and_then(platform::folder).or_else(|| self.versions.picture.clone().flatten());
+        let name = std::path::Path::new(&*self.name).with_extension("").to_string_lossy().into_owned();
+        let name = format!("{name} without annotations.pdf");
+        cx.spawn(async move |this, cx| {
+            let made = made.await;
+            let written = this.update(cx, |_, cx| match made {
+                Ok(copy) => platform::save(name, folder, None, copy.into(), cx),
+                Err(e) => Task::ready(Err(format!("Could not make the copy: {}", e.0).into())),
+            });
+            let Ok(written) = written else { return };
+            let written = written.await;
+            let _ = this.update(cx, |this, cx| match written {
+                Ok(Some(place)) => this.say(format!("Saved {}", place.name), cx),
+                Ok(None) => {}
+                Err(e) => this.say(e, cx),
+            });
+        })
+        .detach();
+    }
 
     pub(super) fn save(&mut self, elsewhere: bool, after: Option<After>, window: &mut Window, cx: &mut Context<Self>) {
         let typing = self.pause_typing(cx);

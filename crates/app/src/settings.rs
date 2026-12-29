@@ -61,6 +61,9 @@ pub struct Settings {
     pub smooth: Smooth,
     pub history: History,
     pub home_end: HomeEnd,
+    /// How many pages are next to each other, and how many thumbnails.
+    pub columns: usize,
+    pub thumb_columns: usize,
     /// Set by dragging its edge.
     pub sidebar_width: f32,
     /// Where the last file was opened, to start there next time.
@@ -71,12 +74,20 @@ pub struct Settings {
 pub const SIDEBAR_WIDTHS: std::ops::RangeInclusive<f32> = 140.0..=480.0;
 pub const SIDEBAR_WIDTH: f32 = 200.0;
 
+/// How many pages can be in a row, and thumbnails.
+pub const COLUMNS: std::ops::RangeInclusive<usize> = 1..=4;
+pub const THUMB_COLUMNS: std::ops::RangeInclusive<usize> = 1..=6;
+
 impl Global for Settings {}
 
 impl Settings {
     fn read(text: &str) -> Settings {
         let folder = text.lines().rev().find_map(|l| l.strip_prefix("folder="));
         let width = text.lines().rev().find_map(|l| l.trim().strip_prefix("sidebar-width=")?.parse().ok());
+        let count = |key: &str, allowed: std::ops::RangeInclusive<usize>| {
+            let stored = text.lines().rev().find_map(|l| l.trim().strip_prefix(key)?.parse().ok());
+            stored.filter(|n| allowed.contains(n)).unwrap_or(1)
+        };
         Settings {
             appearance: Appearance::read(text),
             zoom: Zoom::read(text),
@@ -86,6 +97,8 @@ impl Settings {
             smooth: Smooth::read(text),
             history: History::read(text),
             home_end: HomeEnd::read(text),
+            columns: count("columns=", COLUMNS),
+            thumb_columns: count("thumbnail-columns=", THUMB_COLUMNS),
             sidebar_width: width.filter(|w| SIDEBAR_WIDTHS.contains(w)).unwrap_or(SIDEBAR_WIDTH),
             folder: folder.map(PathBuf::from).filter(|f| f.is_absolute()),
         }
@@ -101,6 +114,7 @@ impl Settings {
             + &self.smooth.line()
             + &self.history.line()
             + &self.home_end.line()
+            + &format!("columns={}\nthumbnail-columns={}\n", self.columns, self.thumb_columns)
             + &format!("sidebar-width={}\n", self.sidebar_width)
             + &folder.map(|f| format!("folder={f}\n")).unwrap_or_default()
     }
@@ -283,15 +297,15 @@ mod tests {
 
     #[test]
     fn reads_back_what_it_writes() {
-        let settings = Settings { appearance: Appearance::Dark, zoom: Zoom::Width, sidebar: Sidebar::Hidden, acceleration: Acceleration::Off, tools: Tools::Hidden, smooth: Smooth::Off, history: History::Hidden, home_end: HomeEnd::Off, sidebar_width: 312.0, folder: Some("/a folder/=b ".into()) };
+        let settings = Settings { appearance: Appearance::Dark, zoom: Zoom::Width, sidebar: Sidebar::Hidden, acceleration: Acceleration::Off, tools: Tools::Hidden, smooth: Smooth::Off, history: History::Hidden, home_end: HomeEnd::Off, columns: 3, thumb_columns: 4, sidebar_width: 312.0, folder: Some("/a folder/=b ".into()) };
         assert_eq!(Settings::read(&settings.text()), settings);
     }
 
     #[test]
     fn uses_defaults_for_what_it_does_not_know() {
-        let settings = Settings::read("appearance=purple\nnonsense\nzoom=actual\nsidebar-width=1e9");
+        let settings = Settings::read("appearance=purple\nnonsense\nzoom=actual\nsidebar-width=1e9\ncolumns=0\nthumbnail-columns=99");
         let expected =
-            Settings { appearance: Appearance::System, zoom: Zoom::Actual, sidebar: Sidebar::Shown, acceleration: Acceleration::On, tools: Tools::Shown, smooth: Smooth::On, history: History::Shown, home_end: HomeEnd::Document, sidebar_width: SIDEBAR_WIDTH, folder: None };
+            Settings { appearance: Appearance::System, zoom: Zoom::Actual, sidebar: Sidebar::Shown, acceleration: Acceleration::On, tools: Tools::Shown, smooth: Smooth::On, history: History::Shown, home_end: HomeEnd::Document, columns: 1, thumb_columns: 1, sidebar_width: SIDEBAR_WIDTH, folder: None };
         assert_eq!(settings, expected);
     }
 }

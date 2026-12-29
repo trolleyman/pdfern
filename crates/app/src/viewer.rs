@@ -18,13 +18,15 @@ use crate::field::{Field, FieldEvent, Placed};
 use crate::frame;
 use crate::touch::{self, Hold};
 use crate::platform::{self, Chosen};
-use crate::settings::{Acceleration, Appearance, History, HomeEnd, SIDEBAR_WIDTH, SIDEBAR_WIDTHS, Settings, Sidebar, Smooth, Zoom};
+use crate::settings::{Acceleration, Appearance, History, HomeEnd, SIDEBAR_WIDTH, SIDEBAR_WIDTHS, THUMB_COLUMNS, Settings, Sidebar, Smooth, Zoom};
 use crate::style::{Look, Theme, bind, boxed, icon_button, options, text_button, tip};
 use gpui::{prelude::FluentBuilder, *};
 use pdfrond_pdf::{Bookmark, Document, Link, PageText, Target};
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 #[cfg(not(target_family = "wasm"))]
 use std::time::Instant;
@@ -34,9 +36,9 @@ use web_time::Instant;
 actions!(
     pdfrond,
     [
-        Open, Print, Find, FindNext, FindPrevious, CopyText, SelectAll, ZoomIn, ZoomOut, ActualSize, FitWidth, ToggleSidebar,
+        Open, Print, Find, FindNext, FindPrevious, CopyText, SelectAll, ZoomIn, ZoomOut, ActualSize, FitWidth, FitPage, OneColumn, TwoColumns, ThreeColumns, FourColumns, NewDocument, ToggleSidebar,
         LineUp, LineDown, ScrollLeft, ScrollRight, PageUp, PageDown, FirstPage, LastPage, Dismiss, Close, Back, Forward, Home, End, ToPage, DeleteAnnotations, ShowSettings,
-        Highlight, Underline, TextBox, Markup, PastePicture, Remove, Save, SaveAs, Undo, Redo, RotateRight, RotateLeft, Confirm,
+        Highlight, Underline, TextBox, Markup, PastePicture, Remove, Save, SaveAs, SaveClean, Undo, Redo, RotateRight, RotateLeft, Confirm,
         ShowAbout, ShowLicences, ShowSource, ShowDocument, Recognize, AddSignature, SignWithCertificate,
         Bold, Italic, Hide, HideOthers, ShowAll, Minimize, ZoomWindow, FullScreen
     ]
@@ -50,12 +52,12 @@ pub fn keys(cx: &App) -> Vec<KeyBinding> {
         None, "secondary-o" Open, "secondary-p" Print, "secondary-f" Find, "secondary-g" FindNext,
         "secondary-shift-g" FindPrevious, "f3" FindNext, "shift-f3" FindPrevious, "secondary-=" ZoomIn,
         "secondary-+" ZoomIn, "secondary--" ZoomOut, "secondary-0" ActualSize, "secondary-1" ActualSize,
-        "secondary-2" FitWidth, "f4" ToggleSidebar, "f6" Markup, "secondary-," ShowSettings,
+        "secondary-2" FitWidth, "secondary-3" FitPage, "f4" ToggleSidebar, "f6" Markup, "secondary-," ShowSettings,
         "secondary-s" Save, "secondary-shift-s" SaveAs, "secondary-]" RotateRight, "secondary-[" RotateLeft,
         "secondary-alt-g" ToPage, "secondary-b" Bold, "secondary-i" Italic,
     ];
     #[cfg(not(target_family = "wasm"))]
-    keys.extend(bind![None, "secondary-q" Close, "secondary-w" Close, "secondary-t" TextBox]);
+    keys.extend(bind![None, "secondary-q" Close, "secondary-w" Close, "secondary-t" TextBox, "secondary-n" NewDocument]);
     keys.extend(bind![
         Some("Pages"), "secondary-c" CopyText, "secondary-a" SelectAll, "up" LineUp, "down" LineDown,
         "left" ScrollLeft, "right" ScrollRight, "pageup" PageUp, "pagedown" PageDown, "shift-space" PageUp,
@@ -72,6 +74,15 @@ pub fn keys(cx: &App) -> Vec<KeyBinding> {
 }
 
 const TOOLBAR: f32 = 44.0;
+/// The size of the text of the app.
+const TEXT: f32 = 13.0;
+/// What the zoom can follow.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Fit {
+    Width,
+    Page,
+}
+
 /// Below this width the toolbar leaves out what the menu has too.
 const NARROW: f32 = 900.0;
 /// Below this one it only has what is needed most, and the sidebar goes over the pages, as on a phone.
@@ -208,6 +219,8 @@ enum Drag {
     Scrollbar(f32),
     /// The same for the sidebar's.
     ListScrollbar(List, f32),
+    /// Changing how many thumbnails are in a row.
+    ThumbSlider,
     /// Changing the width of the sidebar, holding it this far left of its edge.
     SidebarEdge(f32),
     /// Moving, drawing or changing something on a page.
@@ -250,10 +263,17 @@ pub struct Viewer {
     tops: Vec<f32>,
     /// The top of each thumbnail in units of their width, without margins, and the bottom of the last.
     thumb_tops: Vec<f32>,
+    /// The height of the tallest of them, for a width of 1.
+    thumb_tallest: f32,
     widest: f32,
     /// Logical pixels per point.
     pub zoom: f32,
-    fit_width: bool,
+    /// What the zoom follows, if anything.
+    fit: Option<Fit>,
+    /// How many pages are in a row, if there are that many.
+    columns: usize,
+    /// The page of a row that was gone to or pressed last. The other one is just as visible.
+    aimed: usize,
     /// What a document was opened with. Until it is zoomed or scrolled, it follows the size of the window.
     opened_zoom: f32,
     scroll: (f32, f32),
@@ -308,6 +328,12 @@ pub struct Viewer {
     /// The same for thumbnails and bookmarks, so that switching moves nothing.
     sidebar_size: f32,
     thumb_scroll: ScrollHandle,
+    /// How many thumbnails are in a row.
+    thumb_columns: usize,
+    /// How far a gesture is from the next number of them.
+    thumb_pinch: f32,
+    /// Where the slider for that is.
+    thumb_slider: Rc<Cell<Bounds<Pixels>>>,
     bookmark_scroll: UniformListScrollHandle,
     thumb_range: Range<usize>,
     shown_page: usize,
@@ -408,9 +434,12 @@ impl Viewer {
             sizes: vec![],
             tops: vec![],
             thumb_tops: vec![0.0],
+            thumb_tallest: 1.0,
             widest: 0.0,
             zoom: FULL,
-            fit_width: false,
+            fit: None,
+            columns: Settings::of(cx).columns,
+            aimed: 0,
             opened_zoom: 0.0,
             scroll: (0.0, 0.0),
             corner: (0.0, 0.0),
@@ -449,6 +478,9 @@ impl Viewer {
             settings_open: false,
             signing: None,
             thumb_scroll: ScrollHandle::new(),
+            thumb_columns: Settings::of(cx).thumb_columns,
+            thumb_pinch: 0.0,
+            thumb_slider: Default::default(),
             bookmark_scroll: UniformListScrollHandle::new(),
             thumb_range: 0..0,
             shown_page: 0,
@@ -571,11 +603,12 @@ impl Viewer {
         self.sizes = (0..document.page_count()).map(|i| document.page_size(i)).collect();
         let mut top = 0.0;
         self.tops = Vec::with_capacity(self.sizes.len());
-        for size in &self.sizes {
-            self.tops.push(top);
-            top += size.1;
+        for row in self.sizes.chunks(self.in_row()) {
+            self.tops.extend(row.iter().map(|_| top));
+            top += row.iter().map(|s| s.1).fold(0.0, f32::max);
         }
         self.thumb_tops = vec![0.0];
+        self.thumb_tallest = self.sizes.iter().map(|(w, h)| h / w.max(1.0)).fold(0.1, f32::max).min(THUMB_TALLEST);
         for (w, h) in &self.sizes {
             self.thumb_tops.push(self.thumb_tops.last().unwrap_or(&0.0) + (h / w.max(1.0)).min(THUMB_TALLEST));
         }
@@ -636,7 +669,7 @@ impl Viewer {
         // It would cover what was just opened.
         self.done_with_sidebar();
         let zoom = Settings::of(cx).zoom;
-        self.fit_width = zoom == Zoom::Width;
+        self.fit = (zoom == Zoom::Width).then_some(Fit::Width);
         // Before the first frame there is no size yet, and that frame does this instead.
         if self.content.0 > 0.0 {
             self.measure();
@@ -689,13 +722,36 @@ impl Viewer {
     // Where things are
 
     fn top(&self, page: usize) -> f32 {
-        self.tops[page] * self.zoom + (page + 1) as f32 * GAP
+        self.tops[page] * self.zoom + (self.row(page) + 1) as f32 * GAP
+    }
+
+    fn in_row(&self) -> usize {
+        self.columns.min(self.sizes.len()).max(1)
+    }
+
+    fn row(&self, page: usize) -> usize {
+        page / self.in_row()
+    }
+
+    /// How wide a full row is, with pages as wide as the widest.
+    fn row_width(&self) -> f32 {
+        let count = self.in_row() as f32;
+        count * self.widest * self.zoom + (count - 1.0) * GAP
+    }
+
+    /// The pages that are in a row with one, and itself.
+    fn row_of(&self, page: usize) -> Range<usize> {
+        let (start, count) = (self.row(page) * self.in_row(), self.in_row());
+        start..(start + count).min(self.sizes.len())
     }
 
     fn height(&self) -> f32 {
-        self.sizes.last().map_or(0.0, |s| self.top(self.sizes.len() - 1) + s.1 * self.zoom + GAP)
+        let Some(last) = self.sizes.len().checked_sub(1) else { return 0.0 };
+        let high = self.sizes[self.row_of(last)].iter().map(|s| s.1).fold(0.0, f32::max);
+        self.top(last) + high * self.zoom + GAP
     }
 
+    /// The last one, if there are several in a row.
     fn page_at(&self, y: f32) -> usize {
         let (mut low, mut high) = (0, self.sizes.len());
         while high - low > 1 {
@@ -709,7 +765,7 @@ impl Viewer {
         if self.sizes.is_empty() {
             return 0..0;
         }
-        self.page_at(self.scroll.1)..self.page_at(self.scroll.1 + self.view.1) + 1
+        self.row_of(self.page_at(self.scroll.1)).start..self.page_at(self.scroll.1 + self.view.1) + 1
     }
 
     /// The page that takes up most of the view, or the first of several that do.
@@ -719,13 +775,17 @@ impl Viewer {
             // Whole pixels, so that pages of the same size count as equal.
             ((top + self.sizes[p].1 * self.zoom).min(self.view.1) - top.max(0.0)).round() as i32
         };
-        self.visible().rev().max_by_key(|p| shown(*p)).unwrap_or(0)
+        let page = self.visible().rev().max_by_key(|p| shown(*p)).unwrap_or(0);
+        if self.row_of(page).contains(&self.aimed) { self.aimed } else { page }
     }
 
     /// The left and top of a page within the view, on whole device pixels so it stays sharp.
     fn place(&self, page: usize) -> (f32, f32) {
         let snap = |v: f32| (v * self.pixels).round() / self.pixels;
-        let x = (self.view.0 - self.sizes[page].0 * self.zoom) / 2.0 - self.scroll.0;
+        // In the middle of its column.
+        let (cell, column) = (self.widest * self.zoom, page % self.in_row());
+        let left = (self.view.0 - self.row_width()) / 2.0 + column as f32 * (cell + GAP);
+        let x = left + (cell - self.sizes[page].0 * self.zoom) / 2.0 - self.scroll.0;
         (snap(x), snap(self.top(page) - self.scroll.1))
     }
 
@@ -754,29 +814,101 @@ impl Viewer {
         self.sidebar_over = false;
     }
 
-    /// Changes the width of the sidebar, keeping the same thumbnails in view.
+    /// Changes the width of the sidebar.
     fn resize_sidebar(&mut self, width: f32) {
+        let most = self.content.0 * if self.is_small() { 0.8 } else { 0.5 };
+        let width = width.min(most).clamp(*SIDEBAR_WIDTHS.start(), *SIDEBAR_WIDTHS.end()).round();
+        self.keep_thumbs(|this| this.sidebar_size = width);
+    }
+
+    fn set_thumb_columns(&mut self, columns: usize) {
+        let columns = columns.clamp(*THUMB_COLUMNS.start(), *THUMB_COLUMNS.end());
+        if columns != self.thumb_columns {
+            self.keep_thumbs(|this| this.thumb_columns = columns);
+        }
+    }
+
+    fn keep_thumb_columns(&mut self, cx: &mut Context<Self>) {
+        let columns = self.thumb_columns;
+        if columns != Settings::of(cx).thumb_columns
+            && let Err(e) = Settings::change(cx, |s| s.thumb_columns = columns)
+        {
+            self.say(e, cx);
+        }
+    }
+
+    /// Follows a gesture over the sidebar. A whole step makes thumbnails larger by one less in a row.
+    fn pinch_thumbs(&mut self, steps: f32, cx: &mut Context<Self>) {
+        self.thumb_pinch += steps;
+        let whole = self.thumb_pinch.trunc();
+        if whole != 0.0 {
+            self.thumb_pinch -= whole;
+            self.set_thumb_columns((self.thumb_columns as f32 - whole).max(1.0) as usize);
+            self.keep_thumb_columns(cx);
+            cx.notify();
+        }
+    }
+
+    /// Changes the size of thumbnails, keeping the same ones in view.
+    fn keep_thumbs(&mut self, change: impl FnOnce(&mut Self)) {
         let above = -f32::from(self.thumb_scroll.offset().y);
         let first = self.thumb_at(above);
-        let part = (above - self.thumb_top(first)) / (self.thumb_top(first + 1) - self.thumb_top(first)).max(1.0);
-        self.sidebar_size = width.min(self.content.0 * if self.is_small() { 0.8 } else { 0.5 }).clamp(*SIDEBAR_WIDTHS.start(), *SIDEBAR_WIDTHS.end()).round();
-        let above = self.thumb_top(first) + part * (self.thumb_top(first + 1) - self.thumb_top(first));
+        let part = (above - self.thumb_top(first)) / self.thumb_high(first).max(1.0);
+        change(self);
+        let above = self.thumb_top(first) + part * self.thumb_high(first);
         self.thumb_scroll.set_offset(point(px(0.0), px(-above)));
+    }
+
+    /// How many thumbnails are in a row, which is less than wanted in a very narrow sidebar.
+    fn thumbs_in_row(&self) -> usize {
+        let most = (self.sidebar_shown_width() / 40.0) as usize;
+        self.thumb_columns.min(most).max(1)
+    }
+
+    /// The width of the place for a thumbnail.
+    fn thumb_cell(&self) -> f32 {
+        let width = if self.shows_sidebar() { self.sidebar_shown_width() } else { 0.0 };
+        let count = self.thumbs_in_row() as f32;
+        // Besides several, there is no more room than needed beside the scroll bar.
+        if count > 1.0 { (width - SCROLLBAR - 6.0) / count } else { width }
     }
 
     /// How wide thumbnails are.
     fn thumb_width(&self) -> f32 {
-        let width = if self.shows_sidebar() { self.sidebar_shown_width() } else { 0.0 };
-        (width - THUMB_MARGIN.0).max(40.0)
+        let margin = if self.thumbs_in_row() > 1 { 12.0 } else { THUMB_MARGIN.0 };
+        (self.thumb_cell() - margin).max(24.0)
+    }
+
+    /// How high a row of several thumbnails is.
+    fn thumb_row(&self) -> f32 {
+        self.thumb_tallest * self.thumb_width() + THUMB_MARGIN.1
     }
 
     /// The top of a thumbnail's row in the list. For the number of pages, the bottom of the last.
     fn thumb_top(&self, page: usize) -> f32 {
-        let page = page.min(self.sizes.len());
+        let (page, count, columns) = (page.min(self.sizes.len()), self.sizes.len(), self.thumbs_in_row());
+        if columns > 1 {
+            let row = if page == count { page.div_ceil(columns) } else { page / columns };
+            return row as f32 * self.thumb_row();
+        }
         self.thumb_tops[page] * self.thumb_width() + page as f32 * THUMB_MARGIN.1
     }
 
-    /// The page whose thumbnail is at a height in the list.
+    /// How high the place of a thumbnail is.
+    fn thumb_high(&self, page: usize) -> f32 {
+        if self.thumbs_in_row() > 1 { self.thumb_row() } else { self.thumb_top(page + 1) - self.thumb_top(page) }
+    }
+
+    /// The left and top of the place of a thumbnail.
+    fn thumb_place(&self, page: usize) -> (f32, f32) {
+        let columns = self.thumbs_in_row();
+        if columns == 1 || page >= self.sizes.len() {
+            return (0.0, self.thumb_top(page));
+        }
+        (3.0 + (page % columns) as f32 * self.thumb_cell(), self.thumb_top(page))
+    }
+
+    /// The page whose thumbnail is at a height in the list, the last one if there are several.
     fn thumb_at(&self, y: f32) -> usize {
         let (mut low, mut high) = (0, self.sizes.len());
         while high - low > 1 {
@@ -790,7 +922,7 @@ impl Viewer {
     fn show_thumb(&mut self, page: usize, window: &Window) {
         let above = -f32::from(self.thumb_scroll.offset().y);
         let view = f32::from(self.thumb_scroll.bounds().size.height);
-        let (top, bottom) = (self.thumb_top(page), self.thumb_top(page + 1));
+        let (top, bottom) = (self.thumb_top(page), self.thumb_top(page) + self.thumb_high(page));
         if view > 0.0 && !(top >= above && bottom <= above + view) {
             let to = if top < above { top } else { (bottom - view).min(top) };
             // From far away, only the last part.
@@ -828,13 +960,16 @@ impl Viewer {
     /// The page nearest to a window position, and the point on it.
     fn point_on_page(&self, p: Point<Pixels>) -> (usize, f32, f32) {
         let (x, y) = self.local(p);
-        let page = self.page_at(self.scroll.1 + y.clamp(0.0, self.view.1));
+        let last = self.page_at(self.scroll.1 + y.clamp(0.0, self.view.1));
+        let from_left = x + self.scroll.0 - (self.view.0 - self.row_width()) / 2.0 + GAP / 2.0;
+        let column = (from_left / (self.widest * self.zoom + GAP)).max(0.0) as usize;
+        let page = (self.row_of(last).start + column).min(last);
         let (left, top) = self.place(page);
         (page, (x - left) / self.zoom, (y - top) / self.zoom)
     }
 
     pub fn scroll_to(&mut self, x: f32, y: f32) {
-        let spare = ((self.widest * self.zoom + 2.0 * GAP - self.view.0) / 2.0).max(0.0);
+        let spare = ((self.row_width() + 2.0 * GAP - self.view.0) / 2.0).max(0.0);
         self.coast.pages = (0.0, 0.0);
         self.scroll = (x.clamp(-spare, spare), y.clamp(0.0, (self.height() - self.view.1).max(0.0)));
     }
@@ -864,7 +999,21 @@ impl Viewer {
 
     /// The zoom at which the widest page fills the view.
     fn width_zoom(&self) -> f32 {
-        ((self.view.0 - 2.0 * GAP - 2.0 * SCROLLBAR) / self.widest.max(1.0)).clamp(0.1, 8.0)
+        let count = self.in_row() as f32;
+        ((self.view.0 - (count + 1.0) * GAP - 2.0 * SCROLLBAR) / (count * self.widest).max(1.0)).clamp(0.1, 8.0)
+    }
+
+    /// The zoom that a page wants, together with the other in its row.
+    fn fit_zoom(&self, fit: Fit, page: usize) -> f32 {
+        if fit == Fit::Width {
+            return self.width_zoom();
+        }
+        let (row, count) = (&self.sizes[self.row_of(page)], self.in_row() as f32);
+        let (wide, high) = row.iter().fold((0.0_f32, 1.0_f32), |(w, h), s| (w.max(s.0), h.max(s.1)));
+        // Columns are as wide as the widest page of all.
+        let wide = if count > 1.0 { self.widest } else { wide };
+        let across = (self.view.0 - (count + 1.0) * GAP - 2.0 * SCROLLBAR) / (count * wide).max(1.0);
+        ((self.view.1 - GAP) / high).min(across).clamp(0.1, 8.0)
     }
 
     fn zoom_step(&mut self, up: bool, cx: &mut Context<Self>) {
@@ -877,7 +1026,7 @@ impl Viewer {
             STEPS.iter().rev().find(|s| **s < now * 0.99)
         };
         if let Some(step) = step {
-            self.fit_width = false;
+            self.fit = None;
             self.zoom_to(step * FULL, self.view.1 / 2.0);
             cx.notify();
         }
@@ -885,6 +1034,7 @@ impl Viewer {
 
     fn go_to(&mut self, page: usize, cx: &mut Context<Self>) {
         if page < self.sizes.len() {
+            self.aimed = page;
             self.scroll_to(self.scroll.0, self.top(page) - GAP / 2.0);
             cx.notify();
         }
@@ -1190,6 +1340,7 @@ impl Viewer {
         }
         self.focus.focus(window, cx);
         self.picked.active = false;
+        self.aimed = self.point_on_page(e.position).0;
         if !self.markup_down(e, window, cx) {
             let follows = e.click_count == 1 && !e.modifiers.shift && self.markup.tool.is_none();
             self.pressed_link =
@@ -1314,6 +1465,7 @@ impl Viewer {
     fn end_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.drag.take() {
             Some(Drag::SidebarEdge(_)) => self.keep_sidebar_size(cx),
+            Some(Drag::ThumbSlider) => self.keep_thumb_columns(cx),
             Some(Drag::Markup | Drag::Select(..)) => self.markup_up(window, cx),
             Some(Drag::Pages(page, _)) => self.drop_pages(page, cx),
             _ => {}
@@ -1344,6 +1496,12 @@ impl Viewer {
             }
             Some(Drag::SidebarEdge(grip)) => self.resize_sidebar(f32::from(self.mouse.x) + grip - self.corner.0),
             Some(Drag::Pages(_, start)) => self.drag_pages(start),
+            Some(Drag::ThumbSlider) => {
+                let bar = self.thumb_slider.get();
+                let part = (f32::from(self.mouse.x - bar.left()) / f32::from(bar.size.width).max(1.0)).clamp(0.0, 1.0);
+                let most = (*THUMB_COLUMNS.end() - 1) as f32;
+                self.set_thumb_columns((part * most).round() as usize + 1);
+            }
             Some(Drag::Markup) | None => {}
         }
     }
@@ -1351,12 +1509,16 @@ impl Viewer {
     /// Moves and zooms with two fingers.
     #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
     pub fn two_fingers(&mut self, middle: Point<Pixels>, moved: Point<Pixels>, larger: f32, cx: &mut Context<Self>) {
+        self.mouse = middle;
         let (x, y) = self.local(middle);
+        if self.over_thumbs() {
+            return self.pinch_thumbs(larger.max(0.01).ln() * 4.0, cx);
+        }
         let covered = self.settings_open || self.signing.is_some() || self.about.is_some() || self.password.is_some() || self.is_small() && self.sidebar_over;
         if self.document.is_none() || covered || x < 0.0 || y < 0.0 {
             return;
         }
-        self.fit_width &= (larger - 1.0).abs() < 0.001;
+        self.fit = self.fit.filter(|_| (larger - 1.0).abs() < 0.001);
         self.scroll_by(-f32::from(moved.x), -f32::from(moved.y));
         self.zoom_about(self.zoom * larger, x, y);
         cx.notify();
@@ -1707,7 +1869,7 @@ impl Viewer {
     }
 
     fn choose_zoom(&mut self, percent: f32, window: &mut Window, cx: &mut Context<Self>) {
-        self.fit_width = false;
+        self.fit = None;
         self.zoom_to(percent / 100.0 * FULL, self.view.1 / 2.0);
         self.close_zoom_menu(window, cx);
     }
@@ -1770,15 +1932,18 @@ impl Viewer {
                 .map(|d| if on { d.bg(t.pressed) } else { d.hover(|s| s.bg(t.hover)) })
         };
         let choices = CHOICES.map(|percent| {
-            row(("zoom", percent as usize).into(), !self.fit_width && (now - percent).abs() < 0.5)
+            row(("zoom", percent as usize).into(), self.fit.is_none() && (now - percent).abs() < 0.5)
                 .whitespace_nowrap()
                 .child(if percent == 100.0 { "100% (Actual size)".into() } else { format!("{percent}%") })
                 .on_click(cx.listener(move |this, _, window, cx| this.choose_zoom(percent, window, cx)))
         });
-        let fit = row("zoom-fit".into(), self.fit_width).child("Fit width").on_click(cx.listener(|this, _, window, cx| {
-            this.fit(cx);
-            this.close_zoom_menu(window, cx);
-        }));
+        let fits = [("zoom-page", "Fit to page", Fit::Page), ("zoom-width", "Fit to width", Fit::Width)].map(|(id, name, fit)| {
+            row(id.into(), self.fit == Some(fit)).child(name).on_click(cx.listener(move |this, _, window, cx| {
+                this.fit(fit, cx);
+                this.close_zoom_menu(window, cx);
+            }))
+        });
+        let line = div().h(px(1.0)).mx_2().my(px(4.0)).flex_none().bg(t.line);
         div()
             .absolute()
             .top(px(36.0))
@@ -1801,8 +1966,8 @@ impl Viewer {
                 }
             }))
             .child(boxed(&self.zoom_field, t).mb(px(5.0)))
-            .child(fit)
-            .child(div().h(px(1.0)).mx_2().my(px(4.0)).flex_none().bg(t.line))
+            .children(fits)
+            .child(line)
             .children(choices)
     }
 
@@ -1870,6 +2035,7 @@ impl Viewer {
         let height = self.thumb_top(self.sizes.len());
         let picked = self.picked.pages.clone();
         let several = picked.len() > 1;
+        let (cell, tight) = (self.thumb_cell(), self.thumbs_in_row() > 1);
         let active = self.has_picked();
         let extra = [Some(self.draw_add(t, cx)), self.draw_gap(t)];
         let shown: Vec<usize> = range.filter(|p| !self.is_held(*p)).collect();
@@ -1884,9 +2050,9 @@ impl Viewer {
             div()
                 .id(page)
                 .absolute()
-                .top(px(self.thumb_top(page) + self.glide_of(page)))
-                .left_0()
-                .w_full()
+                .top(px(self.thumb_place(page).1 + self.glide_of(page).1))
+                .left(px(self.thumb_place(page).0 + self.glide_of(page).0))
+                .w(px(cell))
                 .pt_3()
                 .flex()
                 .flex_col()
@@ -1894,7 +2060,7 @@ impl Viewer {
                 .on_mouse_down(MouseButton::Left, cx.listener(move |this, e, window, cx| this.thumb_down(page, e, window, cx)))
                 .on_mouse_down(MouseButton::Right, cx.listener(move |this, e, window, cx| this.open_page_menu(page, e, window, cx)))
                 .when((several || active) && picked.contains(&page), |d| {
-                    d.child(div().absolute().inset_0().mx(px(8.0)).mt(px(4.0)).rounded(px(6.0)).bg(t.pressed))
+                    d.child(div().absolute().inset_0().mx(px(if tight { 1.0 } else { 8.0 })).mt(px(4.0)).rounded(px(6.0)).bg(t.pressed))
                 })
                 .child(
                     div()
@@ -1927,8 +2093,13 @@ impl Viewer {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.thumb_scroll)
+            .on_pinch(cx.listener(|this, e: &PinchEvent, _, cx| this.pinch_thumbs(e.delta * 5.0, cx)))
             .child(div().id("thumb-list").relative().w_full().on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
-                if Self::is_step(e, cx) {
+                if e.modifiers.secondary(cx) {
+                    cx.stop_propagation();
+                    // A notch of a mouse wheel is one step.
+                    this.pinch_thumbs(f32::from(e.delta.pixel_delta(px(60.0)).y) / 60.0, cx);
+                } else if Self::is_step(e, cx) {
                     // Instead of what the list would do by itself.
                     cx.stop_propagation();
                     this.coast.thumbs -= f32::from(e.delta.pixel_delta(px(40.0)).y);
@@ -2005,6 +2176,37 @@ impl Viewer {
         shown.get(range).unwrap_or_default().iter().map(row).collect()
     }
 
+    /// At the bottom of the sidebar, for how many thumbnails are in a row.
+    fn draw_thumb_slider(&self, t: Theme, cx: &mut Context<Self>) -> Div {
+        let (columns, most) = (self.thumb_columns, *THUMB_COLUMNS.end());
+        let part = (columns - 1) as f32 / (most - 1) as f32;
+        let place = self.thumb_slider.clone();
+        const KNOB: f32 = 12.0;
+        // The line ends in the middle of where the knob can go.
+        let line = div().absolute().left_0().right_0().top(px(9.0)).h(px(2.0)).rounded(px(1.0)).bg(t.pressed);
+        let knob = div().absolute().left(relative(part)).ml(px(-KNOB / 2.0)).top(px(4.0)).size(px(KNOB)).rounded_full().bg(t.accent).shadow_sm();
+        let bar = div()
+            .id("thumb-slider")
+            .flex_1()
+            .h(px(20.0))
+            .relative()
+            .cursor(CursorStyle::PointingHand)
+            .tooltip(tip("Pages in a row".into()))
+            .child(touch::handle(Hold::Touch, |_, _| true))
+            .child(canvas(move |area, _, _| place.set(area), |_, _, _, _| ()).absolute().size_full())
+            .child(line)
+            .child(knob)
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                this.mouse = e.position;
+                this.drag = Some(Drag::ThumbSlider);
+                this.update_drag();
+                cx.notify();
+            }));
+        let row = div().flex_none().h(px(30.0)).px(px(14.0)).gap(px(12.0)).flex().items_center().border_t_1().border_color(t.line);
+        row.child(bar).child(div().flex_none().text_size(px(12.0)).text_color(t.faint).child(format!("{columns} in a row")))
+    }
+
     fn draw_sidebar(&mut self, t: Theme, cx: &mut Context<Self>) -> Div {
         let bookmarks = self.show_bookmarks;
         let tab = |id: &'static str, name: &'static str, on: bool| {
@@ -2050,6 +2252,7 @@ impl Viewer {
             .border_color(t.line)
             .children(tabs)
             .child(div().relative().flex_1().min_h_0().child(list).child(self.draw_scrollbar(List::Sidebar, t, cx)))
+            .when(!bookmarks, |d| d.child(self.draw_thumb_slider(t, cx)))
     }
 
     /// The name of the file. Where it is and its title show when the mouse is over it.
@@ -2093,6 +2296,21 @@ impl Viewer {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|this, _, window, cx| this.edit_title(window, cx)));
         Some(row.child(shown))
+    }
+
+    /// How wide the box for the page number is: enough for every number there is, in whatever digits.
+    fn number_width(&self, window: &Window) -> Pixels {
+        let style = window.text_style();
+        let size = px(TEXT);
+        let widest = ('0'..='9').map(|digit| {
+            let run = TextRun { len: 1, font: style.font(), color: style.color, background_color: None, underline: None, strikethrough: None };
+            window.text_system().shape_line(digit.to_string().into(), size, &[run], None).width
+        });
+        let widest = widest.fold(px(0.0), Pixels::max);
+        // One digit would be hard to hit.
+        let digits = self.sizes.len().to_string().len().max(2);
+        // With the space and the line around it, and the cursor.
+        widest * digits as f32 + px(16.0 + 2.0 + 3.0)
     }
 
     fn toolbar(&mut self, window: &Window, t: Theme, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -2150,13 +2368,6 @@ impl Viewer {
                         icon_button("save", "Save (Ctrl+S)", able(self.can_save(cx)), t)
                             .on_click(cx.listener(|this, _, window, cx| this.save(false, None, window, cx))),
                     )
-                    .when(wide, |d| d.child(
-                        icon_button("save-as", "Save as (Ctrl+Shift+S)", look(false), t).on_click(cx.listener(|this, _, window, cx| {
-                            if this.document.is_some() {
-                                this.save(true, None, window, cx);
-                            }
-                        })),
-                    ))
                     .when(!small, |d| d.child(self.file_name(!wide || self.document.is_none())))
                     .children(self.document_title(t, cx).filter(|_| wide))
                     .when(wide && self.is_modified(cx), |d| d.child(
@@ -2169,11 +2380,11 @@ impl Viewer {
                     .flex_none()
                     .child(
                         div()
-                            .w(px(52.0))
+                            .w(self.number_width(window))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .child(boxed(&self.page_field, t)),
                     )
-                    .child(div().min_w(px(44.0)).px_1().whitespace_nowrap().text_color(t.faint).child(format!("of {}", self.sizes.len())))
+                    .child(div().px_1().whitespace_nowrap().text_color(t.faint).child(format!("/ {}", self.sizes.len())))
                     .when(!small, |d| d
                         .child(between())
                         .child(
@@ -2184,7 +2395,14 @@ impl Viewer {
                         .child(
                             icon_button("plus", "Zoom in (Ctrl+=)", look(false), t)
                                 .on_click(cx.listener(|this, _, _, cx| this.zoom_step(true, cx))),
-                        ))
+                        )
+                        .child(between())
+                        .child(match self.fit {
+                            Some(Fit::Page) => icon_button("width", "Fit to width (Ctrl+2)", look(false), t)
+                                .on_click(cx.listener(|this, _, _, cx| this.fit(Fit::Width, cx))),
+                            _ => icon_button("fit-page", "Fit to page (Ctrl+3)", look(false), t)
+                                .on_click(cx.listener(|this, _, _, cx| this.fit(Fit::Page, cx))),
+                        }))
             ))
             .child(
                 group().flex_1().justify_end().child(group()
@@ -2234,12 +2452,73 @@ impl Viewer {
         }
     }
 
-    fn fit(&mut self, cx: &mut Context<Self>) {
+    /// Zooms as the window or the pages want it now.
+    fn refit(&mut self, fit: Fit) {
+        if self.sizes.is_empty() {
+            return;
+        }
+        let page = self.current_page();
+        self.zoom_to(self.fit_zoom(fit, page), 0.0);
+        if fit == Fit::Page {
+            self.scroll_to(0.0, self.top(page) - GAP / 2.0);
+        }
+    }
+
+    /// Puts this many pages in each row.
+    fn set_columns(&mut self, columns: usize, cx: &mut Context<Self>) {
+        let Some(document) = self.document.clone().filter(|_| columns != self.columns) else { return };
+        let page = self.current_page();
+        let above = (self.scroll.1 - self.top(page)) / self.zoom;
+        let more = columns > self.columns;
+        self.columns = columns;
+        if let Err(e) = Settings::change(cx, |s| s.columns = columns) {
+            self.say(e, cx);
+        }
+        #[cfg(target_os = "macos")]
+        cx.set_menus(menu::menu_bar(columns));
+        self.lay_out(&document);
+        self.scroll_to(0.0, self.top(page) + above * self.zoom);
+        self.aimed = page;
+        // So that all of them can be seen.
+        match self.fit {
+            Some(fit) => self.refit(fit),
+            None if more && self.zoom > self.width_zoom() => self.zoom_to(self.width_zoom(), 0.0),
+            None => {}
+        }
+        cx.notify();
+    }
+
+    /// A key for the next or previous page scrolls by a view, or by a row if that is what fits.
+    fn turn_page(&mut self, down: bool, cx: &mut Context<Self>) {
+        if self.fit != Some(Fit::Page) || self.sizes.is_empty() {
+            let by = self.view.1 - 40.0;
+            return self.nudge(0.0, if down { by } else { -by }, cx);
+        }
+        self.picked.active = false;
+        let row = self.row(self.current_page());
+        let row = if down { row + 1 } else { row.saturating_sub(1) };
+        self.go_to((row * self.in_row()).min(self.sizes.len() - 1), cx);
+    }
+
+    fn new_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A sheet of A4.
+        match Document::blank(595.28, 841.89) {
+            Ok(document) => {
+                let file = Chosen { name: "New.pdf".into(), path: None, data: vec![], stamp: None };
+                // Like a picture, it is in no PDF file yet.
+                let opened = edit::Opened { file, document, bookmarks: vec![], picture: true, signed: vec![] };
+                self.unless_modified(edit::After::Show(Box::new(opened)), window, cx);
+            }
+            Err(e) => self.say(e.0, cx),
+        }
+    }
+
+    fn fit(&mut self, fit: Fit, cx: &mut Context<Self>) {
         if self.document.is_none() {
             return;
         }
-        self.fit_width = true;
-        self.zoom_to(self.width_zoom(), 0.0);
+        self.fit = Some(fit);
+        self.refit(fit);
         cx.notify();
     }
 
@@ -2406,8 +2685,17 @@ impl Viewer {
             .justify_center()
             .gap_4()
             .child(
-                text_button("choose", "Open a PDF", true, t)
-                    .on_click(cx.listener(|this, _, window, cx| this.choose(window, cx))),
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        text_button("choose", "Open a file", true, t)
+                            .on_click(cx.listener(|this, _, window, cx| this.choose(window, cx))),
+                    )
+                    .child(
+                        text_button("new", "New PDF", false, t)
+                            .on_click(cx.listener(|this, _, window, cx| this.new_document(window, cx))),
+                    ),
             )
             .child(div().text_color(t.faint).child("or drop one here"))
     }
@@ -2470,7 +2758,7 @@ impl Viewer {
                 let d = e.delta.pixel_delta(px(40.0));
                 if e.modifiers.secondary(cx) {
                     let (x, y) = this.local(e.position);
-                    this.fit_width = false;
+                    this.fit = None;
                     this.zoom_about(this.zoom * (f32::from(d.y) / 500.0).exp(), x, y);
                 } else if Self::is_step(e, cx) {
                     let (x, y) = this.coast.pages;
@@ -2486,7 +2774,7 @@ impl Viewer {
             }))
             .on_pinch(cx.listener(|this, e: &PinchEvent, _, cx| {
                 let (x, y) = this.local(e.position);
-                this.fit_width = false;
+                this.fit = None;
                 this.zoom_about(this.zoom * (1.0 + e.delta), x, y);
                 cx.notify();
             }))
@@ -2574,8 +2862,8 @@ impl Render for Viewer {
         let sidebar = self.shows_sidebar();
         self.measure();
         if old != self.view {
-            if self.fit_width {
-                self.zoom_to(self.width_zoom(), 0.0);
+            if let Some(fit) = self.fit {
+                self.refit(fit);
             } else if self.document.is_some() && (self.zoom, self.scroll) == (self.opened_zoom, (0.0, 0.0)) {
                 self.zoom = self.first_zoom(Settings::of(cx).zoom);
                 self.opened_zoom = self.zoom;
@@ -2673,7 +2961,7 @@ impl Render for Viewer {
             .size_full()
             .flex()
             .flex_col()
-            .text_size(px(13.0))
+            .text_size(px(TEXT))
             .line_height(px(20.0))
             .text_color(t.text)
             .on_action(cx.listener(|this, _: &Open, window, cx| this.choose(window, cx)))
@@ -2726,7 +3014,7 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom_step(true, cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom_step(false, cx)))
             .on_action(cx.listener(|this, _: &ActualSize, _, cx| {
-                this.fit_width = false;
+                this.fit = None;
                 this.zoom_to(FULL, this.view.1 / 2.0);
                 cx.notify();
             }))
@@ -2739,14 +3027,21 @@ impl Render for Viewer {
                 this.alt_since = None;
                 this.back(true, cx)
             }))
-            .on_action(cx.listener(|this, _: &FitWidth, _, cx| this.fit(cx)))
+            .on_action(cx.listener(|this, _: &FitWidth, _, cx| this.fit(Fit::Width, cx)))
+            .on_action(cx.listener(|this, _: &FitPage, _, cx| this.fit(Fit::Page, cx)))
+            .on_action(cx.listener(|this, _: &OneColumn, _, cx| this.set_columns(1, cx)))
+            .on_action(cx.listener(|this, _: &TwoColumns, _, cx| this.set_columns(2, cx)))
+            .on_action(cx.listener(|this, _: &ThreeColumns, _, cx| this.set_columns(3, cx)))
+            .on_action(cx.listener(|this, _: &FourColumns, _, cx| this.set_columns(4, cx)))
+            .on_action(cx.listener(|this, _: &NewDocument, window, cx| this.new_document(window, cx)))
+            .on_action(cx.listener(|this, _: &SaveClean, _, cx| this.save_clean(cx)))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(cx.listener(|this, _: &LineUp, _, cx| this.nudge(0.0, -60.0, cx)))
             .on_action(cx.listener(|this, _: &LineDown, _, cx| this.nudge(0.0, 60.0, cx)))
             .on_action(cx.listener(|this, _: &ScrollLeft, _, cx| this.nudge(-60.0, 0.0, cx)))
             .on_action(cx.listener(|this, _: &ScrollRight, _, cx| this.nudge(60.0, 0.0, cx)))
-            .on_action(cx.listener(|this, _: &PageUp, _, cx| this.nudge(0.0, -(this.view.1 - 40.0), cx)))
-            .on_action(cx.listener(|this, _: &PageDown, _, cx| this.nudge(0.0, this.view.1 - 40.0, cx)))
+            .on_action(cx.listener(|this, _: &PageUp, _, cx| this.turn_page(false, cx)))
+            .on_action(cx.listener(|this, _: &PageDown, _, cx| this.turn_page(true, cx)))
             .on_action(cx.listener(|this, _: &FirstPage, _, cx| this.jump(|this| this.nudge(0.0, f32::MIN, cx))))
             .on_action(cx.listener(|this, _: &LastPage, _, cx| this.jump(|this| this.nudge(0.0, f32::MAX, cx))))
             .on_action(cx.listener(|this, _: &ShowSettings, window, cx| this.toggle_settings(window, cx)))

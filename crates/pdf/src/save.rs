@@ -180,6 +180,11 @@ impl File {
         }
     }
 
+    /// The same without anything that is no longer in use, which otherwise stays in the file where it was.
+    pub fn save_anew(&self) -> Vec<u8> {
+        self.write_anew(self.crypt.as_deref())
+    }
+
     /// The document with its changes, without a password.
     pub fn unlocked(&self) -> Vec<u8> {
         if self.crypt.is_none() { self.save() } else { self.write_anew(None) }

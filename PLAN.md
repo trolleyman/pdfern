@@ -14,8 +14,19 @@ For v0.1.2. Finished ones are ticked, and removed with the next release.
   text and pictures that are part of the page.
 - [x] Moving text of a page takes its highlights, underlines and strike outs along. Deleting it deletes them too.
 - [x] The window for colours closes when the page is pressed
-- [ ] PowerPoint and Word files: open them as a PDF, drop them in as pages, and add them to the end of one, all as with pictures. The app
-  is ready for them, and `crates/office` is being written.
+- [x] PowerPoint and Word files: open them as a PDF, drop them in as pages, and add them to the end of one, all as with pictures
+- [ ] Look through the real files in `corpus/pptx` and `corpus/docx` for what looks wrong, and try them in the app and on the web
+- [x] Word, PowerPoint and picture files in the corpus, with some of each in `corpus/major`
+- [x] One to four pages in a row, in the menu for the view
+- [x] A button that switches between fitting the page and its width, and both in the menu for the zoom
+- [x] The page number as `1 / 14`, in a box as wide as the largest number needs
+- [x] Several thumbnails in a row in the sidebar: a slider below them, Ctrl and the wheel, or a pinch. Not tried by hand yet, above all
+  dragging pages with several in a row.
+- [x] No button for saving as something else in the toolbar. The menu still has it.
+- [x] File > New, for a document with one empty page
+- [x] File > Save a copy without annotations, of which nothing is left in the copy either
+- [ ] Spelling in text boxes: words that may be wrong are underlined, with suggestions. macOS has a checker that apps can ask. Linux, Windows
+  and the web need a dictionary that comes along, which has to be small and freely licensed.
 - [ ] v0.1.2 with everything above. New screenshots are needed in `docs` and on the website, as the toolbar changed.
 - [ ] Signing the installers: SignPath for Windows and an Apple developer account, both of which need the owner of the project
 - [ ] Rename the local folder to `pdfrond`, where it still has its old name

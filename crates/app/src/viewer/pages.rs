@@ -22,6 +22,8 @@ pub(super) struct Picked {
 struct Hold {
     /// How high the held pages before each page are together. One more than there are pages.
     before: Vec<f32>,
+    /// How many they are.
+    count: Vec<usize>,
     room: f32,
     /// Keeps the list from moving away under the mouse at the start.
     lift: f32,
@@ -48,7 +50,7 @@ const STEP: f32 = 5.0;
 /// How far thumbnails still are from their places, so that they glide there.
 #[derive(Default)]
 pub(super) struct Glide {
-    away: HashMap<usize, f32>,
+    away: HashMap<usize, (f32, f32)>,
     last: Option<Instant>,
 }
 
@@ -99,7 +101,7 @@ impl Viewer {
     }
 
     /// Lets thumbnails glide from where they were. `tops` are the old places, and `came` says where each page was before.
-    pub(super) fn glide_from(&mut self, tops: &[f32], came: &[Option<usize>]) {
+    pub(super) fn glide_from(&mut self, tops: &[(f32, f32)], came: &[Option<usize>]) {
         // From further away than this, they would only flash by.
         let most = self.content.1.max(1.0);
         let old = std::mem::take(&mut self.glide.away);
@@ -107,17 +109,37 @@ impl Viewer {
         let last = [Some(tops.len() - 1)];
         for (page, was) in came.iter().chain(&last).enumerate() {
             let Some(was) = was else { continue };
-            let away = tops[*was] - self.thumb_top(page) + old.get(was).copied().unwrap_or(0.0);
-            if away.abs() > 0.5 {
-                self.glide.away.insert(page, away.clamp(-most, most));
+            let (from, to, more) = (tops[*was], self.thumb_place(page), old.get(was).copied().unwrap_or_default());
+            let away = (from.0 - to.0 + more.0, from.1 - to.1 + more.1);
+            if away.0.abs() > 0.5 || away.1.abs() > 0.5 {
+                self.glide.away.insert(page, (away.0, away.1.clamp(-most, most)));
             }
         }
     }
 
     /// How far from its usual place a page belongs while something is dragged.
-    fn place_of(&self, page: usize) -> f32 {
-        let Some(gap) = self.picked.gap else { return 0.0 };
-        match &self.picked.hold {
+    fn place_of(&self, page: usize) -> (f32, f32) {
+        let Some(gap) = self.picked.gap else { return (0.0, 0.0) };
+        let columns = self.thumbs_in_row();
+        if columns > 1 {
+            return match &self.picked.hold {
+                Some(hold) => {
+                    let before = hold.count.get(page).or(hold.count.last()).copied().unwrap_or(0);
+                    let place = page - before.min(page) + (page >= gap) as usize;
+                    let (now, usual) = (self.thumb_slot(place), self.thumb_slot(page));
+                    if page >= self.sizes.len() {
+                        // What comes below the pages. The place where they would go counts as one.
+                        return (0.0, (place.div_ceil(columns) as f32 - page.div_ceil(columns) as f32) * self.thumb_row());
+                    }
+                    (now.0 - usual.0, now.1 - usual.1)
+                }
+                // Those of the row part a little.
+                None if page < self.sizes.len() && page >= gap && page / columns == gap / columns => (PART / 3.0, 0.0),
+                None if page < gap && page / columns == gap / columns => (-PART / 3.0, 0.0),
+                None => (0.0, 0.0),
+            };
+        }
+        (0.0, match &self.picked.hold {
             Some(hold) => {
                 let before = hold.before.get(page).or(hold.before.last()).copied().unwrap_or(0.0);
                 hold.lift - before + if page >= gap { hold.room } else { 0.0 }
@@ -125,7 +147,13 @@ impl Viewer {
             // A file from elsewhere.
             None if page >= gap => PART / 2.0,
             None => -PART / 2.0,
-        }
+        })
+    }
+
+    /// The left and top of a place in the list with several in a row, whether or not there is a page for it.
+    fn thumb_slot(&self, slot: usize) -> (f32, f32) {
+        let columns = self.thumbs_in_row();
+        (3.0 + (slot % columns) as f32 * self.thumb_cell(), (slot / columns) as f32 * self.thumb_row())
     }
 
     /// The pages that show in the list.
@@ -133,9 +161,10 @@ impl Viewer {
         let above = -f32::from(self.thumb_scroll.offset().y);
         let count = self.sizes.len();
         if self.picked.hold.is_none() {
-            return self.thumb_at(above)..(self.thumb_at(above + self.content.1) + 1).min(count);
+            let first = self.thumb_at(above);
+            return first - first % self.thumbs_in_row()..(self.thumb_at(above + self.content.1) + 1).min(count);
         }
-        let shown = |page: usize| self.thumb_top(page) + self.place_of(page);
+        let shown = |page: usize| self.thumb_top(page) + self.place_of(page).1;
         let mut start = self.thumb_at(above);
         while start > 0 && shown(start) > above {
             start -= 1;
@@ -144,7 +173,8 @@ impl Viewer {
         while end < count && shown(end) <= above + self.content.1 {
             end += 1;
         }
-        start..end
+        // Others of its row come before it.
+        start.saturating_sub(self.thumbs_in_row() - 1)..end
     }
 
     /// Moves thumbnails a little closer to their places. Whether there is still some way to go.
@@ -162,9 +192,9 @@ impl Viewer {
         for page in pages {
             let place = self.place_of(page);
             // What comes into view while dragging is where it belongs already.
-            let away = self.glide.away.entry(page).or_insert(if holding { place } else { 0.0 });
-            *away = place + (*away - place) * keep;
-            if (*away - place).abs() < 0.3 {
+            let away = self.glide.away.entry(page).or_insert(if holding { place } else { (0.0, 0.0) });
+            *away = (place.0 + (away.0 - place.0) * keep, place.1 + (away.1 - place.1) * keep);
+            if (away.0 - place.0).abs().max((away.1 - place.1).abs()) < 0.3 {
                 *away = place;
             } else {
                 moving = true;
@@ -176,15 +206,15 @@ impl Viewer {
                 self.picked.flight = None;
             }
         }
-        self.glide.away.retain(|_, away| holding || *away != 0.0);
+        self.glide.away.retain(|_, away| holding || *away != (0.0, 0.0));
         if !moving {
             self.glide.last = None;
         }
         moving
     }
 
-    pub(super) fn glide_of(&self, page: usize) -> f32 {
-        self.glide.away.get(&page).copied().unwrap_or(0.0)
+    pub(super) fn glide_of(&self, page: usize) -> (f32, f32) {
+        self.glide.away.get(&page).copied().unwrap_or_default()
     }
 
     /// Whether a page is out of the list, or on its way back.
@@ -197,14 +227,21 @@ impl Viewer {
     fn hold_pages(&mut self, page: usize) {
         let pages = self.picked_pages();
         let mut before = Vec::with_capacity(self.sizes.len() + 1);
-        let mut total = 0.0;
+        let (mut total, mut held, mut count) = (0.0, 0, vec![]);
         for p in 0..self.sizes.len() {
             before.push(total);
+            count.push(held);
             if self.picked.pages.contains(&p) {
-                total += self.thumb_top(p + 1) - self.thumb_top(p);
+                total += self.thumb_high(p);
+                held += 1;
             }
         }
         before.push(total);
+        count.push(held);
+        if self.thumbs_in_row() > 1 {
+            // These only move by whole places, for which the list stays where it is.
+            before.fill(0.0);
+        }
         // The room for them stays below the mouse, by scrolling as far as that goes.
         let scroll = self.thumb_scroll.offset().y;
         let most = f32::from(self.thumb_scroll.max_offset().y);
@@ -214,19 +251,27 @@ impl Viewer {
         let moved = above - new;
         // Until they have moved, they show where they were.
         for p in self.thumb_range.clone().chain([self.sizes.len()]) {
-            *self.glide.away.entry(p).or_insert(0.0) -= moved;
+            self.glide.away.entry(p).or_default().1 -= moved;
         }
         let start = (page..self.sizes.len()).find(|p| !self.picked.pages.contains(p)).unwrap_or(self.sizes.len());
         self.picked.gap = Some(start);
-        let room = self.thumb_top(page + 1) - self.thumb_top(page);
-        self.picked.hold = Some(Hold { lift: before[page] - moved, before, room, start, scroll });
+        let room = self.thumb_high(page);
+        self.picked.hold = Some(Hold { lift: before[page] - moved, before, count, room, start, scroll });
         self.picked.flight = Some(Flight { pages, since: Instant::now(), from: None });
     }
 
     /// Before which page they go, by what is shown at the height of the mouse.
     fn gap_for_held(&self) -> usize {
         let y = f32::from(self.mouse.y - self.thumb_scroll.bounds().top()) - f32::from(self.thumb_scroll.offset().y);
-        let middle = |p: usize| (self.thumb_top(p) + self.thumb_top(p + 1)) / 2.0 + self.place_of(p);
+        let columns = self.thumbs_in_row();
+        if columns > 1 {
+            // The place that the mouse is on, among those of the pages that stayed.
+            let x = f32::from(self.mouse.x - self.thumb_scroll.bounds().left()) - 3.0;
+            let column = ((x / self.thumb_cell()).max(0.0) as usize).min(columns - 1);
+            let slot = (y / self.thumb_row()).max(0.0) as usize * columns + column;
+            return (0..self.sizes.len()).filter(|p| !self.picked.pages.contains(p)).nth(slot).unwrap_or(self.sizes.len());
+        }
+        let middle = |p: usize| self.thumb_top(p) + self.thumb_high(p) / 2.0 + self.place_of(p).1;
         let view = self.thumbs_in_view();
         let after = view.clone().filter(|p| !self.picked.pages.contains(p)).find(|p| middle(*p) > y);
         // Nothing in view is below the mouse: whatever comes next.
@@ -240,7 +285,7 @@ impl Viewer {
         self.picked.gap = None;
         let moved = f32::from(hold.scroll - self.thumb_scroll.offset().y);
         self.thumb_scroll.set_offset(point(px(0.0), hold.scroll));
-        self.glide.away.values_mut().for_each(|away| *away -= moved);
+        self.glide.away.values_mut().for_each(|away| away.1 -= moved);
         self.let_fly();
         cx.notify();
         true
@@ -264,8 +309,9 @@ impl Viewer {
             let scale = self.thumb_scale(page) / self.pixels;
             let (w, h) = (self.sizes[page].0 * scale, self.sizes[page].1 * scale);
             let top = area.top() + self.thumb_scroll.offset().y - corner.y;
-            let left = f32::from(area.left() - corner.x) + (f32::from(area.size.width) - w) / 2.0;
-            [left, f32::from(top) + self.thumb_top(page) + self.glide_of(page) + 12.0, w, h]
+            let (place, glide) = (self.thumb_place(page), self.glide_of(page));
+            let left = f32::from(area.left() - corner.x) + place.0 + glide.0 + (self.thumb_cell() - w) / 2.0;
+            [left, f32::from(top) + place.1 + glide.1 + 12.0, w, h]
         };
         let stacked = |page: usize, at: Point<Pixels>, nth: usize| {
             let [_, _, w, h] = listed(page);
@@ -418,8 +464,14 @@ impl Viewer {
     /// Before which page something goes that is let go at the mouse.
     fn gap_at_mouse(&self) -> usize {
         let y = f32::from(self.mouse.y - self.thumb_scroll.bounds().top()) - f32::from(self.thumb_scroll.offset().y);
+        let columns = self.thumbs_in_row();
+        if columns > 1 {
+            let x = f32::from(self.mouse.x - self.thumb_scroll.bounds().left()) - 3.0;
+            let column = ((x / self.thumb_cell()).round().max(0.0) as usize).min(columns);
+            return ((y / self.thumb_row()).max(0.0) as usize * columns + column).min(self.sizes.len());
+        }
         let page = self.thumb_at(y);
-        let middle = (self.thumb_top(page) + self.thumb_top(page + 1)) / 2.0;
+        let middle = self.thumb_top(page) + self.thumb_high(page) / 2.0;
         if y > middle { page + 1 } else { page }
     }
 
@@ -559,7 +611,7 @@ impl Viewer {
 
     /// The button below the last page.
     pub(super) fn draw_add(&self, t: Theme, cx: &mut Context<Self>) -> Div {
-        let glide = self.glide_of(self.sizes.len());
+        let glide = self.glide_of(self.sizes.len()).1;
         div().absolute().top(px(self.thumb_top(self.sizes.len()) + 10.0 + glide)).left_0().w_full().flex().justify_center().child(
             icon_button("plus", "Add pages", Look::Normal, t).on_click(cx.listener(|this, _, window, cx| {
                 this.add_pages(usize::MAX, window, cx);
@@ -571,6 +623,12 @@ impl Viewer {
     pub(super) fn draw_gap(&self, t: Theme) -> Option<Div> {
         // Dragged pages have room instead.
         let gap = self.picked.gap.filter(|_| self.picked.hold.is_none())?;
+        if self.thumbs_in_row() > 1 {
+            // Between two of a row, or before its first.
+            let (x, y) = self.thumb_slot(gap);
+            let bar = div().absolute().left(px((x - 1.5).max(1.0))).top(px(y + 8.0)).w(px(3.0)).h(px(self.thumb_row() - 20.0));
+            return Some(bar.rounded(px(1.5)).bg(t.accent));
+        }
         Some(div().absolute().top(px(self.thumb_top(gap) + 4.0)).left(px(14.0)).right(px(14.0)).h(px(3.0)).rounded(px(1.5)).bg(t.accent))
     }
 

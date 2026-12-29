@@ -25,7 +25,7 @@ fn start_app(file: Option<Result<Chosen, SharedString>>, bench: bool, cx: &mut A
     cx.bind_keys(viewer::keys(cx));
     cx.bind_keys(field::keys(cx));
     #[cfg(target_os = "macos")]
-    cx.set_menus(viewer::menu::menu_bar());
+    cx.set_menus(viewer::menu::menu_bar(settings::Settings::of(cx).columns));
     let bounds = Bounds::centered(None, size(px(1400.0), px(900.0)), cx);
     let mut options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),

@@ -35,10 +35,12 @@ fn menus() -> Menus {
         Some(Entry { icon, name, needs, action: Box::new(action) })
     }
     let mut file = vec![
+        e("page", "New", Nothing, NewDocument),
         e("open", "Open...", Nothing, Open),
         None,
         e("save", "Save", Changes, Save),
         e("save-as", "Save as...", Document, SaveAs),
+        e("save-as", "Save a copy without annotations...", Document, SaveClean),
         None,
         e("info", "Document details", Document, ShowDocument),
         e("print", "Print...", Document, Print),
@@ -65,8 +67,13 @@ fn menus() -> Menus {
         e("plus", "Zoom in", Document, ZoomIn),
         e("minus", "Zoom out", Document, ZoomOut),
         e("page", "Actual size", Document, ActualSize),
-        e("width", "Fit width", Document, FitWidth),
+        e("fit-page", "Fit to page", Document, FitPage),
+        e("width", "Fit to width", Document, FitWidth),
         None,
+        e("columns-1", "One column", Document, OneColumn),
+        e("columns-2", "Two columns", Document, TwoColumns),
+        e("columns-3", "Three columns", Document, ThreeColumns),
+        e("columns-4", "Four columns", Document, FourColumns),
         e("sidebar", "Sidebar", Document, ToggleSidebar),
         e("markup", "Tools at the bottom", Document, Markup),
     ];
@@ -102,7 +109,8 @@ fn menus() -> Menus {
 
 /// The same for the menu bar of macOS.
 #[cfg(target_os = "macos")]
-pub fn menu_bar() -> Vec<Menu> {
+/// `columns` is how many pages are in a row now.
+pub fn menu_bar(columns: usize) -> Vec<Menu> {
     let item = |entry: Option<Entry>| {
         let Some(entry) = entry else { return MenuItem::separator() };
         let os_action = match entry.name {
@@ -114,7 +122,8 @@ pub fn menu_bar() -> Vec<Menu> {
             "Select all" => Some(OsAction::SelectAll),
             _ => None,
         };
-        MenuItem::Action { name: entry.name.into(), action: entry.action, os_action, checked: false, disabled: false }
+        let checked = columns_of(&*entry.action) == Some(columns);
+        MenuItem::Action { name: entry.name.into(), action: entry.action, os_action, checked, disabled: false }
     };
     let app = Menu::new("PDFrond").items([
         MenuItem::action("About PDFrond", ShowAbout),
@@ -139,6 +148,12 @@ pub fn menu_bar() -> Vec<Menu> {
     // Before the one for help, as in other apps.
     all.insert(all.len() - 1, window);
     all
+}
+
+/// How many pages an action puts in a row, if it is for that.
+fn columns_of(action: &dyn Action) -> Option<usize> {
+    let all: [&dyn Action; 4] = [&OneColumn, &TwoColumns, &ThreeColumns, &FourColumns];
+    all.iter().position(|a| a.partial_eq(action)).map(|i| i + 1)
 }
 
 /// The keys for an action, as they are written.
@@ -313,6 +328,9 @@ impl Viewer {
                 row(("entry", i), open.entry == Some(i), can)
                     .child(svg().path(entry.icon).size(px(18.0)).flex_none().text_color(t.text))
                     .child(div().flex_1().whitespace_nowrap().child(entry.name))
+                    .when(columns_of(&*entry.action) == Some(self.columns), |d| {
+                        d.child(svg().path("check").size(px(16.0)).flex_none().text_color(t.accent))
+                    })
                     .children(shortcut(&*entry.action, cx).filter(|_| !small).map(|keys| div().pl_4().flex_none().text_color(t.faint).child(keys)))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(Some(entry)) = menus().get(menu).and_then(|m| m.1.get(i)) {
