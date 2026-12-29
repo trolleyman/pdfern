@@ -314,7 +314,9 @@ mod tests {
 
     #[test]
     fn reads_back_what_it_writes() {
-        let settings = Settings { appearance: Appearance::Dark, zoom: Zoom::Width, sidebar: Sidebar::Hidden, acceleration: Acceleration::Off, tools: Tools::Hidden, smooth: Smooth::Off, history: History::Hidden, home_end: HomeEnd::Off, spelling: Spelling::Off, columns: 3, thumb_columns: 4, sidebar_width: 312.0, folder: Some("/a folder/=b ".into()), recent: vec!["/b=c.pdf".into(), "/a.pdf ".into()] };
+        // Without a drive, a path on Windows is not a whole one.
+        let path = |p: &str| PathBuf::from(if cfg!(windows) { format!("C:{p}") } else { p.into() });
+        let settings = Settings { appearance: Appearance::Dark, zoom: Zoom::Width, sidebar: Sidebar::Hidden, acceleration: Acceleration::Off, tools: Tools::Hidden, smooth: Smooth::Off, history: History::Hidden, home_end: HomeEnd::Off, spelling: Spelling::Off, columns: 3, thumb_columns: 4, sidebar_width: 312.0, folder: Some(path("/a folder/=b ")), recent: vec![path("/b=c.pdf"), path("/a.pdf ")] };
         assert_eq!(Settings::read(&settings.text()), settings);
     }
 
