@@ -51,7 +51,8 @@ Run the tests with `cargo test`, and the desktop tests with `scripts/test-deskto
 
 1. Set the version in `crates/app/Cargo.toml`, and build once so that `Cargo.lock` has it too.
 2. Push a tag: `git tag v0.1.2 && git push origin v0.1.2`. GitHub Actions makes the installers, puts the web version online, and
-   drafts a [release](https://github.com/trolleyman/pdfrond/releases) that lists the commits since the last one.
+   drafts a [release](https://github.com/trolleyman/pdfrond/releases) that lists the commits since the last one. If a part fails, there is
+   no draft: `gh run rerun <run> --failed` tries only that part again.
 3. Replace that list with a summary of what changed for users, in your own words, and publish it:
    `gh release edit v0.1.2 --notes-file notes.md --draft=false`
 

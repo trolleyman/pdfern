@@ -4,6 +4,10 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      intel:
+        description: Also make the installer for Apple's own chips on an Intel Mac, to try that
+        type: boolean
 permissions:
   contents: read
 jobs:
@@ -55,6 +59,29 @@ jobs:
             dist/packages/*.dmg
           if-no-files-found: error
 
+  # GitHub often has no Mac with Apple's own chips free, and gives up after a while. An Intel one can make that installer too.
+  macos-arm-on-intel:
+    needs: desktop
+    if: ${{ !cancelled() && (inputs.intel || needs.desktop.result != 'success' && needs.desktop.result != 'skipped') }}
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --target aarch64-apple-darwin && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo install cargo-packager --version 0.11.8 --locked
+      - name: Look for the app where cargo puts it for another chip
+        run: sed -i '' 's|target/release"|target/aarch64-apple-darwin/release"|' crates/app/Cargo.toml
+      - run: cargo packager --release -p pdfrond-app --formats dmg --target aarch64-apple-darwin
+        env:
+          CARGO_BUILD_TARGET: aarch64-apple-darwin
+      - run: lipo -archs target/aarch64-apple-darwin/release/pdfrond | grep -qx arm64
+      - uses: actions/upload-artifact@v7
+        with:
+          # The other one may have come after all.
+          name: macos-arm-on-intel
+          path: dist/packages/*.dmg
+          if-no-files-found: error
+
   web:
     needs: version
     if: ${{ !failure() && !cancelled() }}
@@ -95,8 +122,8 @@ jobs:
         uses: actions/deploy-pages@v5
 
   release:
-    if: ${{ startsWith(github.ref, 'refs/tags/') && !failure() && !cancelled() }}
-    needs: [desktop, web]
+    if: ${{ startsWith(github.ref, 'refs/tags/') && !cancelled() && needs.web.result == 'success' }}
+    needs: [desktop, macos-arm-on-intel, web]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -120,6 +147,12 @@ jobs:
           # Not the one for GitHub Pages.
           pattern: "!github-pages"
           merge-multiple: true
+      - name: Is every installer there?
+        run: |
+          for kind in _amd64.deb linux-x86_64.tar.gz web.tar.gz -setup.exe _x64.dmg _aarch64.dmg; do
+            ls files/*"$kind" || { echo "::error::There is no $kind"; missing=1; }
+          done
+          [ -z "$missing" ]
       - run: gh release create "$TAG" files/* --draft --title "PDFrond $TAG" --notes-file notes.md --repo "$REPOSITORY"
         env:
           GH_TOKEN: ${{ github.token }}
