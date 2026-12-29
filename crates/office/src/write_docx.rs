@@ -167,11 +167,16 @@ impl<'a> Writer<'a> {
         if style.size != base.size && style.size > 0 {
             let _ = write!(out, "<w:sz w:val=\"{0}\"/><w:szCs w:val=\"{0}\"/>", style.size);
         }
-        if let Some(color) = style.highlight {
-            let _ = write!(out, "<w:highlight w:val=\"{}\"/>", highlight(color));
+        // Text could hardly be read on Word's red, blue and the like, so these stay as they are, as a shading.
+        let bright = style.highlight.map(|c| (c, highlight(c)));
+        if let Some((_, name @ ("yellow" | "green" | "cyan" | "lightGray"))) = bright {
+            let _ = write!(out, "<w:highlight w:val=\"{name}\"/>");
         }
         if style.underline {
             out.push_str("<w:u w:val=\"single\"/>");
+        }
+        if let Some((color, "red" | "blue" | "magenta" | "darkGray")) = bright {
+            let _ = write!(out, "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{}\"/>", hex(color));
         }
         if style.raised != 0 {
             let _ = write!(out, "<w:vertAlign w:val=\"{}\"/>", if style.raised > 0 { "superscript" } else { "subscript" });

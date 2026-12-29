@@ -293,7 +293,7 @@ pub(crate) fn segments(words: Vec<Word>, walls: &[(f32, f32, f32)]) -> Vec<Segme
             let back = |w: &Word| w.text.chars().any(is_backward);
             let gap = if word.rect[0] < last.rect[0] && (back(&word) || back(end)) { last.rect[0] - word.rect[2] } else { word.rect[0] - last.rect[2] };
             let near = if end.space { APART } else { 0.7 };
-            let level = (word.base - last.base).abs() < 0.1 * high || (word.base - last.base).abs() < 0.55 * high && word.size < 0.85 * last.size && gap < 0.4 * high;
+            let level = (word.base - last.base).abs() < 0.1 * high || (word.base - last.base).abs() < 0.55 * high && word.size.min(last.size) < 0.85 * high && gap < 0.45 * high;
             let small = word.size > 0.4 * last.size && last.size > 0.4 * word.size;
             if level && small && gap < near * high && gap > -0.35 * high && last.words[0].artifact == word.artifact && !wall(&last.rect, &word.rect, word.base - 0.3 * word.size) {
                 last.join(Segment::new(word));
