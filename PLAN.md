@@ -32,7 +32,7 @@ Expected, but few would leave over them:
 
 - [ ] Page numbers, headers, footers and watermarks for all pages or some
 - [ ] Cropping pages, such as the edges of a scan
-- [ ] The files opened last, on the empty window and in the File menu
+- [x] The files opened last, on the empty window and in the File menu of macOS
 - [ ] Adding, changing and removing bookmarks and links
 - [ ] Recognising text in more languages than English
 - [ ] Spelling in text boxes outside of macOS. Linux and the web: the `spellbook` crate with SCOWL's dictionaries for British and American

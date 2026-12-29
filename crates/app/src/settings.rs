@@ -73,6 +73,8 @@ pub struct Settings {
     pub sidebar_width: f32,
     /// Where the last file was opened, to start there next time.
     pub folder: Option<PathBuf>,
+    /// The files that were opened last, the newest first.
+    pub recent: Vec<PathBuf>,
 }
 
 /// How wide the sidebar can be, and is at first.
@@ -107,6 +109,7 @@ impl Settings {
             thumb_columns: count("thumbnail-columns=", THUMB_COLUMNS),
             sidebar_width: width.filter(|w| SIDEBAR_WIDTHS.contains(w)).unwrap_or(SIDEBAR_WIDTH),
             folder: folder.map(PathBuf::from).filter(|f| f.is_absolute()),
+            recent: text.lines().filter_map(|l| l.strip_prefix("recent=")).map(PathBuf::from).filter(|f| f.is_absolute()).collect(),
         }
     }
 
@@ -124,6 +127,7 @@ impl Settings {
             + &format!("columns={}\nthumbnail-columns={}\n", self.columns, self.thumb_columns)
             + &format!("sidebar-width={}\n", self.sidebar_width)
             + &folder.map(|f| format!("folder={f}\n")).unwrap_or_default()
+            + &self.recent.iter().filter_map(|p| p.to_str()).filter(|p| !p.contains(['\n', '\r'])).map(|p| format!("recent={p}\n")).collect::<String>()
     }
 
     pub fn load(cx: &mut App) {
@@ -310,7 +314,7 @@ mod tests {
 
     #[test]
     fn reads_back_what_it_writes() {
-        let settings = Settings { appearance: Appearance::Dark, zoom: Zoom::Width, sidebar: Sidebar::Hidden, acceleration: Acceleration::Off, tools: Tools::Hidden, smooth: Smooth::Off, history: History::Hidden, home_end: HomeEnd::Off, spelling: Spelling::Off, columns: 3, thumb_columns: 4, sidebar_width: 312.0, folder: Some("/a folder/=b ".into()) };
+        let settings = Settings { appearance: Appearance::Dark, zoom: Zoom::Width, sidebar: Sidebar::Hidden, acceleration: Acceleration::Off, tools: Tools::Hidden, smooth: Smooth::Off, history: History::Hidden, home_end: HomeEnd::Off, spelling: Spelling::Off, columns: 3, thumb_columns: 4, sidebar_width: 312.0, folder: Some("/a folder/=b ".into()), recent: vec!["/b=c.pdf".into(), "/a.pdf ".into()] };
         assert_eq!(Settings::read(&settings.text()), settings);
     }
 
@@ -318,7 +322,7 @@ mod tests {
     fn uses_defaults_for_what_it_does_not_know() {
         let settings = Settings::read("appearance=purple\nnonsense\nzoom=actual\nsidebar-width=1e9\ncolumns=0\nthumbnail-columns=99");
         let expected =
-            Settings { appearance: Appearance::System, zoom: Zoom::Actual, sidebar: Sidebar::Shown, acceleration: Acceleration::On, tools: Tools::Shown, smooth: Smooth::On, history: History::Shown, home_end: HomeEnd::Document, spelling: Spelling::On, columns: 1, thumb_columns: 1, sidebar_width: SIDEBAR_WIDTH, folder: None };
+            Settings { appearance: Appearance::System, zoom: Zoom::Actual, sidebar: Sidebar::Shown, acceleration: Acceleration::On, tools: Tools::Shown, smooth: Smooth::On, history: History::Shown, home_end: HomeEnd::Document, spelling: Spelling::On, columns: 1, thumb_columns: 1, sidebar_width: SIDEBAR_WIDTH, folder: None, recent: vec![] };
         assert_eq!(settings, expected);
     }
 }

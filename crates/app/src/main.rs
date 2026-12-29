@@ -28,7 +28,11 @@ fn start_app(file: Option<Result<Chosen, SharedString>>, bench: bool, cx: &mut A
     cx.bind_keys(viewer::keys(cx));
     cx.bind_keys(field::keys(cx));
     #[cfg(target_os = "macos")]
-    cx.set_menus(viewer::menu::menu_bar(settings::Settings::of(cx).columns));
+    {
+        let settings = settings::Settings::of(cx);
+        let menus = viewer::menu::menu_bar(settings.columns, &settings.recent);
+        cx.set_menus(menus);
+    }
     #[cfg(not(target_family = "wasm"))]
     recovery::start();
     let window = open_window(file, bench, cx);

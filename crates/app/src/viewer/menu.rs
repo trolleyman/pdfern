@@ -111,8 +111,8 @@ fn menus() -> Menus {
 
 /// The same for the menu bar of macOS.
 #[cfg(target_os = "macos")]
-/// `columns` is how many pages are in a row now.
-pub fn menu_bar(columns: usize) -> Vec<Menu> {
+/// `columns` is how many pages are in a row now, and `recent` the files opened last.
+pub fn menu_bar(columns: usize, recent: &[std::path::PathBuf]) -> Vec<Menu> {
     let item = |entry: Option<Entry>| {
         let Some(entry) = entry else { return MenuItem::separator() };
         let os_action = match entry.name {
@@ -147,6 +147,12 @@ pub fn menu_bar(columns: usize) -> Vec<Menu> {
     ]);
     let others = menus().into_iter().map(|(name, entries)| Menu::new(name).items(entries.into_iter().map(item)));
     let mut all: Vec<Menu> = std::iter::once(app).chain(others).collect();
+    if !recent.is_empty() {
+        let entry = |path: &std::path::PathBuf| MenuItem::action(recent::in_words(path).0, OpenRecent(path.clone()));
+        let below = |i: &MenuItem| matches!(i, MenuItem::Action { name, .. } if *name == "Open...");
+        let at = all[1].items.iter().position(below).map_or(0, |i| i + 1);
+        all[1].items.insert(at, MenuItem::submenu(Menu::new("Open recent").items(recent.iter().map(entry))));
+    }
     // Before the one for help, as in other apps.
     all.insert(all.len() - 1, window);
     all

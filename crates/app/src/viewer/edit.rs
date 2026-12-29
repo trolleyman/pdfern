@@ -399,6 +399,7 @@ impl Viewer {
                     Ok(Some(place)) => {
                         this.name = place.name.into();
                         this.path = place.path;
+                        this.remember_file(cx);
                         this.versions.stamp = place.stamp;
                         this.versions.saved = Some(document.clone());
                         this.check_again(document, cx);

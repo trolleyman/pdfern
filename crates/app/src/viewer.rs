@@ -14,12 +14,14 @@ pub mod menu;
 mod ocr;
 mod page_size;
 mod pages;
+pub mod recent;
 #[cfg(not(target_family = "wasm"))]
 mod recovery;
 mod signature;
 mod spelling;
 
 use crate::bench::Bench;
+pub use recent::OpenRecent;
 use crate::field::{Field, FieldEvent, Placed};
 use crate::frame;
 use crate::touch::{self, Hold};
@@ -701,6 +703,7 @@ impl Viewer {
         self.generation += 1;
         self.lay_out(&document);
         self.document = Some(Arc::new(document));
+        self.remember_file(cx);
         self.reset_versions(file.stamp);
         #[cfg(not(target_family = "wasm"))]
         if self.was_recovered() {
@@ -2723,7 +2726,10 @@ impl Viewer {
             self.say(e, cx);
         }
         #[cfg(target_os = "macos")]
-        cx.set_menus(menu::menu_bar(columns));
+        {
+            let menus = menu::menu_bar(columns, &Settings::of(cx).recent);
+            cx.set_menus(menus);
+        }
         self.lay_out(&document);
         self.scroll_to(0.0, self.top(page) + above * self.zoom);
         self.aimed = page;
@@ -2954,6 +2960,7 @@ impl Viewer {
                     ),
             )
             .child(div().text_color(t.faint).child("or drop a file here"))
+            .children(self.draw_recent(t, cx))
     }
 
     /// Takes fingers that drag something on a page, or select text.
@@ -3266,6 +3273,7 @@ impl Render for Viewer {
                 this.answer_save(window, cx)
             }))
             .on_action(cx.listener(|this, _: &Print, _, cx| this.print(cx)))
+            .on_action(cx.listener(|this, e: &OpenRecent, window, cx| this.open_recent(e.0.clone(), window, cx)))
             .on_action(cx.listener(|this, _: &Find, window, cx| this.find(window, cx)))
             .on_action(cx.listener(|this, _: &FindNext, _, cx| this.next_hit(true, cx)))
             .on_action(cx.listener(|this, _: &FindPrevious, _, cx| this.next_hit(false, cx)))
