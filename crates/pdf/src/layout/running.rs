@@ -30,7 +30,8 @@ pub(crate) struct Found {
     pub header: Running,
     pub footer: Running,
     pub plain_first: bool,
-    pub first_number: Option<u32>,
+    /// A page and its number, from which on they are counted.
+    pub first_number: Option<(usize, u32)>,
 }
 
 /// Without numbers, and what these are. Only text that is nothing but a roman number counts as one.
@@ -169,7 +170,7 @@ pub(crate) fn take(pages: &mut [Page], body: f32, edges_of: &dyn Fn(usize) -> (f
             !gone.contains(&(i, at - 1))
         });
     }
-    Found { header, footer, plain_first: count > 1 && !on_first && !all.is_empty() && pictures.is_empty(), first_number: shift.and_then(|s| u32::try_from(s).ok()) }
+    Found { header, footer, plain_first: count > 1 && !on_first && !all.is_empty() && pictures.is_empty(), first_number: shift.filter(|s| *s != 1).map(|s| if s >= 0 { (0, s as u32) } else { ((1 - s) as usize, 1) }) }
 }
 
 /// Pictures that most pages have at the same place, such as a logo or what is behind slides.

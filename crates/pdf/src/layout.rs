@@ -197,6 +197,8 @@ pub struct Section {
     pub columns: Vec<(f32, f32)>,
     /// Whether it starts on a new page.
     pub new_page: bool,
+    /// The number of its first page, if they are counted anew from there.
+    pub first_number: Option<u32>,
     pub blocks: Vec<Block>,
 }
 
@@ -229,8 +231,6 @@ pub struct Layout {
     pub plain_first: bool,
     /// The margins of left and right pages mirror each other.
     pub mirrored: bool,
-    /// The number of the first page, if it is not 1.
-    pub first_number: Option<u32>,
     pub fonts: Vec<FontName>,
     /// Addresses, or numbers of anchors.
     pub links: Vec<Destination>,

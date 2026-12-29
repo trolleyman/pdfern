@@ -233,6 +233,23 @@ mod desktop {
         })
     }
 
+    /// Asks where to put a file of another kind. `None` if the user cancelled.
+    pub fn choose_place(name: String, folder: Option<PathBuf>, cx: &App) -> Task<Result<Option<PathBuf>, SharedString>> {
+        let folder = folder.and_then(|f| std::path::absolute(f).ok()).or_else(std::env::home_dir).unwrap_or("/".into());
+        let asked = cx.prompt_for_new_path(&folder, Some(&name));
+        cx.background_executor().spawn(async move {
+            match asked.await {
+                Ok(Ok(path)) => Ok(path),
+                Ok(Err(_)) => Err("Could not show the file chooser".into()),
+                Err(_) => Ok(None),
+            }
+        })
+    }
+
+    pub fn put(path: &Path, data: &[u8]) -> Result<(), String> {
+        write(path, data).map_err(|e| reason(&e))
+    }
+
     /// The desktop asks when the window closes, so there is nothing to do. For quitting on macOS, see `macos.rs`.
     pub fn set_unsaved(_: bool) {}
 
@@ -549,6 +566,16 @@ mod web {
     ) -> Task<Result<Option<Saved>, SharedString>> {
         save_file(&name, &document.save());
         Task::ready(Ok(Some(Saved { name, path: None, stamp: None })))
+    }
+
+    /// Downloads have no place to choose, only a name.
+    pub fn choose_place(name: String, _: Option<PathBuf>, _: &App) -> Task<Result<Option<PathBuf>, SharedString>> {
+        Task::ready(Ok(Some(name.into())))
+    }
+
+    pub fn put(path: &Path, data: &[u8]) -> Result<(), String> {
+        save_file(&path.to_string_lossy(), data);
+        Ok(())
     }
 
     /// Calls `f` for every movement of two fingers: where their middle is, how far it moved, and by how much they are further apart.

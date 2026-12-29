@@ -159,6 +159,7 @@ pub(crate) fn read(document: &Document, index: usize, shared: &mut Shared) -> Pa
     record.images.retain(|d| !left_out(d.annotation));
     record.letters.retain(|d| !left_out(d.annotation));
 
+    cover(&mut record);
     // The words of a scan are there but not seen.
     let written = |seen: bool| record.letters.iter().filter(|l| l.seen == seen && !l.text.trim().is_empty()).count();
     let (seen, hidden) = (written(true), written(false));
@@ -174,6 +175,8 @@ pub(crate) fn read(document: &Document, index: usize, shared: &mut Shared) -> Pa
     let letters = styled(std::mem::take(&mut record), index, &marks, shared);
     let (letters, record) = letters;
     let mut rules = Rules::new(&record.drawn, &frame);
+    // What is behind the whole page can not be taken along.
+    rules.fills.retain(|f| (f.0[2] - f.0[0]) * (f.0[3] - f.0[1]) < 0.6 * size.0 * size.1);
     let (main, others) = groups(letters, turn);
     let mut words = words::words(&main, &frame, &rules.walls());
     underline(&mut words, &mut rules);
@@ -204,6 +207,16 @@ pub(crate) fn read(document: &Document, index: usize, shared: &mut Shared) -> Pa
     page.rules = rules;
     comments(&marks, &mut page);
     page
+}
+
+/// Notices letters that are below something that was drawn later, as in some scans.
+fn cover(record: &mut Record) {
+    let covers = std::mem::take(&mut record.covers);
+    for (count, r) in covers.into_iter().take(500) {
+        for letter in record.letters.iter_mut().take(count).filter(|l| l.seen && holds(r, middle(l.rect))) {
+            letter.seen = false;
+        }
+    }
 }
 
 /// Gives each letter its style.
@@ -316,11 +329,11 @@ fn is_prose(words: &[&Word]) -> bool {
 
 /// Bars and the like: areas of different sizes with nothing written in them.
 fn charts(rules: &Rules, words: &[Word]) -> Vec<Rect> {
-    if rules.fills.len() < 6 || rules.fills.len() > 3000 {
+    if rules.fills.len() < 3 || rules.fills.len() > 3000 {
         return vec![];
     }
     let blank = |r: &Rect| !words.iter().any(|w| holds(*r, middle(w.rect)));
-    let bars: Vec<Rect> = rules.fills.iter().map(|f| f.0).filter(|r| blank(r)).collect();
+    let bars: Vec<Rect> = rules.fills.iter().filter(|f| f.1 != [255; 3]).map(|f| f.0).filter(|r| blank(r)).collect();
     rules::clusters(&bars, 12.0)
         .into_iter()
         .filter(|c| {
@@ -331,9 +344,13 @@ fn charts(rules: &Rules, words: &[Word]) -> Vec<Rect> {
                 all.dedup();
                 all.len()
             };
-            let all = rules.fills.iter().filter(|f| holds(*c, middle(f.0))).count();
+            let all = rules.fills.iter().filter(|f| f.1 != [255; 3] && holds(*c, middle(f.0))).count();
+            let mut colors: Vec<[u8; 3]> = rules.fills.iter().filter(|f| f.1 != [255; 3] && holds(*c, middle(f.0))).map(|f| f.1).collect();
+            colors.sort();
+            colors.dedup();
+            let few = inside.len() >= 3 && colors.len() >= 3 && kinds(|r| r[2] - r[0]).max(kinds(|r| r[3] - r[1])) >= 3;
             // Rows of boxes to fill in are all of the same size.
-            inside.len() >= 6 && c[2] - c[0] > 60.0 && c[3] - c[1] > 40.0 && kinds(|r| r[2] - r[0]).max(kinds(|r| r[3] - r[1])) >= 5 && inside.len() * 10 >= all * 7
+            c[2] - c[0] > 60.0 && c[3] - c[1] > 40.0 && few && inside.len() == all || inside.len() >= 6 && c[2] - c[0] > 60.0 && c[3] - c[1] > 40.0 && kinds(|r| r[2] - r[0]).max(kinds(|r| r[3] - r[1])) >= 5 && inside.len() * 10 >= all * 7
         })
         .collect()
 }
@@ -372,8 +389,7 @@ fn pictures(document: &Document, index: usize, record: &Record, words: &mut Vec<
     // Drawings: shapes that are close to each other, with the pictures and lines among them.
     let mut shapes: Vec<Rect> = rules.shapes.iter().map(|r| cut(r.0)).collect();
     shapes.extend(record.shaded.iter().map(|r| cut(frame.rect(*r))).filter(|r| area(*r) < 0.5 * w * h));
-    shapes.extend(charts(rules, words));
-    let figures: Vec<Rect> = record.figures.iter().map(|r| cut(frame.rect(*r))).collect();
+    let figures: Vec<Rect> = record.figures.iter().map(|r| cut(frame.rect(*r))).chain(charts(rules, words)).collect();
     shapes.extend(&figures);
     let many = shapes.len();
     // Those that are huge are behind the page.
@@ -404,13 +420,13 @@ fn pictures(document: &Document, index: usize, record: &Record, words: &mut Vec<
             continue;
         }
         let inside: Vec<&Word> = words.iter().filter(|word| holds(r, middle(word.rect))).collect();
+        let known = figures.iter().any(|f| overlap(*f, r) && area(*f) > 0.5 * area(r));
         // A box with round corners around a few words is no more than that.
-        if parts <= 2 && !inside.is_empty() {
+        if !known && parts <= 2 && !inside.is_empty() {
             let colors: Vec<(Rect, [u8; 3])> = rules.shapes.iter().filter(|s| holds(r, middle(s.0))).filter_map(|s| Some((s.0, s.1?))).collect();
             rules.fills.extend(colors);
             continue;
         }
-        let known = figures.iter().any(|f| overlap(*f, r) && area(*f) > 0.5 * area(r));
         if !known && inside.len() > 60 && inside.len() > parts || is_prose(&inside) {
             continue;
         }

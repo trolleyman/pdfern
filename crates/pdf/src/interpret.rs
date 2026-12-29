@@ -1518,7 +1518,8 @@ impl<'a> Interpreter<'a> {
         let inside = middle.0 >= c[0] - 1.0 && middle.0 <= c[2] + 1.0 && middle.1 >= c[1] - 1.0 && middle.1 <= c[3] + 1.0;
         let alpha = if matches!(s.mode, 1 | 5) { s.stroke_alpha } else { s.fill_alpha };
         let letter = collect::Letter {
-            text: font.unicode(glyph).unwrap_or_else(|| "\u{FFFD}".into()),
+            // What has no shape either is as good as a space.
+            text: font.unicode(glyph).unwrap_or_else(|| if font.type3.is_none() && font.outline(glyph).is_none() { " " } else { "\u{FFFD}" }.into()),
             rect,
             from,
             to,
@@ -1549,8 +1550,13 @@ impl<'a> Interpreter<'a> {
         let scale = (s.ctm.sx * s.ctm.sy - s.ctm.kx * s.ctm.ky).abs().sqrt();
         let (fill, stroke) = (filled.then(|| of(&s.fill)), drawn.then(|| (of(&s.stroke), s.width * scale)));
         let (ctm, clip) = (s.ctm, s.clip.rect);
+        let opaque = filled && s.fill_alpha > 0.99 && s.blend == BlendMode::SourceOver && s.soft.is_none() && matches!(s.fill, Ink::Solid(_));
+        let cover = path.clone().transform(ctm).filter(|p| opaque && is_rect(p)).map(|p| p.bounds());
         if let Some(record) = self.record.as_mut().filter(|_| filled || drawn) {
             record.path(path, ctm, clip, fill, stroke);
+            if let Some(b) = cover.filter(|b| b.width() > 3.0 && b.height() > 3.0) {
+                record.covers.push((record.letters.len(), intersect([b.left(), b.top(), b.right(), b.bottom()], clip)));
+            }
         }
     }
 
@@ -1566,8 +1572,14 @@ impl<'a> Interpreter<'a> {
             color,
             annotation: None,
         };
+        let plain = |k: &str| object.dict().is_none_or(|d| d.raw(k).is_null());
+        let opaque = s.fill_alpha > 0.99 && s.blend == BlendMode::SourceOver && s.soft.is_none() && ["SMask", "Mask", "ImageMask", "IM"].iter().all(|k| plain(k));
+        let cover = intersect(bounds(s.ctm, [0.0, 0.0, 1.0, 1.0]), s.clip.rect);
         if let Some(record) = self.record.as_mut().filter(|_| s.fill_alpha > 0.02) {
             record.image(image);
+            if opaque {
+                record.covers.push((record.letters.len(), cover));
+            }
         }
     }
 

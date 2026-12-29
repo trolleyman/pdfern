@@ -366,7 +366,9 @@ impl<'a> Writer<'a> {
         }
         let before = twips(p.before);
         // Lines are at least as far apart as they were, and further for larger letters or pictures.
-        let leading = if p.leading > 0.0 && (p.leading - self.layout.body_leading).abs() > 0.2 { format!(" w:line=\"{}\" w:lineRule=\"atLeast\"", twips(p.leading)) } else { String::new() };
+        let leading = if p.content.is_empty() && p.leading == 1.0 {
+            " w:line=\"20\" w:lineRule=\"exact\"".to_string()
+        } else if p.leading > 0.0 && (p.leading - self.layout.body_leading).abs() > 0.2 { format!(" w:line=\"{}\" w:lineRule=\"atLeast\"", twips(p.leading)) } else { String::new() };
         let after = if p.after > 1.0 { format!(" w:after=\"{}\"", twips(p.after)) } else { String::new() };
         if before > 0 || !after.is_empty() || !leading.is_empty() || matches!(p.kind, Kind::Title | Kind::Heading(_)) {
             let _ = write!(out, "<w:spacing w:before=\"{before}\"{after}{leading}/>");
@@ -516,7 +518,7 @@ impl<'a> Writer<'a> {
             twips(self.layout.header.distance).min(top),
             twips(self.layout.footer.distance).min(bottom.max(200))
         );
-        if let Some(first) = self.layout.first_number.filter(|_| number == 0) {
+        if let Some(first) = section.first_number {
             let _ = write!(out, "<w:pgNumType w:start=\"{first}\"/>");
         }
         if section.columns.len() > 1 {

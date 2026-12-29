@@ -87,7 +87,7 @@ struct Margins {
     mirrored: bool,
 }
 
-fn margins(pages: &[&Page]) -> Margins {
+fn margins(pages: &[&Page], slides: bool) -> Margins {
     let of = |pages: &[&Page]| -> Option<[f32; 4]> {
         let mut sides: [Vec<f32>; 4] = Default::default();
         for page in pages {
@@ -106,7 +106,7 @@ fn margins(pages: &[&Page]) -> Margins {
         // Single pages with something wide or nearly nothing on them do not count.
         let pick = |values: &mut Vec<f32>| {
             values.sort_by(f32::total_cmp);
-            values[values.len() / 5]
+            values[if slides { 0 } else { values.len() / 5 }]
         };
         let [left, top, right, bottom] = &mut sides;
         let (left, top, mut right, bottom) = (pick(left), pick(top), pick(right), pick(bottom));
@@ -133,10 +133,11 @@ pub(crate) fn finish(document: &Document, mut pages: Vec<Page>, shared: Shared) 
     let look = body(&pages);
     let size = look.map_or(10.0, |s| s.size as f32 / 2.0);
     let key = |p: &Page| (p.size.0.round() as i32, p.size.1.round() as i32);
+    let slides = pages.len() > 1 && pages.iter().all(|p| p.size.0 > p.size.1);
     let all_margins = |pages: &[Page]| {
         let mut groups: HashMap<(i32, i32), Vec<&Page>> = HashMap::new();
         pages.iter().for_each(|p| groups.entry(key(p)).or_default().push(p));
-        groups.into_iter().map(|(k, pages)| (k, margins(&pages))).collect::<HashMap<_, _>>()
+        groups.into_iter().map(|(k, pages)| (k, margins(&pages, slides))).collect::<HashMap<_, _>>()
     };
     let first = all_margins(&pages);
     let heights: Vec<f32> = pages.iter().map(|p| p.size.1).collect();
@@ -153,7 +154,6 @@ pub(crate) fn finish(document: &Document, mut pages: Vec<Page>, shared: Shared) 
     let letters = pages.iter().flat_map(|p| &p.segments).flat_map(|s| &s.words).flat_map(|w| w.text.chars());
     let (backward, total) = letters.fold((0, 0), |(b, t), c| (b + is_backward(c) as usize, t + c.is_alphabetic() as usize));
     let backward = backward * 2 > total;
-    let slides = pages.len() > 1 && pages.iter().all(|p| p.size.0 > p.size.1);
 
     let mut out = Layout {
         title: document.title(),
@@ -167,7 +167,6 @@ pub(crate) fn finish(document: &Document, mut pages: Vec<Page>, shared: Shared) 
         header: running.header,
         footer: running.footer,
         plain_first: running.plain_first,
-        first_number: running.first_number.filter(|n| *n != 1),
         mirrored: margins.values().any(|m| m.mirrored),
         ..Default::default()
     };
@@ -237,7 +236,8 @@ pub(crate) fn finish(document: &Document, mut pages: Vec<Page>, shared: Shared) 
             // What comes next would have fitted on the last page.
             let breaks = starts_page && index > 0 && (slides || room > 0.12 * page.size.1 && room > next.min(0.4 * page.size.1) + 2.5 * size);
             let margin = [m.even[0], own[1].min(m.even[1]), m.even[2], (m.even[3] - 0.8 * size).max(12.0)];
-            let same = out.sections.last().is_some_and(|s| {
+            let counted = running.first_number.filter(|n| n.0 == index && starts_page).map(|n| n.1);
+            let same = counted.is_none() && out.sections.last().is_some_and(|s| {
                 let close = |a: &[(f32, f32)], b: &[(f32, f32)]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a.0 - b.0).abs() < 15.0 && (a.1 - b.1).abs() < 15.0);
                 s.size == page.size && close(&s.columns, &spec)
             });
@@ -248,20 +248,24 @@ pub(crate) fn finish(document: &Document, mut pages: Vec<Page>, shared: Shared) 
             let mut fresh = false;
             if !same {
                 let resized = out.sections.last().is_none_or(|s| s.size != page.size);
-                out.sections.push(Section { size: page.size, margins: margin, columns: spec.clone(), new_page: resized || breaks, blocks: vec![] });
+                out.sections.push(Section { size: page.size, margins: margin, columns: spec.clone(), new_page: resized || breaks || counted.is_some(), first_number: counted, blocks: vec![] });
                 fresh = true;
             }
             for (i, mut part) in parts.into_iter().enumerate() {
-                if let Some(first) = part.iter_mut().find_map(|b| if let Block::Paragraph(p) = b { Some(p) } else { None }) {
-                    let resized = fresh && i == 0;
-                    first.page_break = breaks && i == 0 && !resized;
+                let page_break = breaks && i == 0 && !fresh;
+                if page_break && matches!(part.first(), Some(Block::Table(_))) {
+                    // Only paragraphs can start a page, so there is one that can hardly be seen.
+                    part.insert(0, Block::Paragraph(Paragraph { leading: 1.0, ..Default::default() }));
+                }
+                if let Some(Block::Paragraph(first)) = part.first_mut() {
+                    first.page_break = page_break;
                     first.column_break = i > 0 && bottoms[i - 1] < lowest - 4.0 * size && bottoms[i - 1] < bottom - 4.0 * size;
                 }
                 if part.is_empty() && breaks && !fresh {
                     // An empty page stays one.
                     part.push(Block::Paragraph(Paragraph { page_break: true, ..Default::default() }));
                 }
-                let stops = breaks && i == 0;
+                let stops = breaks && i == 0 || counted.is_some();
                 append(&mut out.sections, part, stops, &cx);
             }
         }

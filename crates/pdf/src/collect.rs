@@ -124,6 +124,8 @@ pub(crate) struct Record {
     pub shaded: Vec<[f32; 4]>,
     /// Drawings that were taken from another PDF, as TeX does with figures.
     pub figures: Vec<[f32; 4]>,
+    /// Areas that hide what was drawn before, with how many letters there were by then.
+    pub covers: Vec<(usize, [f32; 4])>,
     /// The annotation being drawn.
     pub annotation: Option<usize>,
     /// The marks around what is being drawn: their number, and whether they say that it is not part of the text.
