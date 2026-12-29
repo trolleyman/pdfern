@@ -209,7 +209,16 @@ async fn work(document: Arc<Document>, progress: Arc<Progress>, models: ocr::Mod
             break;
         }
         // One bad page does not spoil the others.
-        if let Ok(mut words) = reader.read(&document, page) {
+        if let Ok(lines) = reader.find(&document, page) {
+            let mut words = vec![];
+            let step = if cfg!(target_family = "wasm") { 1 } else { lines.count().max(1) };
+            for start in (0..lines.count()).step_by(step) {
+                pause().await;
+                if !goes_on() {
+                    return Ok(found);
+                }
+                words.extend(reader.read(&lines, start..(start + step).min(lines.count())).unwrap_or_default());
+            }
             // Stamps and page numbers that are text already do not need it twice.
             let text = document.text(page).unwrap_or_default();
             words.retain(|w| {

@@ -20,7 +20,10 @@ ocrs = { version = "0.14", default-features = false, features = ["onnx"] }
 pdfrond-office = { path = "../office" }
 pdfrond-pdf = { path = "../pdf" }
 pdfrond-sign = { path = "../sign" }
+rayon = "1"
 rten = { version = "0.28", default-features = false, features = ["onnx_format"] }
+rten-imageproc = "0.28"
+rten-tensor = "0.28"
 unicode-segmentation = "1"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
@@ -78,7 +81,10 @@ before-packaging-command = "cargo build --release -p pdfrond-app"
 binaries-dir = "../../target/release"
 out-dir = "../../dist/packages"
 icons = ["assets/app/pdfrond-32.png", "assets/app/pdfrond-128.png", "assets/app/pdfrond-256.png", "assets/app/pdfrond-512.png", "assets/app/pdfrond.ico"]
-resources = [{ src = "assets/ocr/README.md", target = "licences/ocrs-models.md" }]
+resources = [
+    { src = "assets/ocr/README.md", target = "licences/ocr-models.md" },
+    { src = "assets/ocr/LICENSE-APACHE", target = "licences/ocr-models-apache.txt" },
+]
 file-associations = [{ extensions = ["pdf"], mime-type = "application/pdf", description = "PDF document", role = "editor", name = "PDF" }]
 
 [package.metadata.packager.deb]

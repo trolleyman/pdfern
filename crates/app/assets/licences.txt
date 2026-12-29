@@ -1,194 +1,195 @@
 PDFrond	MIT	0
-ocrs models	CC BY-SA 4.0	1
-Fonts and tables of the PDF library	Various	2
-accesskit 0.24.1	MIT	3
-accesskit_atspi_common 0.19.1	MIT	4
-accesskit_consumer 0.38.0	MIT	5
-accesskit_macos 0.26.3	MIT	6
-accesskit_unix 0.22.1	MIT	7
-accesskit_windows 0.34.0	MIT	8
-addr2line 0.27.1	MIT	9
-adler2 2.0.1	MIT	10
-aead 0.6.1	MIT	11
-aes 0.8.4	MIT	12
-aes 0.9.4	MIT	13
-aes-gcm 0.11.1	MIT	14
-ahash 0.8.17	MIT	15
-aho-corasick 1.1.5	MIT	16
-alloc-no-stdlib 2.0.4	BSD	17
-alloc-stdlib 0.2.4	BSD	18
-allocator-api2 0.2.22	MIT	10
-android_system_properties 0.1.7	MIT	19
-anyhow 1.0.105	MIT	10
-arrayref 0.3.9	BSD	20
-arrayvec 0.7.9	MIT	21
-as-raw-xcb-connection 1.0.1	MIT	22
-ash 0.38.0+1.3.281	MIT	23
-ashpd 0.13.13	MIT	24
-ashpd 0.14.3	MIT	24
-asn1-rs 0.7.2	MIT	25
-asn1-rs-derive 0.6.0	MIT	25
-asn1-rs-impl 0.2.0	MIT	26
-async-broadcast 0.7.2	MIT	27
-async-channel 2.5.0	MIT	10
-async-executor 1.14.1	MIT	10
-async-fs 2.3.0	MIT	10
-async-io 2.7.0	MIT	10
-async-lock 3.5.0	MIT	10
-async-net 2.0.0	MIT	10
-async-process 2.6.0	MIT	10
-async-recursion 1.2.0	MIT	10
-async-signal 0.2.15	MIT	10
-async-task 4.8.0	MIT	10
-async-trait 0.1.95	MIT	10
-atomic-waker 1.1.2	MIT	10
-atspi 0.29.0	MIT	28
-atspi-common 0.13.0	MIT	28
-atspi-proxies 0.13.0	MIT	28
-backtrace 0.3.77	MIT	29
-base16ct 1.0.0	MIT	30
-base64 0.22.1	MIT	31
-base64 0.23.1	MIT	32
-base64ct 1.8.3	MIT	33
-bit-set 0.11.1	MIT	34
-bit-vec 0.10.2	MIT	34
-bit_field 0.10.4	MIT	35
-bitflags 1.3.2	MIT	36
-bitflags 2.13.2	MIT	36
-block-buffer 0.10.4	MIT	37
-block-buffer 0.12.3	MIT	38
-block-padding 0.3.3	MIT	37
-block-padding 0.4.2	MIT	38
-block2 0.6.2	MIT	39
-blocking 1.7.0	MIT	10
-brotli 8.0.4	Several	17,40
-brotli-decompressor 5.0.3	MIT	17
-bumpalo 3.20.4	MIT	41
-bytemuck 1.25.2	MIT	42
-bytemuck_derive 1.12.1	MIT	42
-byteorder 1.5.1	MIT	16
-byteorder-lite 0.1.0	MIT	16
-bytes 1.12.2	MIT	43
-calloop 0.14.5	MIT	44
-calloop-wayland-source 0.4.2	MIT	45
-cbc 0.1.2	MIT	46
-cbc 0.2.1	MIT	46
-cfg-if 1.0.5	MIT	29
-chacha20 0.10.2	MIT	14
-cipher 0.4.4	MIT	47
-cipher 0.5.3	MIT	48
-cmov 0.5.4	MIT	49
-cms 0.3.0-rc.2	MIT	50
-codespan-reporting 0.13.1	Apache 2.0	51
-color_quant 1.1.0	MIT	52
-concurrent-queue 2.5.0	MIT	10
-console_error_panic_hook 0.1.7	MIT	53
-const-oid 0.10.3	MIT	54
-const-random 0.1.20	MIT	55
-const-random-macro 0.1.18	MIT	55
-constant_time_eq 0.6.2	Apache 2.0	56
-convert_case 0.10.0	MIT	57
-core-foundation 0.10.1	MIT	58
-core-foundation-sys 0.8.7	MIT	58
-core-graphics 0.24.0	MIT	58
-core-graphics-types 0.2.0	MIT	58
-core-text 21.0.0	MIT	58
-core_detect 1.0.0	MIT	59
-core_maths 0.1.1	MIT	60
-cosmic-text 0.19.0	MIT	61
-cpubits 0.1.1	MIT	62
-cpufeatures 0.2.17	MIT	50
-cpufeatures 0.3.2	MIT	54
-crc32fast 1.5.6	MIT	63
-crossbeam-deque 0.8.8	MIT	64
-crossbeam-epoch 0.9.21	MIT	64
-crossbeam-utils 0.8.23	MIT	64
-crunchy 0.2.4	MIT	65
-crypto-bigint 0.7.12	MIT	66
-crypto-common 0.1.7	MIT	67
-crypto-common 0.2.2	MIT	68
-crypto-primes 0.7.2	MIT	69
-ctor 1.0.15	MIT	70
-ctr 0.10.1	MIT	46
-ctutils 0.4.9	MIT	71
-data-encoding 2.11.1	MIT	72
-data-url 0.3.2	MIT	73
-der 0.8.3	MIT	54
-der-parser 10.0.0	MIT	25
-der_derive 0.8.0	MIT	50
-deranged 0.5.9	MIT	74
-derive_more 2.1.1	MIT	75
-derive_more-impl 2.1.1	MIT	75
-des 0.9.0	MIT	76
-digest 0.10.7	MIT	77
-digest 0.11.3	MIT	78
-dirs 6.0.0	MIT	79
-dirs-sys 0.5.0	MIT	79
-dispatch2 0.3.1	MIT	80
-displaydoc 0.2.7	MIT	10
-dlib 0.5.3	MIT	81
-document-features 0.2.12	MIT	82
-downcast-rs 1.2.1	MIT	83
-dunce 1.0.5	Apache 2.0	84
-dwrote 0.11.5	MPL-2.0	85
-dyn-clone 1.0.20	MIT	10
-ecdsa 0.17.1	MIT	86
-either 1.19.0	MIT	87
-elliptic-curve 0.14.3	MIT	88
-encoding_rs 0.8.44	Several	89,51,90,91
-endi 1.1.1	MIT	10
-enumflags2 0.7.12	MIT	92
-enumflags2_derive 0.7.12	MIT	93
-enumn 0.1.14	MIT	10
-equivalent 1.0.3	MIT	94
-errno 0.3.15	MIT	95
-etagere 0.2.15	MIT	96
-euclid 0.22.14	MIT	58
-event-listener 5.4.2	MIT	10
-event-listener-strategy 0.5.4	MIT	10
-exr 1.74.3	BSD	97
-fastrand 2.5.0	MIT	10
-fax 0.2.7	MIT	98
-fdeflate 0.3.7	MIT	99
-fearless_simd 1.4.0	MIT	100
-ff 0.14.0	MIT	101
-fiat-crypto 0.3.0	MIT	102
-filedescriptor 0.8.3	MIT	103
-flagset 0.4.7	Apache 2.0	51
-flate2 1.2.0	MIT	104
-float-cmp 0.9.0	MIT	105
-float-ord 0.3.2	MIT	106
-flume 0.12.0	MIT	10
-foldhash 0.2.0	Zlib	107
-font-types 0.11.3	MIT	108
-font-types 0.12.7	MIT	109
-fontconfig-parser 0.5.9	MIT	110
-fontdb 0.23.0	MIT	111
-fontdb 0.24.0	MIT	111
-fontique 0.14.0	MIT	112
-foreign-types 0.5.0	MIT	113
-foreign-types-macros 0.2.4	MIT	113
-foreign-types-shared 0.3.1	MIT	113
-form_urlencoded 1.2.3	MIT	114
-freetype-sys 0.20.1	MIT	115
-futures 0.3.34	MIT	116
-futures-channel 0.3.34	MIT	116
-futures-core 0.3.34	MIT	116
-futures-executor 0.3.34	MIT	116
-futures-io 0.3.34	MIT	116
-futures-lite 2.7.0	MIT	10
-futures-macro 0.3.34	MIT	116
-futures-sink 0.3.34	MIT	116
-futures-task 0.3.34	MIT	116
-futures-util 0.3.34	MIT	116
-generic-array 0.14.7	MIT	117
-gethostname 1.1.0	Apache 2.0	118
+ocrs model	CC BY-SA 4.0	1
+PaddleOCR model	Apache 2.0	1,2
+Fonts and tables of the PDF library	Various	3
+accesskit 0.24.1	MIT	4
+accesskit_atspi_common 0.19.1	MIT	5
+accesskit_consumer 0.38.0	MIT	6
+accesskit_macos 0.26.3	MIT	7
+accesskit_unix 0.22.1	MIT	8
+accesskit_windows 0.34.0	MIT	9
+addr2line 0.27.1	MIT	10
+adler2 2.0.1	MIT	11
+aead 0.6.1	MIT	12
+aes 0.8.4	MIT	13
+aes 0.9.4	MIT	14
+aes-gcm 0.11.1	MIT	15
+ahash 0.8.17	MIT	16
+aho-corasick 1.1.5	MIT	17
+alloc-no-stdlib 2.0.4	BSD	18
+alloc-stdlib 0.2.4	BSD	19
+allocator-api2 0.2.22	MIT	11
+android_system_properties 0.1.7	MIT	20
+anyhow 1.0.105	MIT	11
+arrayref 0.3.9	BSD	21
+arrayvec 0.7.9	MIT	22
+as-raw-xcb-connection 1.0.1	MIT	23
+ash 0.38.0+1.3.281	MIT	24
+ashpd 0.13.13	MIT	25
+ashpd 0.14.3	MIT	25
+asn1-rs 0.7.2	MIT	26
+asn1-rs-derive 0.6.0	MIT	26
+asn1-rs-impl 0.2.0	MIT	27
+async-broadcast 0.7.2	MIT	28
+async-channel 2.5.0	MIT	11
+async-executor 1.14.1	MIT	11
+async-fs 2.3.0	MIT	11
+async-io 2.7.0	MIT	11
+async-lock 3.5.0	MIT	11
+async-net 2.0.0	MIT	11
+async-process 2.6.0	MIT	11
+async-recursion 1.2.0	MIT	11
+async-signal 0.2.15	MIT	11
+async-task 4.8.0	MIT	11
+async-trait 0.1.95	MIT	11
+atomic-waker 1.1.2	MIT	11
+atspi 0.29.0	MIT	29
+atspi-common 0.13.0	MIT	29
+atspi-proxies 0.13.0	MIT	29
+backtrace 0.3.77	MIT	30
+base16ct 1.0.0	MIT	31
+base64 0.22.1	MIT	32
+base64 0.23.1	MIT	33
+base64ct 1.8.3	MIT	34
+bit-set 0.11.1	MIT	35
+bit-vec 0.10.2	MIT	35
+bit_field 0.10.4	MIT	36
+bitflags 1.3.2	MIT	37
+bitflags 2.13.2	MIT	37
+block-buffer 0.10.4	MIT	38
+block-buffer 0.12.3	MIT	39
+block-padding 0.3.3	MIT	38
+block-padding 0.4.2	MIT	39
+block2 0.6.2	MIT	40
+blocking 1.7.0	MIT	11
+brotli 8.0.4	Several	18,41
+brotli-decompressor 5.0.3	MIT	18
+bumpalo 3.20.4	MIT	42
+bytemuck 1.25.2	MIT	43
+bytemuck_derive 1.12.1	MIT	43
+byteorder 1.5.1	MIT	17
+byteorder-lite 0.1.0	MIT	17
+bytes 1.12.2	MIT	44
+calloop 0.14.5	MIT	45
+calloop-wayland-source 0.4.2	MIT	46
+cbc 0.1.2	MIT	47
+cbc 0.2.1	MIT	47
+cfg-if 1.0.5	MIT	30
+chacha20 0.10.2	MIT	15
+cipher 0.4.4	MIT	48
+cipher 0.5.3	MIT	49
+cmov 0.5.4	MIT	50
+cms 0.3.0-rc.2	MIT	51
+codespan-reporting 0.13.1	Apache 2.0	52
+color_quant 1.1.0	MIT	53
+concurrent-queue 2.5.0	MIT	11
+console_error_panic_hook 0.1.7	MIT	54
+const-oid 0.10.3	MIT	55
+const-random 0.1.20	MIT	56
+const-random-macro 0.1.18	MIT	56
+constant_time_eq 0.6.2	Apache 2.0	57
+convert_case 0.10.0	MIT	58
+core-foundation 0.10.1	MIT	59
+core-foundation-sys 0.8.7	MIT	59
+core-graphics 0.24.0	MIT	59
+core-graphics-types 0.2.0	MIT	59
+core-text 21.0.0	MIT	59
+core_detect 1.0.0	MIT	60
+core_maths 0.1.1	MIT	61
+cosmic-text 0.19.0	MIT	62
+cpubits 0.1.1	MIT	63
+cpufeatures 0.2.17	MIT	51
+cpufeatures 0.3.2	MIT	55
+crc32fast 1.5.6	MIT	64
+crossbeam-deque 0.8.8	MIT	65
+crossbeam-epoch 0.9.21	MIT	65
+crossbeam-utils 0.8.23	MIT	65
+crunchy 0.2.4	MIT	66
+crypto-bigint 0.7.12	MIT	67
+crypto-common 0.1.7	MIT	68
+crypto-common 0.2.2	MIT	69
+crypto-primes 0.7.2	MIT	70
+ctor 1.0.15	MIT	71
+ctr 0.10.1	MIT	47
+ctutils 0.4.9	MIT	72
+data-encoding 2.11.1	MIT	73
+data-url 0.3.2	MIT	74
+der 0.8.3	MIT	55
+der-parser 10.0.0	MIT	26
+der_derive 0.8.0	MIT	51
+deranged 0.5.9	MIT	75
+derive_more 2.1.1	MIT	76
+derive_more-impl 2.1.1	MIT	76
+des 0.9.0	MIT	77
+digest 0.10.7	MIT	78
+digest 0.11.3	MIT	79
+dirs 6.0.0	MIT	80
+dirs-sys 0.5.0	MIT	80
+dispatch2 0.3.1	MIT	81
+displaydoc 0.2.7	MIT	11
+dlib 0.5.3	MIT	82
+document-features 0.2.12	MIT	83
+downcast-rs 1.2.1	MIT	84
+dunce 1.0.5	Apache 2.0	85
+dwrote 0.11.5	MPL-2.0	86
+dyn-clone 1.0.20	MIT	11
+ecdsa 0.17.1	MIT	87
+either 1.19.0	MIT	88
+elliptic-curve 0.14.3	MIT	89
+encoding_rs 0.8.44	Several	90,52,91,92
+endi 1.1.1	MIT	11
+enumflags2 0.7.12	MIT	93
+enumflags2_derive 0.7.12	MIT	94
+enumn 0.1.14	MIT	11
+equivalent 1.0.3	MIT	95
+errno 0.3.15	MIT	96
+etagere 0.2.15	MIT	97
+euclid 0.22.14	MIT	59
+event-listener 5.4.2	MIT	11
+event-listener-strategy 0.5.4	MIT	11
+exr 1.74.3	BSD	98
+fastrand 2.5.0	MIT	11
+fax 0.2.7	MIT	99
+fdeflate 0.3.7	MIT	100
+fearless_simd 1.4.0	MIT	101
+ff 0.14.0	MIT	102
+fiat-crypto 0.3.0	MIT	103
+filedescriptor 0.8.3	MIT	104
+flagset 0.4.7	Apache 2.0	52
+flate2 1.2.0	MIT	105
+float-cmp 0.9.0	MIT	106
+float-ord 0.3.2	MIT	107
+flume 0.12.0	MIT	11
+foldhash 0.2.0	Zlib	108
+font-types 0.11.3	MIT	109
+font-types 0.12.7	MIT	110
+fontconfig-parser 0.5.9	MIT	111
+fontdb 0.23.0	MIT	112
+fontdb 0.24.0	MIT	112
+fontique 0.14.0	MIT	113
+foreign-types 0.5.0	MIT	114
+foreign-types-macros 0.2.4	MIT	114
+foreign-types-shared 0.3.1	MIT	114
+form_urlencoded 1.2.3	MIT	115
+freetype-sys 0.20.1	MIT	116
+futures 0.3.34	MIT	117
+futures-channel 0.3.34	MIT	117
+futures-core 0.3.34	MIT	117
+futures-executor 0.3.34	MIT	117
+futures-io 0.3.34	MIT	117
+futures-lite 2.7.0	MIT	11
+futures-macro 0.3.34	MIT	117
+futures-sink 0.3.34	MIT	117
+futures-task 0.3.34	MIT	117
+futures-util 0.3.34	MIT	117
+generic-array 0.14.7	MIT	118
+gethostname 1.1.0	Apache 2.0	2
 getrandom 0.3.4	MIT	119
 getrandom 0.4.4	MIT	120
-ghash 0.6.0	MIT	14
+ghash 0.6.0	MIT	15
 gif 0.14.2	MIT	121
 gimli 0.34.1	MIT	122
-glow 0.18.0	MIT	10
+glow 0.18.0	MIT	11
 glutin_wgl_sys 0.6.1	Apache 2.0	123
 gpu-allocator 0.28.0	MIT	124
 gpui 0.3.0	Apache 2.0	125
@@ -209,15 +210,15 @@ gpui_scheduler 0.3.0	Apache 2.0	125
 gpui_shared_string 0.3.0	Apache 2.0	125
 gpui_sum_tree 0.3.0	Apache 2.0	125
 gpui_util 0.3.0	Apache 2.0	125
-group 0.14.0	MIT	10
+group 0.14.0	MIT	11
 half 2.7.1	MIT	126
 harfrust 0.12.0	MIT	127
 harfrust 0.16.2	MIT	127,128
 harfrust 0.5.2	MIT	129
 hash32 0.3.1	MIT	130
-hashbrown 0.14.5	MIT	55
-hashbrown 0.16.1	MIT	55
-hashbrown 0.17.2	MIT	55
+hashbrown 0.14.5	MIT	56
+hashbrown 0.16.1	MIT	56
+hashbrown 0.17.2	MIT	56
 hayro-ccitt 0.6.0	MIT	131
 hayro-cmap 0.1.2	MIT	131
 hayro-jbig2 0.5.0	MIT	131
@@ -225,13 +226,13 @@ hayro-jpeg2000 0.6.0	MIT	131
 hayro-postscript 0.2.0	MIT	131
 heapless 0.9.4	MIT	132
 heck 0.5.0	MIT	122
-hermit-abi 0.5.3	MIT	10
+hermit-abi 0.5.3	MIT	11
 hex 0.4.3	MIT	133
 hkdf 0.13.0	MIT	134
-hmac 0.13.0	MIT	77
+hmac 0.13.0	MIT	78
 http 1.6.0	MIT	135
 http-body 1.1.0	MIT	136
-hybrid-array 0.4.16	MIT	49
+hybrid-array 0.4.16	MIT	50
 icu_collections 2.4.0	Unicode	137
 icu_locale_core 2.4.0	Unicode	137
 icu_locale_fallback 2.4.0	Unicode	137
@@ -243,47 +244,47 @@ icu_properties_data 2.4.0	Unicode	137
 icu_provider 2.4.0	Unicode	137
 icu_segmenter 2.4.0	Unicode	137
 icu_segmenter_data 2.4.0	Unicode	137
-idna 1.1.0	MIT	73
+idna 1.1.0	MIT	74
 idna_adapter 1.2.2	MIT	138
-image 0.25.10	MIT	99
-image-webp 0.2.5	MIT	99
+image 0.25.10	MIT	100
+image-webp 0.2.5	MIT	100
 imagesize 0.14.0	MIT	139
 imagesize 0.15.0	MIT	139
 indexmap 2.15.0	MIT	140
 inout 0.1.4	MIT	141
 inout 0.2.6	MIT	142
-inventory 0.3.29	MIT	10
+inventory 0.3.29	MIT	11
 is-docker 0.2.0	MIT	143
 is-wsl 0.4.0	MIT	143
-itertools 0.14.0	MIT	87
-itoa 1.0.19	MIT	10
-jiff 0.2.46	MIT	16
-jiff-core 0.1.8	MIT	16
-jiff-static 0.2.46	MIT	16
-jiff-tzdb 0.1.10	MIT	16
-jiff-tzdb-platform 0.1.3	MIT	16
+itertools 0.14.0	MIT	88
+itoa 1.0.19	MIT	11
+jiff 0.2.46	MIT	17
+jiff-core 0.1.8	MIT	17
+jiff-static 0.2.46	MIT	17
+jiff-tzdb 0.1.10	MIT	17
+jiff-tzdb-platform 0.1.3	MIT	17
 jni-sys 0.3.1	MIT	144
 jni-sys 0.4.1	MIT	144
 jni-sys-macros 0.4.1	MIT	145
 jpeg-encoder 0.7.1	Several	146,147,148
-js-sys 0.3.108	MIT	29
-khronos-egl 6.0.0	MIT	10
+js-sys 0.3.108	MIT	30
+khronos-egl 6.0.0	MIT	11
 krilla 0.8.2	MIT	149
-kurbo 0.13.2	MIT	100
-lazy_static 1.5.1	MIT	10
+kurbo 0.13.2	MIT	101
+lazy_static 1.5.1	MIT	11
 lebe 0.5.3	BSD	150
 libc 0.2.192	MIT	151
 libloading 0.8.9	ISC	152
 libm 0.2.16	MIT	153
 libredox 0.1.25	MIT	154
 linebender_resource_handle 0.1.1	MIT	126
-link-section 0.19.5	MIT	70
-linktime-proc-macro 0.2.3	MIT	70
-linux-raw-sys 0.12.1	MIT	10
+link-section 0.19.5	MIT	71
+linktime-proc-macro 0.2.3	MIT	71
+linux-raw-sys 0.12.1	MIT	11
 litemap 0.8.3	Unicode	137
 litrs 1.1.0	MIT	155
 lock_api 0.4.14	MIT	156
-log 0.4.35	MIT	36
+log 0.4.35	MIT	37
 lyon_geom 1.0.20	MIT	157
 lyon_path 1.0.19	MIT	158
 mac-notification-sys 0.6.16	MIT	159
@@ -292,31 +293,31 @@ macro_rules_attribute 0.2.3	MIT	161
 macro_rules_attribute-proc_macro 0.2.3	MIT	161
 md-5 0.10.6	MIT	162
 md-5 0.11.0	MIT	163
-memchr 2.8.4	MIT	16
+memchr 2.8.4	MIT	17
 memmap2 0.9.12	MIT	164
 memoffset 0.9.1	MIT	165
-minimal-lexical 0.2.1	MIT	10
+minimal-lexical 0.2.1	MIT	11
 miniz_oxide 0.8.9	MIT	166
 miniz_oxide 0.9.1	MIT	166
 moxcms 0.8.2	Apache 2.0	167
 multiversion 0.8.1	MIT	168
 multiversion-macros 0.8.1	MIT	168
-multiversion_no_op 1.0.0	MIT	90
+multiversion_no_op 1.0.0	MIT	91
 naga 31.0.1	MIT	169
 naga-types 31.0.1	MIT	169
 ndk-sys 0.6.0+11769913	MIT	170
 nix 0.32.0	MIT	171
 nom 7.1.3	MIT	172
 notify-rust 4.19.1	MIT	173
-num 0.4.3	MIT	36
-num-bigint 0.4.8	MIT	36
-num-bigint-dig 0.9.1	MIT	36
-num-complex 0.4.6	MIT	36
+num 0.4.3	MIT	37
+num-bigint 0.4.8	MIT	37
+num-bigint-dig 0.9.1	MIT	37
+num-complex 0.4.6	MIT	37
 num-conv 0.2.2	MIT	174
-num-integer 0.1.47	MIT	36
-num-iter 0.1.46	MIT	36
-num-rational 0.4.2	MIT	36
-num-traits 0.2.19	MIT	36
+num-integer 0.1.47	MIT	37
+num-iter 0.1.46	MIT	37
+num-rational 0.4.2	MIT	37
+num-traits 0.2.19	MIT	37
 num_cpus 1.17.0	MIT	175
 objc-sys 0.3.5	MIT	176
 objc2 0.5.3	MIT	177
@@ -338,17 +339,17 @@ objc2-uniform-type-identifiers 0.3.2	MIT	192
 objc2-user-notifications 0.3.2	MIT	193
 object 0.40.0	MIT	194
 ocrs 0.14.0	MIT	195
-oid-registry 0.8.1	MIT	25
-once_cell 1.21.4	MIT	10
+oid-registry 0.8.1	MIT	26
+once_cell 1.21.4	MIT	11
 oo7 0.7.3	MIT	196
 open 5.4.5	MIT	197
 option-ext 0.2.0	MPL-2.0	198
 ordered-float 5.5.1	MIT	199
-ordered-stream 0.2.1	MIT	10
+ordered-stream 0.2.1	MIT	11
 p12-keystore 0.4.4	MIT	200
-p256 0.14.0	MIT	88
+p256 0.14.0	MIT	89
 p384 0.14.0	MIT	201
-parking 2.2.1	MIT	10
+parking 2.2.1	MIT	11
 parking_lot 0.12.5	MIT	156
 parking_lot_core 0.9.12	MIT	156
 parlance 0.1.2	MIT	202
@@ -356,49 +357,49 @@ parley 0.14.0	MIT	202
 parley_data 0.14.0	MIT	202
 parley_emoji 0.14.0	MIT	203
 parley_engine 0.14.0	MIT	204
-pastey 0.2.4	MIT	10
+pastey 0.2.4	MIT	11
 pathfinder_geometry 0.5.1	MIT	205
 pathfinder_simd 0.5.7	MIT	206
 pbkdf2 0.13.0	MIT	207
 pdf-writer 0.15.0	MIT	126
 pem-rfc7468 1.0.0	MIT	208
-percent-encoding 2.3.2	MIT	73
+percent-encoding 2.3.2	MIT	74
 phf 0.13.1	MIT	209
 phf_generator 0.13.1	MIT	209
 phf_macros 0.13.1	MIT	209
 phf_shared 0.13.1	MIT	209
 pico-args 0.5.0	MIT	210
-pin-project 1.2.0	MIT	10
-pin-project-internal 1.2.0	MIT	10
-pin-project-lite 0.2.19	MIT	10
-piper 0.2.5	MIT	10
-pkcs1 0.8.0	MIT	66
-pkcs12 0.2.0-rc.0	MIT	49
-pkcs5 0.8.1	MIT	66
-pkcs8 0.11.0	MIT	54
+pin-project 1.2.0	MIT	11
+pin-project-internal 1.2.0	MIT	11
+pin-project-lite 0.2.19	MIT	11
+piper 0.2.5	MIT	11
+pkcs1 0.8.0	MIT	67
+pkcs12 0.2.0-rc.0	MIT	50
+pkcs5 0.8.1	MIT	67
+pkcs8 0.11.0	MIT	55
 png 0.17.16	MIT	211
 png 0.18.1	MIT	211
-polling 3.12.0	MIT	10
+polling 3.12.0	MIT	11
 pollster 0.4.0	MIT	212
-polycool 0.4.0	MIT	100
-polyval 0.7.3	MIT	14
-portable-atomic 1.15.0	MIT	10
-portable-atomic-util 0.2.8	MIT	10
+polycool 0.4.0	MIT	101
+polyval 0.7.3	MIT	15
+portable-atomic 1.15.0	MIT	11
+portable-atomic-util 0.2.8	MIT	11
 potential_utf 0.1.6	Unicode	137
 powerfmt 0.2.1	MIT	213
 ppv-lite86 0.2.21	MIT	214
 presser 0.3.1	MIT	215
 primefield 0.14.0	MIT	216
 primeorder 0.14.0	MIT	217
-proc-macro-crate 3.5.0	MIT	10
-proc-macro2 1.0.113	MIT	10
+proc-macro-crate 3.5.0	MIT	11
+proc-macro2 1.0.113	MIT	11
 profiling 1.0.18	MIT	218
 profiling-procmacros 1.0.18	MIT	219
 pxfm 0.2.4	Apache 2.0	167
 qoi 0.4.1	MIT	220
 quick-error 2.0.1	MIT	221
 quick-xml 0.41.0	MIT	222
-quote 1.0.47	MIT	10
+quote 1.0.47	MIT	11
 r-efi 5.3.0	MIT	223
 r-efi 7.2.0	MIT	224
 rand 0.10.5	MIT	225
@@ -413,23 +414,23 @@ raw-window-metal 1.1.0	MIT	230
 rayon 1.12.0	MIT	231
 rayon-core 1.13.0	MIT	231
 rc2 0.9.0	MIT	232
-read-fonts 0.37.0	MIT	108
-read-fonts 0.39.2	MIT	108
-read-fonts 0.41.0	MIT	109
-read-fonts 0.47.0	MIT	109
+read-fonts 0.37.0	MIT	109
+read-fonts 0.39.2	MIT	109
+read-fonts 0.41.0	MIT	110
+read-fonts 0.47.0	MIT	110
 redox_syscall 0.5.18	MIT	233
 redox_users 0.5.3	MIT	234
-ref-cast 1.0.27	MIT	10
-ref-cast-impl 1.0.27	MIT	10
-regex 1.13.2	MIT	36
-regex-automata 0.4.19	MIT	36
-regex-syntax 0.8.12	MIT	36
+ref-cast 1.0.27	MIT	11
+ref-cast-impl 1.0.27	MIT	11
+regex 1.13.2	MIT	37
+regex-automata 0.4.19	MIT	37
+regex-syntax 0.8.12	MIT	37
 renderdoc-sys 1.1.0	MIT	235
 resvg 0.49.0	MIT	236
-rfc6979 0.6.0	MIT	86
+rfc6979 0.6.0	MIT	87
 rgb 0.8.53	MIT	237
 roxmltree 0.21.3	MIT	238
-rsa 0.10.0	MIT	10
+rsa 0.10.0	MIT	11
 rten 0.28.0	MIT	239
 rten-base 0.28.0	MIT	240
 rten-gemm 0.28.0	MIT	241
@@ -441,32 +442,32 @@ rten-shape-inference 0.28.0	MIT	246
 rten-simd 0.28.0	MIT	247
 rten-tensor 0.28.0	MIT	248
 rten-vecmath 0.28.0	MIT	249
-rustc-demangle 0.1.28	MIT	29
-rustc-hash 1.1.0	MIT	10
-rustc-hash 2.1.5	MIT	10
-rusticata-macros 4.1.0	MIT	25
-rustix 1.1.7	MIT	10
-rustversion 1.0.23	MIT	10
+rustc-demangle 0.1.28	MIT	30
+rustc-hash 1.1.0	MIT	11
+rustc-hash 2.1.5	MIT	11
+rusticata-macros 4.1.0	MIT	26
+rustix 1.1.7	MIT	11
+rustversion 1.0.23	MIT	11
 rustybuzz 0.20.1	MIT	127
-ryu 1.0.23	Apache 2.0	56
+ryu 1.0.23	Apache 2.0	57
 salsa20 0.11.0	MIT	250
 same-file 1.0.6	MIT	251
 schemars 1.2.3	MIT	252
 schemars_derive 1.2.3	MIT	252
-scoped-tls 1.0.1	MIT	29
+scoped-tls 1.0.1	MIT	30
 scopeguard 1.2.0	MIT	253
-scrypt 0.12.0	MIT	66
+scrypt 0.12.0	MIT	67
 seahash 4.1.0	MIT	254
-sec1 0.8.1	MIT	66
-self_cell 1.3.0	Apache 2.0	51
-semver 1.0.28	MIT	10
-serde 1.0.230	MIT	10
-serde_bytes 0.11.19	MIT	10
-serde_core 1.0.230	MIT	10
-serde_derive 1.0.230	MIT	10
-serde_derive_internals 0.30.0	MIT	10
-serde_json 1.0.157	MIT	10
-serde_repr 0.1.21	MIT	10
+sec1 0.8.1	MIT	67
+self_cell 1.3.0	Apache 2.0	52
+semver 1.0.28	MIT	11
+serde 1.0.230	MIT	11
+serde_bytes 0.11.19	MIT	11
+serde_core 1.0.230	MIT	11
+serde_derive 1.0.230	MIT	11
+serde_derive_internals 0.30.0	MIT	11
+serde_json 1.0.157	MIT	11
+serde_repr 0.1.21	MIT	11
 serde_urlencoded 0.7.1	MIT	255
 sha1 0.10.7	MIT	162
 sha1 0.11.0	MIT	163
@@ -474,24 +475,24 @@ sha1_smol 1.0.1	BSD	256
 sha2 0.10.9	MIT	162
 sha2 0.11.3	MIT	163
 signal-hook-registry 1.4.9	MIT	257
-signature 3.0.0	MIT	86
+signature 3.0.0	MIT	87
 simd-adler32 0.3.10	MIT	258
 simdutf8 0.1.5	MIT	126
 simplecss 0.2.2	MIT	259
 siphasher 1.0.6	MIT	230
-skrifa 0.40.0	MIT	108
-skrifa 0.42.1	MIT	108
-skrifa 0.44.0	MIT	109
-skrifa 0.50.0	MIT	109
+skrifa 0.40.0	MIT	109
+skrifa 0.42.1	MIT	109
+skrifa 0.44.0	MIT	110
+skrifa 0.50.0	MIT	110
 slab 0.4.12	MIT	260
 slotmap 1.1.1	Zlib	261
 smallvec 1.16.7	MIT	262
-smol 2.0.2	MIT	10
-smol_str 0.3.7	MIT	10
+smol 2.0.2	MIT	11
+smol_str 0.3.7	MIT	11
 spin 0.10.1	MIT	263
 spin 0.9.9	MIT	263
 spirv 0.4.0+sdk-1.4.341.0	Apache 2.0	264
-spki 0.8.1	MIT	66
+spki 0.8.1	MIT	67
 stable_deref_trait 1.2.1	MIT	265
 static_assertions 1.1.0	MIT	266
 strict-num 0.1.1	MIT	267
@@ -502,8 +503,8 @@ subtle 2.6.1	BSD	270
 svg_fmt 0.4.5	MIT	271
 svgtypes 0.16.2	MIT	272
 swash 0.2.11	MIT	273
-syn 2.0.119	MIT	10
-syn 3.0.11	MIT	10
+syn 2.0.119	MIT	11
+syn 3.0.11	MIT	11
 synstructure 0.13.2	MIT	274
 synstructure 0.14.0	MIT	274
 sys-locale 0.3.2	MIT	275
@@ -511,21 +512,21 @@ taffy 0.16.1	MIT	276
 target-features 0.1.6	MIT	277
 tauri-winrt-notification 0.8.1	MIT	278
 tempfile 3.27.0	MIT	279
-thiserror 1.0.69	MIT	10
-thiserror 2.0.24	MIT	10
-thiserror-impl 1.0.69	MIT	10
-thiserror-impl 2.0.24	MIT	10
+thiserror 1.0.69	MIT	11
+thiserror 2.0.24	MIT	11
+thiserror-impl 1.0.69	MIT	11
+thiserror-impl 2.0.24	MIT	11
 tiff 0.11.3	MIT	280
 time 0.3.55	MIT	281
 time-core 0.1.9	MIT	281
 time-macros 0.2.32	MIT	281
-tiny-keccak 2.0.2	CC0-1.0	84
+tiny-keccak 2.0.2	CC0-1.0	85
 tiny-skia 0.11.4	BSD	282
 tiny-skia 0.12.0	BSD	282
 tiny-skia-path 0.11.4	BSD	282
 tiny-skia-path 0.12.0	BSD	282
 tinystr 0.8.5	Unicode	137
-tinyvec 1.13.3	MIT	70
+tinyvec 1.13.3	MIT	71
 tokio 1.55.1	MIT	283
 toml_datetime 1.1.3+spec-1.1.0	MIT	284
 toml_edit 0.25.22+spec-1.1.0	MIT	284
@@ -534,35 +535,35 @@ tracing 0.1.45	MIT	285
 tracing-attributes 0.1.32	MIT	285
 tracing-core 0.1.37	MIT	285
 ttf-parser 0.25.1	MIT	272
-typed-path 0.13.0	MIT	10
-typeid 1.0.3	MIT	10
+typed-path 0.13.0	MIT	11
+typeid 1.0.3	MIT	11
 typenum 1.20.1	MIT	286
 uds_windows 1.2.1	MIT	287
 unicode-bidi 0.3.18	MIT	122
-unicode-bidi-mirroring 0.4.0	MIT	111
-unicode-ccc 0.4.0	MIT	111
-unicode-ident 1.0.27	Several	56,10,288
-unicode-linebreak 0.1.5	Apache 2.0	51
+unicode-bidi-mirroring 0.4.0	MIT	112
+unicode-ccc 0.4.0	MIT	112
+unicode-ident 1.0.27	Several	57,11,288
+unicode-linebreak 0.1.5	Apache 2.0	52
 unicode-properties 0.1.3	MIT	122
 unicode-script 0.5.9	MIT	289
 unicode-segmentation 1.14.0	MIT	122
 unicode-vo 0.1.0	MIT	259
 unicode-width 0.2.3	MIT	122
 universal-hash 0.6.1	MIT	290
-url 2.5.9	MIT	73
+url 2.5.9	MIT	74
 usvg 0.49.0	MIT	236
-utf8_iter 1.1.0	MIT	90
-utf_types 1.0.0	MIT	90
+utf8_iter 1.1.0	MIT	91
+utf_types 1.0.0	MIT	91
 uuid 1.30.0	MIT	291
 uuid-rng-internal 1.30.0	MIT	292
-waker-fn 1.2.0	MIT	10
-walkdir 2.5.1	MIT	16
-wasip2 1.0.4+wasi-0.2.12	MIT	10
-wasm-bindgen 0.2.131	MIT	29
-wasm-bindgen-futures 0.4.81	MIT	29
-wasm-bindgen-macro 0.2.131	MIT	29
-wasm-bindgen-macro-support 0.2.131	MIT	29
-wasm-bindgen-shared 0.2.131	MIT	29
+waker-fn 1.2.0	MIT	11
+walkdir 2.5.1	MIT	17
+wasip2 1.0.4+wasi-0.2.12	MIT	11
+wasm-bindgen 0.2.131	MIT	30
+wasm-bindgen-futures 0.4.81	MIT	30
+wasm-bindgen-macro 0.2.131	MIT	30
+wasm-bindgen-macro-support 0.2.131	MIT	30
+wasm-bindgen-shared 0.2.131	MIT	30
 wayland-backend 0.3.17	MIT	293
 wayland-client 0.31.15	MIT	293
 wayland-cursor 0.31.14	MIT	293
@@ -571,7 +572,7 @@ wayland-protocols-plasma 0.3.12	MIT	293
 wayland-protocols-wlr 0.3.12	MIT	293
 wayland-scanner 0.31.11	MIT	293
 wayland-sys 0.31.11	MIT	293
-web-sys 0.3.108	MIT	29
+web-sys 0.3.108	MIT	30
 web-time 1.1.0	MIT	294
 weezl 0.1.12	MIT	295
 wgpu 31.0.1	MIT	169
@@ -608,14 +609,14 @@ windows-threading 0.2.1	MIT	300
 windows-version 0.1.7	MIT	300
 winnow 1.0.5	MIT	301
 wio 0.2.2	MIT	302
-wit-bindgen 0.57.1	MIT	10
+wit-bindgen 0.57.1	MIT	11
 wnaf 0.14.1	MIT	303
-write-fonts 0.48.1	MIT	108
+write-fonts 0.48.1	MIT	109
 writeable 0.6.4	Unicode	137
 x11rb 0.13.2	MIT	304
 x11rb-protocol 0.13.2	MIT	304
 x509-cert 0.3.2	MIT	208
-x509-parser 0.18.1	MIT	25
+x509-parser 0.18.1	MIT	26
 xcursor 0.3.12	MIT	305
 xkbcommon 0.8.0	MIT	306
 xkeysym 0.2.1	MIT	307
@@ -627,15 +628,15 @@ yoke 0.8.4	Unicode	137
 yoke-derive 0.8.4	Unicode	137
 zbus 5.19.0	MIT	311
 zbus 6.9.0	MIT	311
-zbus-lockstep 0.5.2	MIT	10
-zbus-lockstep-macros 0.5.2	MIT	10
+zbus-lockstep 0.5.2	MIT	11
+zbus-lockstep-macros 0.5.2	MIT	11
 zbus_macros 5.19.0	MIT	311
 zbus_macros 6.9.0	MIT	311
 zbus_names 4.3.5	MIT	311
 zbus_utils 6.2.0	MIT	311
 zbus_xml 5.2.1	MIT	311
 zcheapstr 1.4.0	MIT	312
-zed-font-kit 0.3.0	MIT	10
+zed-font-kit 0.3.0	MIT	11
 zed-xim 0.3.0	MIT	313
 zed-xim-ctext 0.3.0	MIT	314
 zed-xim-parser 0.3.0	MIT	315
@@ -645,14 +646,14 @@ zerocopy-derive 0.8.66	MIT	316
 zerofrom 0.1.8	Unicode	137
 zerofrom-derive 0.1.8	Unicode	137
 zeroize 1.9.2	MIT	317
-zeroize_derive 1.5.0	MIT	14
+zeroize_derive 1.5.0	MIT	15
 zerotrie 0.2.5	Unicode	137
 zerovec 0.11.9	Unicode	137
 zerovec-derive 0.11.7	Unicode	137
 zgvariant 2.0.0	MIT	318
 zgvariant_derive 2.0.0	MIT	318
 zip 9.10.1	MIT	263
-zmij 1.0.23	MIT	10
+zmij 1.0.23	MIT	11
 zocket 0.2.2	MIT	319
 zruntime 0.2.5	MIT	320
 zune-core 0.5.6	MIT	321
@@ -660,7 +661,7 @@ zune-inflate 0.2.56	MIT	321
 zune-jpeg 0.5.19	MIT	321
 zvariant 5.15.1	MIT	311
 zvariant_derive 5.15.1	MIT	311
-zvariant_utils 4.2.0	MIT	10
+zvariant_utils 4.2.0	MIT	11
 
 MIT License
 
@@ -684,13 +685,230 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-Ocrs models (https://github.com/robertknight/ocrs-models), trained on the HierText dataset by Google Research.
-Licensed under CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/).
+text-detection.onnx, which finds words, is one of the ocrs models
+(https://github.com/robertknight/ocrs-models), trained on the
+HierText dataset by Google Research. Licensed under CC BY-SA 4.0
+(https://creativecommons.org/licenses/by-sa/4.0/).
 
 From https://ocrs-models.s3-accelerate.amazonaws.com/, unchanged:
 
     a917b23dbd9524b465df7e922641b3ff2981623df4ded5a0234004ef2fee7cfe  text-detection.onnx
-    86c145c2edb96c8caed5b1ebb8f44d706408922211451c309c625157dd6061c5  text-recognition.onnx
+
+text-recognition.onnx, which reads lines in languages with Latin letters, is latin_PP-OCRv5_mobile_rec of
+PaddleOCR
+(https://github.com/PaddlePaddle/PaddleOCR), by the PaddlePaddle Authors. Licensed under the Apache License
+2.0 (LICENSE-APACHE).
+
+From https://huggingface.co/PaddlePaddle/latin_PP-OCRv5_mobile_rec_onnx, revision
+89d3a50e2c27e2e7cceeab0e944c25c807d5db4f,
+unchanged but for the name, which was inference.onnx:
+
+    7888113072263cb471b93f66dd5e2ad70548dc526fa1ace760d0d973dd121498  text-recognition.onnx
+
+characters.txt has the characters that it knows, from `character_dict` in the inference.yml beside it, one on
+each line.
+
+Apache License
+                        Version 2.0, January 2004
+                     http://www.apache.org/licenses/
+
+TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+1. Definitions.
+
+   "License" shall mean the terms and conditions for use, reproduction,
+   and distribution as defined by Sections 1 through 9 of this document.
+
+   "Licensor" shall mean the copyright owner or entity authorized by
+   the copyright owner that is granting the License.
+
+   "Legal Entity" shall mean the union of the acting entity and all
+   other entities that control, are controlled by, or are under common
+   control with that entity. For the purposes of this definition,
+   "control" means (i) the power, direct or indirect, to cause the
+   direction or management of such entity, whether by contract or
+   otherwise, or (ii) ownership of fifty percent (50%) or more of the
+   outstanding shares, or (iii) beneficial ownership of such entity.
+
+   "You" (or "Your") shall mean an individual or Legal Entity
+   exercising permissions granted by this License.
+
+   "Source" form shall mean the preferred form for making modifications,
+   including but not limited to software source code, documentation
+   source, and configuration files.
+
+   "Object" form shall mean any form resulting from mechanical
+   transformation or translation of a Source form, including but
+   not limited to compiled object code, generated documentation,
+   and conversions to other media types.
+
+   "Work" shall mean the work of authorship, whether in Source or
+   Object form, made available under the License, as indicated by a
+   copyright notice that is included in or attached to the work
+   (an example is provided in the Appendix below).
+
+   "Derivative Works" shall mean any work, whether in Source or Object
+   form, that is based on (or derived from) the Work and for which the
+   editorial revisions, annotations, elaborations, or other modifications
+   represent, as a whole, an original work of authorship. For the purposes
+   of this License, Derivative Works shall not include works that remain
+   separable from, or merely link (or bind by name) to the interfaces of,
+   the Work and Derivative Works thereof.
+
+   "Contribution" shall mean any work of authorship, including
+   the original version of the Work and any modifications or additions
+   to that Work or Derivative Works thereof, that is intentionally
+   submitted to Licensor for inclusion in the Work by the copyright owner
+   or by an individual or Legal Entity authorized to submit on behalf of
+   the copyright owner. For the purposes of this definition, "submitted"
+   means any form of electronic, verbal, or written communication sent
+   to the Licensor or its representatives, including but not limited to
+   communication on electronic mailing lists, source code control systems,
+   and issue tracking systems that are managed by, or on behalf of, the
+   Licensor for the purpose of discussing and improving the Work, but
+   excluding communication that is conspicuously marked or otherwise
+   designated in writing by the copyright owner as "Not a Contribution."
+
+   "Contributor" shall mean Licensor and any individual or Legal Entity
+   on behalf of whom a Contribution has been received by Licensor and
+   subsequently incorporated within the Work.
+
+2. Grant of Copyright License. Subject to the terms and conditions of
+   this License, each Contributor hereby grants to You a perpetual,
+   worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+   copyright license to reproduce, prepare Derivative Works of,
+   publicly display, publicly perform, sublicense, and distribute the
+   Work and such Derivative Works in Source or Object form.
+
+3. Grant of Patent License. Subject to the terms and conditions of
+   this License, each Contributor hereby grants to You a perpetual,
+   worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+   (except as stated in this section) patent license to make, have made,
+   use, offer to sell, sell, import, and otherwise transfer the Work,
+   where such license applies only to those patent claims licensable
+   by such Contributor that are necessarily infringed by their
+   Contribution(s) alone or by combination of their Contribution(s)
+   with the Work to which such Contribution(s) was submitted. If You
+   institute patent litigation against any entity (including a
+   cross-claim or counterclaim in a lawsuit) alleging that the Work
+   or a Contribution incorporated within the Work constitutes direct
+   or contributory patent infringement, then any patent licenses
+   granted to You under this License for that Work shall terminate
+   as of the date such litigation is filed.
+
+4. Redistribution. You may reproduce and distribute copies of the
+   Work or Derivative Works thereof in any medium, with or without
+   modifications, and in Source or Object form, provided that You
+   meet the following conditions:
+
+   (a) You must give any other recipients of the Work or
+       Derivative Works a copy of this License; and
+
+   (b) You must cause any modified files to carry prominent notices
+       stating that You changed the files; and
+
+   (c) You must retain, in the Source form of any Derivative Works
+       that You distribute, all copyright, patent, trademark, and
+       attribution notices from the Source form of the Work,
+       excluding those notices that do not pertain to any part of
+       the Derivative Works; and
+
+   (d) If the Work includes a "NOTICE" text file as part of its
+       distribution, then any Derivative Works that You distribute must
+       include a readable copy of the attribution notices contained
+       within such NOTICE file, excluding those notices that do not
+       pertain to any part of the Derivative Works, in at least one
+       of the following places: within a NOTICE text file distributed
+       as part of the Derivative Works; within the Source form or
+       documentation, if provided along with the Derivative Works; or,
+       within a display generated by the Derivative Works, if and
+       wherever such third-party notices normally appear. The contents
+       of the NOTICE file are for informational purposes only and
+       do not modify the License. You may add Your own attribution
+       notices within Derivative Works that You distribute, alongside
+       or as an addendum to the NOTICE text from the Work, provided
+       that such additional attribution notices cannot be construed
+       as modifying the License.
+
+   You may add Your own copyright statement to Your modifications and
+   may provide additional or different license terms and conditions
+   for use, reproduction, or distribution of Your modifications, or
+   for any such Derivative Works as a whole, provided Your use,
+   reproduction, and distribution of the Work otherwise complies with
+   the conditions stated in this License.
+
+5. Submission of Contributions. Unless You explicitly state otherwise,
+   any Contribution intentionally submitted for inclusion in the Work
+   by You to the Licensor shall be under the terms and conditions of
+   this License, without any additional terms or conditions.
+   Notwithstanding the above, nothing herein shall supersede or modify
+   the terms of any separate license agreement you may have executed
+   with Licensor regarding such Contributions.
+
+6. Trademarks. This License does not grant permission to use the trade
+   names, trademarks, service marks, or product names of the Licensor,
+   except as required for reasonable and customary use in describing the
+   origin of the Work and reproducing the content of the NOTICE file.
+
+7. Disclaimer of Warranty. Unless required by applicable law or
+   agreed to in writing, Licensor provides the Work (and each
+   Contributor provides its Contributions) on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+   implied, including, without limitation, any warranties or conditions
+   of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+   PARTICULAR PURPOSE. You are solely responsible for determining the
+   appropriateness of using or redistributing the Work and assume any
+   risks associated with Your exercise of permissions under this License.
+
+8. Limitation of Liability. In no event and under no legal theory,
+   whether in tort (including negligence), contract, or otherwise,
+   unless required by applicable law (such as deliberate and grossly
+   negligent acts) or agreed to in writing, shall any Contributor be
+   liable to You for damages, including any direct, indirect, special,
+   incidental, or consequential damages of any character arising as a
+   result of this License or out of the use or inability to use the
+   Work (including but not limited to damages for loss of goodwill,
+   work stoppage, computer failure or malfunction, or any and all
+   other commercial damages or losses), even if such Contributor
+   has been advised of the possibility of such damages.
+
+9. Accepting Warranty or Additional Liability. While redistributing
+   the Work or Derivative Works thereof, You may choose to offer,
+   and charge a fee for, acceptance of support, warranty, indemnity,
+   or other liability obligations and/or rights consistent with this
+   License. However, in accepting such obligations, You may act only
+   on Your own behalf and on Your sole responsibility, not on behalf
+   of any other Contributor, and only if You agree to indemnify,
+   defend, and hold each Contributor harmless for any liability
+   incurred by, or claims asserted against, such Contributor by reason
+   of your accepting any such warranty or additional liability.
+
+END OF TERMS AND CONDITIONS
+
+APPENDIX: How to apply the Apache License to your work.
+
+   To apply the Apache License to your work, attach the following
+   boilerplate notice, with the fields enclosed by brackets "[]"
+   replaced with your own identifying information. (Don't include
+   the brackets!)  The text should be enclosed in the appropriate
+   comment syntax for the file format. We also recommend that a
+   file or class name and description of purpose be included on the
+   same "printed page" as the copyright notice for easier
+   identification within third-party archives.
+
+Copyright [yyyy] [name of copyright owner]
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
 
 # Borrowed code
 
@@ -3944,208 +4162,6 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
-Apache License
-                        Version 2.0, January 2004
-                     http://www.apache.org/licenses/
-
-TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
-
-1. Definitions.
-
-   "License" shall mean the terms and conditions for use, reproduction,
-   and distribution as defined by Sections 1 through 9 of this document.
-
-   "Licensor" shall mean the copyright owner or entity authorized by
-   the copyright owner that is granting the License.
-
-   "Legal Entity" shall mean the union of the acting entity and all
-   other entities that control, are controlled by, or are under common
-   control with that entity. For the purposes of this definition,
-   "control" means (i) the power, direct or indirect, to cause the
-   direction or management of such entity, whether by contract or
-   otherwise, or (ii) ownership of fifty percent (50%) or more of the
-   outstanding shares, or (iii) beneficial ownership of such entity.
-
-   "You" (or "Your") shall mean an individual or Legal Entity
-   exercising permissions granted by this License.
-
-   "Source" form shall mean the preferred form for making modifications,
-   including but not limited to software source code, documentation
-   source, and configuration files.
-
-   "Object" form shall mean any form resulting from mechanical
-   transformation or translation of a Source form, including but
-   not limited to compiled object code, generated documentation,
-   and conversions to other media types.
-
-   "Work" shall mean the work of authorship, whether in Source or
-   Object form, made available under the License, as indicated by a
-   copyright notice that is included in or attached to the work
-   (an example is provided in the Appendix below).
-
-   "Derivative Works" shall mean any work, whether in Source or Object
-   form, that is based on (or derived from) the Work and for which the
-   editorial revisions, annotations, elaborations, or other modifications
-   represent, as a whole, an original work of authorship. For the purposes
-   of this License, Derivative Works shall not include works that remain
-   separable from, or merely link (or bind by name) to the interfaces of,
-   the Work and Derivative Works thereof.
-
-   "Contribution" shall mean any work of authorship, including
-   the original version of the Work and any modifications or additions
-   to that Work or Derivative Works thereof, that is intentionally
-   submitted to Licensor for inclusion in the Work by the copyright owner
-   or by an individual or Legal Entity authorized to submit on behalf of
-   the copyright owner. For the purposes of this definition, "submitted"
-   means any form of electronic, verbal, or written communication sent
-   to the Licensor or its representatives, including but not limited to
-   communication on electronic mailing lists, source code control systems,
-   and issue tracking systems that are managed by, or on behalf of, the
-   Licensor for the purpose of discussing and improving the Work, but
-   excluding communication that is conspicuously marked or otherwise
-   designated in writing by the copyright owner as "Not a Contribution."
-
-   "Contributor" shall mean Licensor and any individual or Legal Entity
-   on behalf of whom a Contribution has been received by Licensor and
-   subsequently incorporated within the Work.
-
-2. Grant of Copyright License. Subject to the terms and conditions of
-   this License, each Contributor hereby grants to You a perpetual,
-   worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-   copyright license to reproduce, prepare Derivative Works of,
-   publicly display, publicly perform, sublicense, and distribute the
-   Work and such Derivative Works in Source or Object form.
-
-3. Grant of Patent License. Subject to the terms and conditions of
-   this License, each Contributor hereby grants to You a perpetual,
-   worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-   (except as stated in this section) patent license to make, have made,
-   use, offer to sell, sell, import, and otherwise transfer the Work,
-   where such license applies only to those patent claims licensable
-   by such Contributor that are necessarily infringed by their
-   Contribution(s) alone or by combination of their Contribution(s)
-   with the Work to which such Contribution(s) was submitted. If You
-   institute patent litigation against any entity (including a
-   cross-claim or counterclaim in a lawsuit) alleging that the Work
-   or a Contribution incorporated within the Work constitutes direct
-   or contributory patent infringement, then any patent licenses
-   granted to You under this License for that Work shall terminate
-   as of the date such litigation is filed.
-
-4. Redistribution. You may reproduce and distribute copies of the
-   Work or Derivative Works thereof in any medium, with or without
-   modifications, and in Source or Object form, provided that You
-   meet the following conditions:
-
-   (a) You must give any other recipients of the Work or
-       Derivative Works a copy of this License; and
-
-   (b) You must cause any modified files to carry prominent notices
-       stating that You changed the files; and
-
-   (c) You must retain, in the Source form of any Derivative Works
-       that You distribute, all copyright, patent, trademark, and
-       attribution notices from the Source form of the Work,
-       excluding those notices that do not pertain to any part of
-       the Derivative Works; and
-
-   (d) If the Work includes a "NOTICE" text file as part of its
-       distribution, then any Derivative Works that You distribute must
-       include a readable copy of the attribution notices contained
-       within such NOTICE file, excluding those notices that do not
-       pertain to any part of the Derivative Works, in at least one
-       of the following places: within a NOTICE text file distributed
-       as part of the Derivative Works; within the Source form or
-       documentation, if provided along with the Derivative Works; or,
-       within a display generated by the Derivative Works, if and
-       wherever such third-party notices normally appear. The contents
-       of the NOTICE file are for informational purposes only and
-       do not modify the License. You may add Your own attribution
-       notices within Derivative Works that You distribute, alongside
-       or as an addendum to the NOTICE text from the Work, provided
-       that such additional attribution notices cannot be construed
-       as modifying the License.
-
-   You may add Your own copyright statement to Your modifications and
-   may provide additional or different license terms and conditions
-   for use, reproduction, or distribution of Your modifications, or
-   for any such Derivative Works as a whole, provided Your use,
-   reproduction, and distribution of the Work otherwise complies with
-   the conditions stated in this License.
-
-5. Submission of Contributions. Unless You explicitly state otherwise,
-   any Contribution intentionally submitted for inclusion in the Work
-   by You to the Licensor shall be under the terms and conditions of
-   this License, without any additional terms or conditions.
-   Notwithstanding the above, nothing herein shall supersede or modify
-   the terms of any separate license agreement you may have executed
-   with Licensor regarding such Contributions.
-
-6. Trademarks. This License does not grant permission to use the trade
-   names, trademarks, service marks, or product names of the Licensor,
-   except as required for reasonable and customary use in describing the
-   origin of the Work and reproducing the content of the NOTICE file.
-
-7. Disclaimer of Warranty. Unless required by applicable law or
-   agreed to in writing, Licensor provides the Work (and each
-   Contributor provides its Contributions) on an "AS IS" BASIS,
-   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
-   implied, including, without limitation, any warranties or conditions
-   of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
-   PARTICULAR PURPOSE. You are solely responsible for determining the
-   appropriateness of using or redistributing the Work and assume any
-   risks associated with Your exercise of permissions under this License.
-
-8. Limitation of Liability. In no event and under no legal theory,
-   whether in tort (including negligence), contract, or otherwise,
-   unless required by applicable law (such as deliberate and grossly
-   negligent acts) or agreed to in writing, shall any Contributor be
-   liable to You for damages, including any direct, indirect, special,
-   incidental, or consequential damages of any character arising as a
-   result of this License or out of the use or inability to use the
-   Work (including but not limited to damages for loss of goodwill,
-   work stoppage, computer failure or malfunction, or any and all
-   other commercial damages or losses), even if such Contributor
-   has been advised of the possibility of such damages.
-
-9. Accepting Warranty or Additional Liability. While redistributing
-   the Work or Derivative Works thereof, You may choose to offer,
-   and charge a fee for, acceptance of support, warranty, indemnity,
-   or other liability obligations and/or rights consistent with this
-   License. However, in accepting such obligations, You may act only
-   on Your own behalf and on Your sole responsibility, not on behalf
-   of any other Contributor, and only if You agree to indemnify,
-   defend, and hold each Contributor harmless for any liability
-   incurred by, or claims asserted against, such Contributor by reason
-   of your accepting any such warranty or additional liability.
-
-END OF TERMS AND CONDITIONS
-
-APPENDIX: How to apply the Apache License to your work.
-
-   To apply the Apache License to your work, attach the following
-   boilerplate notice, with the fields enclosed by brackets "[]"
-   replaced with your own identifying information. (Don't include
-   the brackets!)  The text should be enclosed in the appropriate
-   comment syntax for the file format. We also recommend that a
-   file or class name and description of purpose be included on the
-   same "printed page" as the copyright notice for easier
-   identification within third-party archives.
-
-Copyright [yyyy] [name of copyright owner]
-
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-	http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
 
 Copyright (c) 2018-2025 The rust-random Project Developers
 Copyright (c) 2014 The Rust Project Developers

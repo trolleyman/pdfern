@@ -13,7 +13,7 @@ RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+simd128" cargo build --profile "$pr
 # How large the app is, for the bar that shows while it loads.
 sed "s/@SIZE@/$(($(wc -c < "$out/pdfrond_bg.wasm")))/" crates/app/index.html > "$out/index.html"
 mkdir -p "$out/ocr"
-cp crates/app/assets/ocr/*.onnx crates/app/assets/ocr/README.md "$out/ocr/"
+cp crates/app/assets/ocr/*.onnx crates/app/assets/ocr/README.md crates/app/assets/ocr/LICENSE-APACHE "$out/ocr/"
 # Browsers do not share their fonts. TODO: choose a font to ship; until then this uses one from the system.
 cp "${FONT:-$(fc-match -f '%{file}' Ubuntu)}" "$out/font.ttf"
 # For Word and PowerPoint files, with the widths of the fonts that those use. Fetched when the first one is opened.
