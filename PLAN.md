@@ -44,7 +44,7 @@ Expected, but few would leave over them:
   no dictionary.
 - [ ] Saving pages as pictures
 
-- [ ] Tabs in the title bar. Only planned so far, see [below](#plan-tabs).
+- [ ] Tabs in the title bar. The design is agreed, see [below](#plan-tabs).
 - [ ] Text boxes and the like that were added in PDFrond or another program and then saved by Acrobat can not be changed here. **Waiting for
   a sample: ask Callum for a PDF that shows it.** Either Acrobat kept them as annotations, and PDFrond has to recognise them, or they are part
   of the page by then. Editing the text of a page helps with that, but a box that moves as one would be better.
@@ -55,7 +55,7 @@ Left out: measuring, what print shops need, 3D and video, portfolios, accounts, 
 
 ### Plan: tabs
 
-Asked for on 29 December 2026, to be agreed before it is built.
+Agreed on 29 December 2026: files open in tabs, and Ctrl+T makes a new one.
 
 How it looks:
 
@@ -92,8 +92,6 @@ How it is built, in this order, each of which works by itself:
 
 The largest risk is step 2 on Windows and Linux, as snapping, resizing and the buttons then depend on GPUI. If that goes badly, the same tabs
 can sit in a row of their own below the title bar.
-
-To be decided: whether Ctrl+T may move away from text boxes, and whether files open in tabs or windows by default (this says tabs).
 
 ### Plan: signatures
 
