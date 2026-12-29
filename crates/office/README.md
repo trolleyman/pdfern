@@ -11,5 +11,6 @@ Fonts that the computer lacks are replaced by similar ones.
 | `theme.rs` | The colours and fonts of a theme, which both formats share |
 | `text.rs` | Laying out text and putting it on a page |
 | `lines.rs` | Paragraphs with indents, tab stops and pictures among the text |
+| `numbering.rs` | Numbers and bullets of lists as text |
 | `docx.rs` | Word |
 | `pptx.rs` | PowerPoint |

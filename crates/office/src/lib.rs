@@ -1,6 +1,7 @@
 //! Turns Word and PowerPoint files into PDFs.
 mod docx;
 mod lines;
+mod numbering;
 mod package;
 mod pptx;
 mod text;
