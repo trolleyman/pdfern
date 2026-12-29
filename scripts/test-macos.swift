@@ -19,6 +19,8 @@ let shots = arguments.count > 2 ? arguments[2] : nil
 let home = files.temporaryDirectory.appendingPathComponent("pdfrond-test-\(UUID().uuidString)")
 let bundle = home.appendingPathComponent("PDFrond Test.app")
 let paper = home.appendingPathComponent("My paper \u{e9}.pdf")
+/// Where the app keeps its settings and copies.
+let data = home.appendingPathComponent("data")
 let name = "org.trolleyman.pdfrond.test"
 var failed = 0
 
@@ -85,7 +87,7 @@ func setUp() throws {
     try files.copyItem(atPath: arguments[1], toPath: paper.path)
     let about: [String: Any] = [
         "CFBundleIdentifier": name, "CFBundleName": "PDFrond Test", "CFBundleExecutable": "pdfrond", "CFBundlePackageType": "APPL",
-        "NSHighResolutionCapable": true, "LSEnvironment": ["HOME": home.path],
+        "NSHighResolutionCapable": true, "LSEnvironment": ["PDFROND_DATA": data.path],
     ]
     let list = try PropertyListSerialization.data(fromPropertyList: about, format: .xml, options: 0)
     try list.write(to: bundle.appendingPathComponent("Contents/Info.plist"))
@@ -138,7 +140,7 @@ key("q")
 check("Cmd Q quits", wait { app() == nil })
 
 // A crash, as the app gets no chance to do anything.
-let copies = home.appendingPathComponent("Library/Application Support/pdfrond/recovery")
+let copies = data.appendingPathComponent("recovery")
 func hasCopy() -> Bool {
     let all = files.enumerator(atPath: copies.path)?.allObjects as? [String] ?? []
     return all.contains { $0.hasSuffix(".pdf") }
@@ -149,7 +151,8 @@ _ = wait(30, for: hasWindow)
 pause(2)
 app()?.activate(options: .activateIgnoringOtherApps)
 pause(1)
-check("keeps no copy without changes", !hasCopy())
+// Its folder is there from the start, so this also says whether it is the right one.
+check("keeps no copy without changes", files.fileExists(atPath: copies.path) && !hasCopy())
 key("]")
 check("keeps a copy of changes", wait(20) { hasCopy() })
 app()?.forceTerminate()

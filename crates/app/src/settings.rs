@@ -166,6 +166,10 @@ mod store {
 
     pub fn path() -> Option<PathBuf> {
         let var = |name| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
+        // For tests, which have to leave what the user has alone. macOS does not let them choose another home folder.
+        if let Some(folder) = var("PDFROND_DATA") {
+            return Some(folder.join("settings"));
+        }
         let folder = if cfg!(target_os = "windows") {
             var("APPDATA")
         } else if cfg!(target_os = "macos") {
