@@ -180,7 +180,10 @@ impl Viewer {
             if self.group.deep
                 && let Some(items) = self.items(page)
             {
-                let under: Vec<_> = items.list.iter().filter(|i| touches(i.rect, area)).collect();
+                // A frame around what is wanted, or a line that goes past, is not meant.
+                let within = |r: [f32; 4]| r[0] >= area[0] && r[1] >= area[1] && r[2] <= area[2] && r[3] <= area[3];
+                let is_in = |i: &&pdfrond_pdf::Item| if i.kind == pdfrond_pdf::ItemKind::Shape { within(i.rect) } else { touches(i.rect, area) };
+                let under: Vec<_> = items.list.iter().filter(is_in).collect();
                 let mut steps: Vec<usize> = under.iter().flat_map(|i| i.lines.iter().flat_map(|l| l.1.iter().copied())).collect();
                 steps.sort();
                 steps.dedup();

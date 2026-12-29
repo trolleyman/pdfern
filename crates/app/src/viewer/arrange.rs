@@ -1,4 +1,4 @@
-//! Moving the text and pictures that are part of a page.
+//! Moving the text, pictures and shapes that are part of a page.
 use super::markup::{Spot, Tool, resize};
 use super::*;
 use pdfrond_pdf::{Annotation, ItemKind, Items, Kind, Rework, Shape};
@@ -30,6 +30,8 @@ pub(super) struct Arrange {
     action: Option<Action>,
     /// Where it is while it is being dragged.
     now: Option<Shape>,
+    /// The page that is on, if it is another one than before.
+    away: Option<usize>,
 }
 
 impl Arrange {
@@ -57,7 +59,7 @@ fn as_annotation(c: &Chosen, shape: Shape) -> Annotation {
     let edge = |f: fn(f32, f32) -> f32, get: fn(&Spot) -> f32| corners.iter().map(get).reduce(f).unwrap_or(0.0);
     Annotation {
         id: 0,
-        kind: if c.kind == ItemKind::Picture { Kind::Picture } else { Kind::Other },
+        kind: if c.kind == ItemKind::Text { Kind::Other } else { Kind::Picture },
         rect: [edge(f32::min, |p| p.0), edge(f32::min, |p| p.1), edge(f32::max, |p| p.0), edge(f32::max, |p| p.1)],
         parts: vec![],
         shape,
@@ -71,7 +73,8 @@ fn as_annotation(c: &Chosen, shape: Shape) -> Annotation {
         opacity: 1.0,
         fill: None,
         round: 0.0,
-        locked: c.kind == ItemKind::Text,
+        // Handles would only be in the way on a thin line.
+        locked: c.kind == ItemKind::Text || shape.size.0.min(shape.size.1) < 4.0,
         fixed_text: true,
     }
 }
@@ -86,11 +89,13 @@ impl Viewer {
         self.arrange.items.entry(page).or_insert_with(|| document.items(page).ok().map(Arc::new)).clone()
     }
 
-    /// What is under a point: the smallest thing, as pictures are often behind text. A line of text, or all of its paragraph.
+    /// What is under a point: the smallest thing, as pictures and areas are often behind text. A line of text, or all of its paragraph.
     fn item_at(&mut self, page: usize, at: Spot, line: bool) -> Option<Chosen> {
         let items = self.items(page)?;
         let area = |r: [f32; 4]| (r[2] - r[0]) * (r[3] - r[1]);
-        let under = items.list.iter().filter(|i| holds(i.rect, at) && (i.kind == ItemKind::Text || i.shape.contains(at)));
+        let near = 3.0 / self.zoom;
+        let is_at = |i: &pdfrond_pdf::Item| if i.kind == ItemKind::Shape { i.is_at(at, near) } else { holds(i.rect, at) && i.is_at(at, 1.0) };
+        let under = items.list.iter().filter(|i| is_at(i));
         let item = under.min_by(|a, b| area(a.rect).total_cmp(&area(b.rect)))?;
         if line
             && item.kind == ItemKind::Text
@@ -103,8 +108,8 @@ impl Viewer {
     }
 
     pub(super) fn arrange_down(&mut self, page: usize, at: Spot, clicks: usize, cx: &mut Context<Self>) {
-        self.arrange.now = None;
-        if let Some(chosen) = self.arrange.chosen.clone().filter(|c| clicks == 1 && c.kind == ItemKind::Picture) {
+        (self.arrange.now, self.arrange.away) = (None, None);
+        if let Some(chosen) = self.arrange.chosen.clone().filter(|c| clicks == 1 && c.kind != ItemKind::Text) {
             let a = as_annotation(&chosen, chosen.shape);
             let held = self.held_part(chosen.page, &a);
             if let Some(part) = held {
@@ -131,11 +136,14 @@ impl Viewer {
                 if self.arrange.now.is_none() && dx.hypot(dy) * self.zoom < 3.0 {
                     return;
                 }
+                if self.arrange_away(&chosen, *from, cx) {
+                    return;
+                }
                 // Its middle stays on the page.
                 let (w, h) = self.sizes[chosen.page];
                 Shape { center: ((old.center.0 + dx).clamp(0.0, w), (old.center.1 + dy).clamp(0.0, h)), ..old }
             }
-            Some(Action::Resize(side)) => resize(&old, *side, p, true, 8.0 / self.zoom),
+            Some(Action::Resize(side)) => resize(&old, *side, p, chosen.kind == ItemKind::Picture, 8.0 / self.zoom),
             Some(Action::Turn) => Shape { angle: markup::turned_to(&old, p), ..old },
             None => return,
         };
@@ -158,18 +166,57 @@ impl Viewer {
         }
     }
 
+    /// Takes what is dragged to another page if the mouse is on one. Whether it is on another page now.
+    fn arrange_away(&mut self, chosen: &Chosen, from: Spot, cx: &mut Context<Self>) -> bool {
+        let (page, x, y) = self.point_on_page(self.mouse);
+        let (w, h) = self.sizes[page];
+        if !(0.0..=w).contains(&x) || !(0.0..=h).contains(&y) {
+            // Between two pages it stays where it is.
+            return self.arrange.away.is_some();
+        }
+        if page == chosen.page {
+            self.arrange.away = None;
+            return false;
+        }
+        let old = chosen.shape.center;
+        let center = ((old.0 - from.0 + x).clamp(0.0, w), (old.1 - from.1 + y).clamp(0.0, h));
+        let by = (center.0 - old.0, center.1 - old.1);
+        let (Some(base), Some(items), Some(there)) = (self.base(), self.items(chosen.page), self.items(page)) else { return true };
+        let moved = base.transfer_items(chosen.page, &items, &chosen.steps, page, &there, by).and_then(|new| {
+            let mut marks = if chosen.kind == ItemKind::Text { group::marks_on(&base, chosen.page, &[chosen.rect]) } else { vec![] };
+            // From the last one, as those after one that goes get other numbers.
+            marks.sort_by(|a, b| b.cmp(a));
+            let all = base.annotations(chosen.page);
+            marks.into_iter().filter_map(|id| all.iter().find(|a| a.id == id)).try_fold(new, |new, a| {
+                let at = middle(a.rect);
+                Ok(new.transfer(chosen.page, a.id, page, (at.0 + by.0, at.1 + by.1))?.0)
+            })
+        });
+        match moved {
+            Ok(new) => {
+                self.arrange.away = Some(page);
+                self.arrange.now = Some(Shape { center, ..chosen.shape });
+                self.preview(new, cx);
+            }
+            Err(e) => self.say(format!("Could not move this: {}", e.0), cx),
+        }
+        true
+    }
+
     pub(super) fn arrange_up(&mut self, cx: &mut Context<Self>) {
         self.arrange.action = None;
         let Some(now) = self.arrange.now.take() else { return };
-        let before = self.arrange.chosen.take().and_then(|c| Some((self.items(c.page)?, c)));
+        let away = self.arrange.away.take();
+        let before = self.arrange.chosen.take().and_then(|c| Some((self.items(away.unwrap_or(c.page))?, c)));
         self.settle(cx);
         self.arrange.forget();
         // It has other operators now.
         let Some((items, old)) = before else { return };
-        self.arrange.chosen = self.items(old.page).and_then(|new| {
-            let (steps, rect) = items.follow(&old.steps, &new)?;
-            let shape = if old.kind == ItemKind::Picture { now } else { Shape::new(rect) };
-            Some(Chosen { steps, rect, shape, ..old })
+        let page = away.unwrap_or(old.page);
+        self.arrange.chosen = self.items(page).and_then(|new| {
+            let (steps, rect) = if away.is_some() { new.added(&items)? } else { items.follow(&old.steps, &new)? };
+            let shape = if old.kind == ItemKind::Text { Shape::new(rect) } else { now };
+            Some(Chosen { page, steps, rect, shape, ..old })
         });
         cx.notify();
     }
@@ -221,7 +268,7 @@ impl Viewer {
     /// Lets go of what is chosen. Whether there was something.
     pub(super) fn arrange_release(&mut self) -> bool {
         self.arrange.action = None;
-        self.arrange.now = None;
+        (self.arrange.now, self.arrange.away) = (None, None);
         self.arrange.chosen.take().is_some()
     }
 
@@ -245,7 +292,7 @@ impl Viewer {
                 out.push(markup::lines(move |at| vec![around.map(at).to_vec()], 1.0, t.accent.opacity(0.6)));
             }
         }
-        if let Some(chosen) = self.arrange.chosen.clone().filter(|c| c.page == page) {
+        if let Some(chosen) = self.arrange.chosen.clone().filter(|c| self.arrange.away.unwrap_or(c.page) == page) {
             let a = as_annotation(&chosen, self.arrange.now.unwrap_or(chosen.shape));
             out.extend(self.draw_frame(&a, t));
         }

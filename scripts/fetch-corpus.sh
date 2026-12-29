@@ -137,7 +137,7 @@ slides-apache-talk          pptx/2411-Performance_Up.pptx
 slides-tables-and-charts    pptx/LIBRE_OFFICE-100610-0.pptx
 slides-diagram              pptx/smartart-simple.pptx
 slides-bit-of-everything    pptx/slides-1.pptx
-document-with-photos        docx/saut_page.docx
+document-with-photos        docx/bug59058.docx
 document-pictures           docx/VariousPictures.docx
 document-footnotes          docx/form_footnotes.docx
 document-drawing            docx/drawing.docx

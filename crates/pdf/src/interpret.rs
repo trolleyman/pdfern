@@ -138,6 +138,31 @@ pub struct Step {
     pub start: usize,
     pub end: usize,
     pub kind: StepKind,
+    /// The operator itself. Longer ones than this do not exist.
+    pub op: [u8; 3],
+    /// The name among its operands, if it has one.
+    pub name: Option<Arc<str>>,
+}
+
+impl Step {
+    pub fn op(&self) -> &[u8] {
+        let length = self.op.iter().position(|b| *b == 0).unwrap_or(3);
+        &self.op[..length]
+    }
+}
+
+/// Lines or an area that the page draws.
+pub struct Drawn {
+    /// The operator with which its path begins.
+    pub from: usize,
+    pub ctm: Transform,
+    /// Its lines on the displayed page, with curves as many short ones.
+    pub lines: Vec<Vec<(f32, f32)>>,
+    pub filled: bool,
+    /// How wide its lines are, or 0 without any.
+    pub width: f32,
+    /// The part of the page where it can be seen.
+    pub clip: [f32; 4],
 }
 
 pub enum StepKind {
@@ -161,8 +186,10 @@ pub enum StepKind {
     },
     /// An image or a form, which fills this box.
     Picture { ctm: Transform, bbox: [f32; 4] },
-    /// Lines, areas and shadings.
-    Paint,
+    /// Lines, areas and shadings. With what is drawn, unless it can not be told apart from the rest of the page.
+    Paint(Option<Box<Drawn>>),
+    /// Part of a path.
+    Path,
     Other,
 }
 
@@ -173,6 +200,7 @@ pub struct Interpreter<'a> {
     pub text: Option<Vec<TextChar>>,
     /// The operators of the page itself, if they are wanted.
     pub steps: Option<Vec<Step>>,
+    traced_points: usize,
     pub show: crate::Show,
     pub warnings: BTreeSet<String>,
     size: (u32, u32),
@@ -251,6 +279,40 @@ fn is_rect(path: &Path) -> bool {
     corners == 4 || corners == 5
 }
 
+/// Maps have millions of points, of which nobody wants to move a single line.
+const MOST_POINTS: usize = 400_000;
+
+/// The lines of a path after a transform, with curves as short ones.
+fn flat(path: &Path, t: Transform) -> Vec<Vec<(f32, f32)>> {
+    let mut all: Vec<Vec<(f32, f32)>> = vec![];
+    let at = |p: Point| map(t, p.x, p.y);
+    for segment in path.segments() {
+        if let PathSegment::MoveTo(p) = segment {
+            all.push(vec![at(p)]);
+            continue;
+        }
+        let Some(line) = all.last_mut() else { continue };
+        let from = line[line.len() - 1];
+        let mut curve = |a: (f32, f32), b: (f32, f32), c: (f32, f32)| {
+            line.extend((1..=8).map(|i| {
+                let (s, r) = (i as f32 / 8.0, 1.0 - i as f32 / 8.0);
+                let mix = |p: f32, a: f32, b: f32, c: f32| r * r * r * p + 3.0 * r * r * s * a + 3.0 * r * s * s * b + s * s * s * c;
+                (mix(from.0, a.0, b.0, c.0), mix(from.1, a.1, b.1, c.1))
+            }));
+        };
+        match segment {
+            PathSegment::LineTo(p) => line.push(at(p)),
+            PathSegment::QuadTo(a, b) => curve(at(a), at(a), at(b)),
+            PathSegment::CubicTo(a, b, c) => curve(at(a), at(b), at(c)),
+            PathSegment::Close => line.push(line[0]),
+            PathSegment::MoveTo(_) => {}
+        }
+    }
+    // Rectangles leave the pen at their start.
+    all.retain(|l| l.len() > 1);
+    all
+}
+
 fn blend_mode(name: &str) -> BlendMode {
     match name {
         "Multiply" => BlendMode::Multiply,
@@ -307,6 +369,7 @@ impl<'a> Interpreter<'a> {
             canvas: None,
             text: None,
             steps: None,
+            traced_points: 0,
             show: crate::Show::All,
             warnings: BTreeSet::new(),
             size,
@@ -1121,7 +1184,10 @@ impl<'a> Interpreter<'a> {
             if traced {
                 let kind = self.step(op, &operands, tm, line, marks.contains(&true), &named);
                 if let Some(steps) = &mut self.steps {
-                    steps.push(Step { start, end: start, kind });
+                    let mut short = [0; 3];
+                    short.iter_mut().zip(op).for_each(|(a, b)| *a = *b);
+                    let name = operands.iter().rev().find_map(|o| if let Object::Name(n) = o { Some(n.clone()) } else { None });
+                    steps.push(Step { start, end: start, kind, op: short, name });
                 }
             }
             self.operators += 1;
@@ -1220,6 +1286,9 @@ impl<'a> Interpreter<'a> {
                             let stroke = self.stroke_style();
                             self.paint(path, ctm, rule, Some(&stroke));
                         }
+                    }
+                    if let (true, Some(path), false, None) = (traced, &finished, hidden || op == b"n", pending_clip) {
+                        self.trace_path(path, ctm, op);
                     }
                     if let Some(rule) = pending_clip.take() {
                         match finished {
@@ -1376,6 +1445,28 @@ impl<'a> Interpreter<'a> {
         self.stack.truncate(floor);
     }
 
+    /// Remembers what the last operator draws.
+    fn trace_path(&mut self, path: &Path, ctm: Transform, op: &[u8]) {
+        let Some(steps) = self.steps.as_mut() else { return };
+        let last = steps.len() - 1;
+        let from = last - steps[..last].iter().rev().take_while(|s| matches!(s.kind, StepKind::Path)).count();
+        // Something else in between would be in the way of moving it.
+        if from == last || self.traced_points > MOST_POINTS {
+            return;
+        }
+        let lines = flat(path, ctm);
+        self.traced_points += lines.iter().map(Vec::len).sum::<usize>();
+        let filled = matches!(op[0], b'f' | b'F' | b'B' | b'b');
+        let drawn = matches!(op[0], b'S' | b's' | b'B' | b'b');
+        let scale = (ctm.sx * ctm.sy - ctm.kx * ctm.ky).abs().sqrt();
+        let width = if drawn { (self.state.width * scale).max(0.3) } else { 0.0 };
+        // What nobody can see is not to be found either.
+        let seen = filled && self.state.fill_alpha > 0.0 || drawn && self.state.stroke_alpha > 0.0;
+        if seen {
+            steps[last].kind = StepKind::Paint(Some(Box::new(Drawn { from, ctm, lines, filled, width, clip: self.state.clip.rect })));
+        }
+    }
+
     /// Now it is known how far the last operator reached.
     fn end_step(&mut self, end: usize) {
         let count = self.text.as_ref().map_or(0, Vec::len);
@@ -1424,7 +1515,8 @@ impl<'a> Interpreter<'a> {
                 let inner = matrix(&self.file.numbers(stream.dict.raw("Matrix")));
                 StepKind::Picture { ctm, bbox: bounds(inner, [a.min(c), b.min(d), a.max(c), b.max(d)]) }
             }
-            b"f" | b"F" | b"f*" | b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*" | b"sh" => StepKind::Paint,
+            b"f" | b"F" | b"f*" | b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*" | b"sh" => StepKind::Paint(None),
+            b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re" => StepKind::Path,
             _ => StepKind::Other,
         }
     }

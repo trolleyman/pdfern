@@ -16,7 +16,7 @@ struct Style<'a> {
     numbers: Option<&'a HashMap<u32, u32>>,
 }
 
-fn write_name(out: &mut Vec<u8>, name: &str) {
+pub(crate) fn write_name(out: &mut Vec<u8>, name: &str) {
     out.push(b'/');
     for byte in name.chars().map(|c| c as u32 as u8) {
         if byte <= b' ' || byte > b'~' || byte == b'#' || is_delim(byte) {

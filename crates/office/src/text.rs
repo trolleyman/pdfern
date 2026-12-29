@@ -97,12 +97,6 @@ pub struct Line {
     pub width: f32,
 }
 
-impl Laid {
-    pub fn height(&self) -> f32 {
-        self.lines.iter().map(|l| l.height).sum()
-    }
-}
-
 /// Fonts that have signs such as boxes to tick, arrows and stars. Parley does not look for one that has them by itself.
 const SIGNS: &[&str] = &[
     "Segoe UI Symbol",

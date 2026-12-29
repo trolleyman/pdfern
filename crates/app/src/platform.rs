@@ -35,6 +35,12 @@ pub struct Saved {
     pub stamp: Option<Stamp>,
 }
 
+/// Shows the file chooser for a single file.
+pub fn choose(files: Files, window: &Window, cx: &App) -> Task<Result<Option<Chosen>, SharedString>> {
+    let chosen = choose_some(files, false, window, cx);
+    cx.spawn(async move |_| Ok(chosen.await?.into_iter().next()))
+}
+
 #[cfg(not(target_family = "wasm"))]
 mod desktop {
     use super::*;
@@ -62,7 +68,7 @@ mod desktop {
 
     /// Shows the file chooser, in the folder of the last file. GPUI's own can not be told the folder.
     #[cfg(target_os = "linux")]
-    pub fn choose(files: Files, window: &Window, cx: &App) -> Task<Result<Option<Chosen>, SharedString>> {
+    pub fn choose_some(files: Files, several: bool, window: &Window, cx: &App) -> Task<Result<Vec<Chosen>, SharedString>> {
         use ashpd::desktop::file_chooser::{FileFilter, OpenFileRequest};
         use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
         let handle = HasWindowHandle::window_handle(window).map(|w| w.as_raw());
@@ -99,6 +105,7 @@ mod desktop {
                 let request = OpenFileRequest::default()
                     .identifier(parent)
                     .modal(true)
+                    .multiple(several)
                     .title("Open")
                     .accept_label("Open")
                     .current_folder::<PathBuf>(folder)?
@@ -109,41 +116,36 @@ mod desktop {
             };
             let chosen = match shown.await {
                 Ok(chosen) => chosen,
-                Err(ashpd::Error::Response(_)) => return Ok(None),
+                Err(ashpd::Error::Response(_)) => return Ok(vec![]),
                 Err(e) => return Err(format!("Could not show the file chooser: {e}").into()),
             };
-            let path = chosen.uris().first().and_then(|uri| url::Url::parse(uri.as_str()).ok()?.to_file_path().ok());
-            let Some(path) = path else { return Ok(None) };
-            background.spawn(async move { read(&path) }).await.map(Some)
+            let paths = chosen.uris().iter().filter_map(|uri| url::Url::parse(uri.as_str()).ok()?.to_file_path().ok());
+            let paths: Vec<PathBuf> = paths.collect();
+            background.spawn(async move { paths.iter().map(|p| read(p)).collect() }).await
         })
     }
 
     /// The same on macOS, which remembers the folder by itself.
     #[cfg(target_os = "macos")]
-    pub fn choose(files: Files, _: &Window, cx: &App) -> Task<Result<Option<Chosen>, SharedString>> {
+    pub fn choose_some(files: Files, several: bool, _: &Window, cx: &App) -> Task<Result<Vec<Chosen>, SharedString>> {
         let types: Vec<&str> = match files {
             Files::Documents => PICTURES.into_iter().chain(OFFICE).chain(["pdf"]).collect(),
             Files::Pictures => PICTURES.to_vec(),
             Files::Certificates => vec!["p12", "pfx"],
         };
-        let path = crate::macos::choose(&types);
-        cx.background_executor().spawn(async move {
-            match path.await {
-                Ok(Some(path)) => read(&path).map(Some),
-                _ => Ok(None),
-            }
-        })
+        let paths = crate::macos::choose(&types, several);
+        cx.background_executor().spawn(async move { paths.await.unwrap_or_default().iter().map(|p| read(p)).collect() })
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    pub fn choose(_files: Files, _: &Window, cx: &App) -> Task<Result<Option<Chosen>, SharedString>> {
-        let options = gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Open".into()) };
+    pub fn choose_some(_files: Files, several: bool, _: &Window, cx: &App) -> Task<Result<Vec<Chosen>, SharedString>> {
+        let options = gpui::PathPromptOptions { files: true, directories: false, multiple: several, prompt: Some("Open".into()) };
         let paths = cx.prompt_for_paths(options);
         cx.background_executor().spawn(async move {
             match paths.await {
-                Ok(Ok(Some(paths))) => paths.first().map(|p| read(p)).transpose(),
+                Ok(Ok(Some(paths))) => paths.iter().map(|p| read(p)).collect(),
                 Ok(Err(e)) => Err(format!("Could not show the file chooser: {e}").into()),
-                _ => Ok(None),
+                _ => Ok(vec![]),
             }
         })
     }
@@ -345,17 +347,19 @@ mod web {
     use wasm_bindgen_futures::JsFuture;
 
     #[wasm_bindgen(inline_js = r#"
-        export function choose_file(accept) {
+        export function choose_files(accept, several) {
             return new Promise((resolve) => {
                 const input = document.createElement("input");
                 input.type = "file";
                 input.accept = accept;
+                input.multiple = several;
                 input.style.display = "none";
                 document.body.append(input);
                 const done = async () => {
-                    const file = input.files[0];
+                    const files = [...input.files];
                     input.remove();
-                    resolve(file ? [file.name, new Uint8Array(await file.arrayBuffer())] : null);
+                    const read = async (file) => [file.name, new Uint8Array(await file.arrayBuffer())];
+                    resolve(await Promise.all(files.map(read)));
                 };
                 input.addEventListener("change", done);
                 input.addEventListener("cancel", done);
@@ -451,7 +455,7 @@ mod web {
         }
     "#)]
     extern "C" {
-        fn choose_file(accept: &str) -> js_sys::Promise;
+        fn choose_files(accept: &str, several: bool) -> js_sys::Promise;
         fn print_pdf(data: &[u8]);
         fn save_file(name: &str, data: &[u8]);
         #[wasm_bindgen(js_name = open_tab)]
@@ -471,21 +475,22 @@ mod web {
         show_tab();
     }
 
-    pub fn choose(files: Files, _: &Window, cx: &App) -> Task<Result<Option<Chosen>, SharedString>> {
+    pub fn choose_some(files: Files, several: bool, _: &Window, cx: &App) -> Task<Result<Vec<Chosen>, SharedString>> {
         let pictures = PICTURES.map(|p| format!(".{p}")).join(",");
-        let promise = choose_file(&match files {
+        let accept = match files {
             Files::Pictures => pictures,
             Files::Documents => format!("application/pdf,.pdf,{},{pictures}", OFFICE.map(|o| format!(".{o}")).join(",")),
             Files::Certificates => ".p12,.pfx".into(),
-        });
+        };
+        let promise = choose_files(&accept, several);
         cx.foreground_executor().spawn(async move {
             let Ok(value) = JsFuture::from(promise).await else { return Err("Could not read the file".into()) };
-            if value.is_null() {
-                return Ok(None);
-            }
-            let pair: js_sys::Array = value.unchecked_into();
-            let data = js_sys::Uint8Array::new(&pair.get(1)).to_vec();
-            Ok(Some(Chosen { name: pair.get(0).as_string().unwrap_or_default(), path: None, data, stamp: None }))
+            let files = value.unchecked_into::<js_sys::Array>().to_vec().into_iter().map(|file| {
+                let pair: js_sys::Array = file.unchecked_into();
+                let data = js_sys::Uint8Array::new(&pair.get(1)).to_vec();
+                Chosen { name: pair.get(0).as_string().unwrap_or_default(), path: None, data, stamp: None }
+            });
+            Ok(files.collect())
         })
     }
 

@@ -626,14 +626,13 @@ impl Viewer {
         }
     }
 
-    /// Asks for a file, whose pages go before the page `at`.
+    /// Asks for files, whose pages go before the page `at`.
     fn add_pages(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let chosen = platform::choose(platform::Files::Documents, window, cx);
+        let chosen = platform::choose_some(platform::Files::Documents, true, window, cx);
         cx.spawn(async move |this, cx| {
             let chosen = chosen.await;
             let _ = this.update(cx, |this, cx| match chosen {
-                Ok(Some(file)) => this.insert(file, at, cx),
-                Ok(None) => {}
+                Ok(files) => this.insert_all(files, at, cx),
                 Err(e) => this.say(e, cx),
             });
         })
@@ -641,35 +640,59 @@ impl Viewer {
     }
 
     pub(super) fn insert(&mut self, file: Chosen, at: usize, cx: &mut Context<Self>) {
+        self.insert_all(vec![file], at, cx);
+    }
+
+    /// Adds the pages of files, one after the other, as one step to undo.
+    pub(super) fn insert_all(&mut self, files: Vec<Chosen>, at: usize, cx: &mut Context<Self>) {
+        if files.is_empty() {
+            return;
+        }
         let executor = cx.background_executor().clone();
         let opened = async move {
-            crate::open::prepare(&file.data).await;
-            let document = executor.spawn(async move { crate::open::document(file.data, "", markup::read_picture).map(|o| o.0) });
-            (file.name, document.await)
+            let mut all = vec![];
+            for file in files {
+                crate::open::prepare(&file.data).await;
+                let document = executor.spawn(async move { crate::open::document(file.data, "", markup::read_picture).map(|o| o.0) });
+                all.push((file.name, document.await));
+            }
+            all
         };
         let shown = self.versions.file();
         // Pages can move while the file is read.
         let from = self.document.clone();
         cx.spawn(async move |this, cx| {
-            let (name, opened) = opened.await;
+            let opened = opened.await;
             let _ = this.update(cx, |this, cx| {
                 if !Arc::ptr_eq(&shown, &this.versions.file()) {
                     return;
                 }
-                let other = match opened {
-                    Ok(other) => other,
-                    Err(e) if e.needs_password() => {
-                        return this.say(format!("{name} needs a password, so it can't be added."), cx);
+                let (mut others, mut problems) = (vec![], vec![]);
+                for (name, opened) in opened {
+                    match opened {
+                        Ok(other) => others.push(other),
+                        Err(e) if e.needs_password() => problems.push(format!("{name} needs a password, so it can't be added")),
+                        Err(e) => problems.push(format!("Could not open {name}: {}", e.0)),
                     }
-                    Err(e) => return this.say(format!("Could not open {name}: {}", e.0), cx),
-                };
+                }
+                if !problems.is_empty() {
+                    this.say(problems.join(". "), cx);
+                }
+                if others.is_empty() {
+                    return;
+                }
                 this.finish_markup(cx);
                 let Some(document) = this.document.clone() else { return };
                 let came = from.map(|from| document.pages_from(&from)).unwrap_or_default();
                 let place = |was: usize| came.iter().position(|c| *c == Some(was));
                 let at = place(at).or_else(|| Some(place(at.checked_sub(1)?)? + 1)).unwrap_or(at).min(document.page_count());
-                if this.change_pages(document.insert_pages(&other, at), cx) {
-                    this.picked.pages = (at..at + other.page_count()).collect();
+                let count: usize = others.iter().map(Document::page_count).sum();
+                // Each goes before those that were added already, so the last one is first.
+                let mut others = others.iter().rev();
+                let first = others.next().map(|other| document.insert_pages(other, at));
+                let Some(new) = first.map(|new| others.try_fold(new?, |new, other| new.insert_pages(other, at))) else { return };
+                if this.change_pages(new, cx) {
+                    this.picked.pages = (at..at + count).collect();
                     this.picked.anchor = at;
                     this.go_to(at, cx);
                 }
@@ -684,7 +707,7 @@ impl Viewer {
     pub(super) fn draw_add(&self, t: Theme, cx: &mut Context<Self>) -> Div {
         let glide = self.glide_of(self.sizes.len()).1;
         div().absolute().top(px(self.thumb_top(self.sizes.len()) + 10.0 + glide)).left_0().w_full().flex().justify_center().child(
-            icon_button("plus", "Add file", Look::Normal, t).on_click(cx.listener(|this, _, window, cx| {
+            icon_button("plus", "Add files", Look::Normal, t).on_click(cx.listener(|this, _, window, cx| {
                 this.add_pages(usize::MAX, window, cx);
             })),
         ).child(

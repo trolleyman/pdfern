@@ -116,6 +116,21 @@ const MAX_PIXELS: f32 = 12e6;
 /// Renders to run at once. On the web they run on the main thread, one between frames.
 const JOBS: usize = if cfg!(target_family = "wasm") { 1 } else { 4 };
 
+/// Three dots, for a page that takes long to draw.
+fn waiting(id: impl Into<ElementId>, size: f32) -> Stateful<Div> {
+    let dot = || div().size(px(size)).rounded_full().bg(rgb(0x9a9a9a));
+    div().id(id).flex().gap(px(size)).children([dot(), dot(), dot()])
+}
+
+/// Most pages are there before this shows anything, so that nothing flashes up.
+fn fade(sign: Stateful<Div>) -> impl IntoElement {
+    let seconds = std::time::Duration::from_secs_f32;
+    let steps = vec![Animation::new(seconds(0.6)), Animation::new(seconds(1.4)).repeat()];
+    sign.with_animations("fade", steps, |sign, step, at| {
+        sign.opacity(if step == 0 { 0.0 } else { 0.9 * (1.0 - (2.0 * at - 1.0).abs()) })
+    })
+}
+
 /// How many pictures the graphics card had no room for so far.
 fn refused() -> u64 {
     #[cfg(target_os = "linux")]
@@ -1231,6 +1246,14 @@ impl Viewer {
             let ready = |p: &usize| self.thumbs.get(p).is_some_and(|b| b.scale == self.thumb_scale(*p) && b.edit == self.edit_of(*p));
             jobs.extend(self.thumb_range.clone().filter(|p| *p < self.sizes.len() && !ready(p) && (self.thumbs.len() < 40 || !self.is_held(*p))).map(Job::Thumb));
         }
+        // Something blurred is there sooner than nothing. Drawing one after the other, it would only hold up the page.
+        if JOBS > 1 {
+            let bare = |p: &usize| !self.pages.contains_key(p) && !self.replaced.contains_key(p) && !self.thumbs.contains_key(p);
+            let at = jobs.iter().take_while(|j| matches!(j, Job::Page(_))).count().min(1);
+            let early: Vec<Job> = visible.clone().filter(bare).map(Job::Thumb).collect();
+            jobs.retain(|j| !early.contains(j));
+            jobs.splice(at..at, early);
+        }
         let next = visible.end..(visible.end + 2).min(self.sizes.len());
         let before = visible.start.saturating_sub(1)..visible.start;
         jobs.extend(next.chain(before).filter(|p| !page_ready(*p)).map(Job::Page));
@@ -2109,6 +2132,12 @@ impl Viewer {
         // Until the page is drawn, or if the graphics card has no room for it, its thumbnail is better than nothing.
         let below = self.replaced.get_mut(&page).map(|r| &mut r.0).or_else(|| self.thumbs.get_mut(&page)).map(bitmap);
         let whole = self.pages.get_mut(&page).map(bitmap);
+        // In the middle of what is in view of it.
+        let bare = below.is_none() && whole.is_none();
+        let sign = (bare && !self.failed.contains(&Job::Page(page))).then(|| {
+            let side = |start: f32, size: f32, view: f32| ((-start).max(0.0) + (view - start).min(size)) / 2.0;
+            waiting(("waiting", page), 7.0).absolute().left(px(side(left, w, self.view.0) - 25.0)).top(px(side(top, h, self.view.1) - 4.0))
+        });
         // One of an older version may only cover a part.
         let detail = self.details.get_mut(&page).map(bitmap);
         let float = self.float.as_ref().filter(|_| self.floats_on(page)).and_then(|f| f.draw(zoom, pixels));
@@ -2126,7 +2155,7 @@ impl Viewer {
             .h(px(h))
             .bg(white())
             .shadow_md()
-            .child(div().absolute().size_full().overflow_hidden().children(below).children(whole).children(detail).children(float)
+            .child(div().absolute().size_full().overflow_hidden().children(below).children(whole).children(sign.map(fade)).children(detail).children(float)
             .children(above).children(fields).children(marks))
             .children(markup)
     }
@@ -2155,6 +2184,8 @@ impl Viewer {
                 b.used = clock;
                 img(b.image.clone()).size_full().object_fit(ObjectFit::Fill)
             });
+            let sign = (image.is_none() && !self.failed.contains(&Job::Thumb(page)))
+                .then(|| fade(waiting(("waiting-thumb", page), 3.0).absolute().size_full().items_center().justify_center()));
             div()
                 .id(page)
                 .absolute()
@@ -2187,6 +2218,7 @@ impl Viewer {
                             }])
                         })
                         .children(image)
+                        .children(sign)
                         .children(found.get(&page).map(|count| {
                             // How often what is searched for is on it.
                             let badge = div().absolute().top(px(-5.0)).right(px(-5.0)).min_w(px(16.0)).h(px(16.0)).px(px(4.0));

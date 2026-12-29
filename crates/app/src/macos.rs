@@ -120,7 +120,7 @@ fn string(text: &str) -> Retained<AnyObject> {
 }
 
 /// Shows the file chooser for files with these endings. GPUI's own shows all of them.
-pub fn choose(types: &[&'static str]) -> oneshot::Receiver<Option<PathBuf>> {
+pub fn choose(types: &[&'static str], several: bool) -> oneshot::Receiver<Vec<PathBuf>> {
     let (send, receive) = oneshot::channel();
     let types = types.to_vec();
     dispatch2::DispatchQueue::main().exec_async(move || {
@@ -133,18 +133,24 @@ pub fn choose(types: &[&'static str]) -> oneshot::Receiver<Option<PathBuf>> {
                 let _: () = msg_send![&*all, addObject: &*string(name)];
             }
             let _: () = msg_send![&*panel, setAllowedFileTypes: &*all];
+            let _: () = msg_send![&*panel, setAllowsMultipleSelection: several];
             let send = Cell::new(Some(send));
             let shown = panel.clone();
             let done = RcBlock::new(move |answer: isize| {
-                let path = || {
-                    let url: Option<Retained<AnyObject>> = msg_send![&*shown, URL];
-                    let path: *const c_char = msg_send![&*url?, fileSystemRepresentation];
-                    use std::os::unix::ffi::OsStrExt;
-                    Some(PathBuf::from(std::ffi::OsStr::from_bytes(CStr::from_ptr(path).to_bytes())))
+                let paths = || {
+                    let urls: Retained<AnyObject> = msg_send![&*shown, URLs];
+                    let count: usize = msg_send![&*urls, count];
+                    let path = |i: usize| {
+                        let url: Retained<AnyObject> = msg_send![&*urls, objectAtIndex: i];
+                        let path: *const c_char = msg_send![&*url, fileSystemRepresentation];
+                        use std::os::unix::ffi::OsStrExt;
+                        PathBuf::from(std::ffi::OsStr::from_bytes(CStr::from_ptr(path).to_bytes()))
+                    };
+                    (0..count).map(path).collect()
                 };
                 if let Some(send) = send.take() {
                     // NSModalResponseOK.
-                    let _ = send.send(if answer == 1 { path() } else { None });
+                    let _ = send.send(if answer == 1 { paths() } else { vec![] });
                 }
             });
             let _: () = msg_send![&*panel, beginWithCompletionHandler: &*done];

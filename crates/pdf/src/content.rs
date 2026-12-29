@@ -1,20 +1,23 @@
-//! Changing what a page itself draws: moving, resizing, turning and removing its text and pictures.
+//! Changing what a page itself draws: moving, resizing, turning and removing its text, pictures and shapes, and taking them to other pages.
 //! This rewrites only the operators involved, and leaves the rest of the page's content as it is.
 use crate::annotate::{Shape, apply, bounds, compressed};
 use crate::interpret::{self, Step, StepKind};
-use crate::object::{Dict, Object};
+use crate::object::{Dict, Object, Stream};
 use crate::{Document, Error, TextChar, page_transform};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
+use std::sync::Arc;
 use tiny_skia::Transform;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ItemKind {
     Text,
     Picture,
+    /// Lines or an area.
+    Shape,
 }
 
-/// Text or a picture that is part of the page.
+/// Something that is part of the page.
 #[derive(Clone, Debug)]
 pub struct Item {
     pub kind: ItemKind,
@@ -24,6 +27,34 @@ pub struct Item {
     pub text: String,
     /// The operators that draw it, line by line, with where each line is.
     pub lines: Vec<([f32; 4], Vec<usize>)>,
+    /// Of a shape: its lines, whether it is filled, and how wide the lines are.
+    outline: (Vec<Vec<(f32, f32)>>, bool, f32),
+}
+
+impl Item {
+    /// Whether it is at a point, or not further away than `reach`.
+    pub fn is_at(&self, (x, y): (f32, f32), reach: f32) -> bool {
+        let [l, t, r, b] = self.rect;
+        if x < l - reach || x > r + reach || y < t - reach || y > b + reach {
+            return false;
+        }
+        let (lines, filled, width) = &self.outline;
+        match self.kind {
+            ItemKind::Text => true,
+            ItemKind::Picture => self.shape.contains((x, y)),
+            ItemKind::Shape => {
+                let near = |a: (f32, f32), b: (f32, f32)| {
+                    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+                    let along = (((x - a.0) * dx + (y - a.1) * dy) / (dx * dx + dy * dy).max(1e-9)).clamp(0.0, 1.0);
+                    (a.0 + along * dx - x).hypot(a.1 + along * dy - y) <= width / 2.0 + reach
+                };
+                // How often a line to the left crosses it.
+                let crosses = |a: (f32, f32), b: (f32, f32)| (a.1 > y) != (b.1 > y) && x > a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0);
+                let sides = |line: &Vec<(f32, f32)>| line.windows(2).filter(|w| crosses(w[0], w[1])).count() + crosses(line[line.len() - 1], line[0]) as usize;
+                lines.iter().any(|l| l.windows(2).any(|w| near(w[0], w[1]))) || *filled && lines.iter().map(sides).sum::<usize>() % 2 == 1
+            }
+        }
+    }
 }
 
 /// What a page draws, in the order of drawing.
@@ -176,7 +207,7 @@ fn write_matrix(t: Transform) -> String {
 }
 
 impl Document {
-    /// The text and pictures that the page itself draws. Those inside of a form are one picture with it.
+    /// The text, pictures and shapes that the page itself draws. Those inside of a form are one picture with it.
     pub fn items(&self, index: usize) -> Result<Items, Error> {
         let page = self.page(index)?;
         let (w, h) = self.page_size(index);
@@ -191,6 +222,7 @@ impl Document {
         let mut list = vec![];
         let mut rects = BTreeMap::new();
         let mut unseen: Vec<(usize, [f32; 4])> = vec![];
+        let mut shapes: Vec<([f32; 4], Item)> = vec![];
         for (i, step) in steps.iter().enumerate() {
             match &step.kind {
                 StepKind::Show { chars: range, mode, .. } => {
@@ -213,7 +245,52 @@ impl Document {
                     rects.insert(i, rect);
                     let is_unit = *area == [0.0, 0.0, 1.0, 1.0];
                     let shape = shape_of(*ctm).filter(|_| is_unit).unwrap_or(Shape::new(rect));
-                    list.push(Item { kind: ItemKind::Picture, rect, shape, text: String::new(), lines: vec![(rect, vec![i])] });
+                    list.push(Item { kind: ItemKind::Picture, rect, shape, text: String::new(), lines: vec![(rect, vec![i])], outline: Default::default() });
+                }
+                StepKind::Paint(Some(drawn)) => {
+                    let outer = bounds(drawn.lines.iter().flatten().copied());
+                    // Thin lines get some size, so that they can have a frame.
+                    let more = (drawn.width / 2.0).max(0.5);
+                    let clip = drawn.clip;
+                    let rect = [outer[0] - more, outer[1] - more, outer[2] + more, outer[3] + more];
+                    let rect = [rect[0].max(clip[0]), rect[1].max(clip[1]), rect[2].min(clip[2]), rect[3].min(clip[3])];
+                    let (wide, high) = (rect[2] - rect[0], rect[3] - rect[1]);
+                    // The background of a page would be in the way of everything else.
+                    if drawn.lines.is_empty() || !rect.iter().all(|v| v.is_finite()) || wide <= 0.0 || high <= 0.0 || wide > 0.95 * w && high > 0.95 * h {
+                        continue;
+                    }
+                    rects.insert(i, rect);
+                    // An area and the line around it often come one after the other.
+                    if let Some((last, item)) = shapes.last_mut().filter(|s: &&mut ([f32; 4], Item)| (0..4).all(|k| (s.0[k] - outer[k]).abs() < 0.2)) {
+                        *last = outer;
+                        item.rect = union(item.rect, rect);
+                        item.shape = Shape::new(item.rect);
+                        item.lines[0].0 = item.rect;
+                        item.lines[0].1.push(i);
+                        item.outline.1 |= drawn.filled;
+                        item.outline.2 = item.outline.2.max(drawn.width);
+                        continue;
+                    }
+                    // The head of an arrow comes after its line, at one of its ends.
+                    let is_head = |(_, item): &&mut ([f32; 4], Item)| {
+                        let (lines, filled, width) = &item.outline;
+                        let small = (outer[2] - outer[0]).max(outer[3] - outer[1]) < 12.0 * width.max(0.5);
+                        let near = |p: &(f32, f32)| (rect[0]..=rect[2]).contains(&p.0) && (rect[1]..=rect[3]).contains(&p.1);
+                        let ends = lines.first().is_some_and(|l| l.first() != l.last() && [l.first(), l.last()].into_iter().flatten().any(near));
+                        !filled && small && ends
+                    };
+                    if let Some((all, item)) = shapes.last_mut().filter(is_head) {
+                        *all = union(*all, outer);
+                        item.rect = union(item.rect, rect);
+                        item.shape = Shape::new(item.rect);
+                        item.lines[0].0 = item.rect;
+                        item.lines[0].1.push(i);
+                        item.outline.0.extend(drawn.lines.iter().cloned());
+                        continue;
+                    }
+                    let outline = (drawn.lines.clone(), drawn.filled, drawn.width);
+                    let item = Item { kind: ItemKind::Shape, rect, shape: Shape::new(rect), text: String::new(), lines: vec![(rect, vec![i])], outline };
+                    shapes.push((outer, item));
                 }
                 _ => {}
             }
@@ -231,8 +308,9 @@ impl Document {
             let Some(rect) = block.iter().map(|l| l.rect).reduce(union) else { continue };
             let text = block.iter().map(|l| l.text.trim()).collect::<Vec<_>>().join("\n");
             let lines = block.into_iter().map(|l| (l.rect, l.steps)).collect();
-            list.push(Item { kind: ItemKind::Text, rect, shape: Shape::new(rect), text, lines });
+            list.push(Item { kind: ItemKind::Text, rect, shape: Shape::new(rect), text, lines, outline: Default::default() });
         }
+        list.extend(shapes.into_iter().map(|s| s.1));
         Ok(Items { list, data, steps, rects })
     }
 
@@ -260,32 +338,178 @@ impl Document {
     pub fn rework(&self, index: usize, items: &Items, chosen: &[usize], change: &Rework) -> Result<Document, Error> {
         let page = self.page(index)?;
         let num = page.num.ok_or_else(|| Error("this page is not an object of its own".into()))?;
-        let bad = || Error("there is no such place".into());
         let effect = effect(change);
         if let Some(t) = effect
-            && ![t.sx, t.kx, t.ky, t.sy, t.tx, t.ty].iter().all(|v| v.is_finite() && v.abs() < 1e6)
+            && !is_sound(t)
         {
-            return Err(bad());
+            return Err(Error("there is no such place".into()));
         }
-        let content = items
-            .rewritten(&chosen.iter().copied().collect(), effect)
-            .ok_or_else(|| Error("the way it is written in the file does not allow it".into()))?;
+        let mut names = Names::new(self, page.resources.dict(), page.resources.dict());
+        // Colour gradients and the like stay with the page, unless they are told where to go.
+        names.patterns = effect.and_then(|e| within(page_transform(page, 1.0), e));
+        let content = items.rewritten(&chosen.iter().copied().collect(), effect, &mut names).ok_or_else(refused)?;
         let stream = self.file.fresh_number();
         let mut new = (*page.dict).clone();
         new.0.insert("Contents".into(), Object::Ref(stream, 0));
-        Ok(self.with([(stream, compressed(Dict::default(), &content)), (num, Object::Dict(new.into()))]))
+        if names.added {
+            new.0.insert("Resources".into(), Object::Dict(names.resources().into()));
+        }
+        let own = [(stream, compressed(Dict::default(), &content)), (num, Object::Dict(new.into()))];
+        Ok(self.with(own.into_iter().chain(names.objects)))
     }
+
+    /// A version in which some of what a page draws is on another page instead, as far away as `by` from its place on the old one.
+    /// `there` is what the other page draws.
+    pub fn transfer_items(&self, from: usize, items: &Items, chosen: &[usize], to: usize, there: &Items, by: (f32, f32)) -> Result<Document, Error> {
+        let (old, new) = (self.page(from)?, self.page(to)?);
+        let num = new.num.ok_or_else(|| Error("this page is not an object of its own".into()))?;
+        let bad = || Error("there is no such place".into());
+        let back = page_transform(new, 1.0).invert().ok_or_else(bad)?;
+        // From the coordinates of the one page to those of the other, which may be turned.
+        let place = back.pre_concat(Transform::from_translate(by.0, by.1)).pre_concat(page_transform(old, 1.0));
+        if !is_sound(place) {
+            return Err(bad());
+        }
+        let mut names = Names::new(self, old.resources.dict(), new.resources.dict());
+        names.patterns = Some(place);
+        let part = items.only(&chosen.iter().copied().collect(), &mut names).ok_or_else(refused)?;
+
+        // What the other page left open would change what comes after it.
+        let (missing, open) = there.balance();
+        let mut content = b"\n".to_vec();
+        content.extend(b"Q ".repeat(open));
+        content.extend(format!("q {} cm\n", write_matrix(place)).bytes());
+        content.extend(part);
+        content.extend(b"\nQ\n");
+        let mut changes = vec![];
+        let mut add = |data: &[u8]| {
+            let num = self.file.fresh_number();
+            changes.push((num, compressed(Dict::default(), data)));
+            Object::Ref(num, 0)
+        };
+        let mut contents = vec![];
+        // Together with the `q` that lets it change its state as it likes.
+        contents.push(add(&b"q ".repeat(missing + 1)));
+        let mut dict = (*new.dict).clone();
+        match self.file.resolve(dict.raw("Contents")) {
+            Object::Array(all) => contents.extend(all.iter().cloned()),
+            Object::Null => {}
+            _ => contents.push(dict.raw("Contents").clone()),
+        }
+        content.splice(0..0, *b"\nQ ");
+        contents.push(add(&content));
+        dict.0.insert("Contents".into(), Object::Array(contents.into()));
+        dict.0.insert("Resources".into(), Object::Dict(names.resources().into()));
+        changes.push((num, Object::Dict(dict.into())));
+        changes.extend(names.objects);
+        self.with(changes).rework(from, items, chosen, &Rework::Remove)
+    }
+}
+
+fn refused() -> Error {
+    Error("the way it is written in the file does not allow it".into())
+}
+
+fn is_sound(t: Transform) -> bool {
+    [t.sx, t.kx, t.ky, t.sy, t.tx, t.ty].iter().all(|v| v.is_finite() && v.abs() < 1e6)
+}
+
+/// What the names in the operators stand for, when these go elsewhere.
+struct Names<'a> {
+    document: &'a Document,
+    /// Where the names come from.
+    old: Dict,
+    /// Where they go to. The same for a change within a page.
+    new: Dict,
+    is_same: bool,
+    /// How patterns move, in the coordinates of the page, as the transform in force does not change them.
+    patterns: Option<Transform>,
+    known: HashMap<(&'static str, Arc<str>), Arc<str>>,
+    added: bool,
+    /// Patterns that were copied.
+    objects: Vec<(u32, Object)>,
+}
+
+impl<'a> Names<'a> {
+    fn new(document: &'a Document, old: Option<&Dict>, new: Option<&Dict>) -> Self {
+        let is_same = match (old, new) {
+            (Some(a), Some(b)) => std::ptr::eq(a, b),
+            _ => false,
+        };
+        let (old, new) = (old.cloned().unwrap_or_default(), new.cloned().unwrap_or_default());
+        Names { document, old, new, is_same, patterns: None, known: HashMap::new(), added: false, objects: vec![] }
+    }
+
+    fn resources(&self) -> Dict {
+        self.new.clone()
+    }
+
+    /// The name for the same thing in its new place.
+    fn follow(&mut self, kind: &'static str, name: &Arc<str>) -> Arc<str> {
+        if let Some(known) = self.known.get(&(kind, name.clone())) {
+            return known.clone();
+        }
+        let file = &self.document.file;
+        let object = file.get(&self.old, kind).dict().map(|d| d.raw(name).clone()).unwrap_or_default();
+        let mut now = name.clone();
+        // Others are known without the resources, like `DeviceRGB`.
+        if !object.is_null() && (!self.is_same || kind == "Pattern") {
+            let object = if kind == "Pattern" { self.moved_pattern(&object) } else { object };
+            let mut all = file.get(&self.new, kind).dict().cloned().unwrap_or_default();
+            let same = |a: &Object| matches!((a, &object), (Object::Ref(a, _), Object::Ref(b, _)) if a == b);
+            let mut count = 1;
+            while all.has(&now) && !same(all.raw(&now)) {
+                count += 1;
+                now = format!("{name}_{count}").into();
+            }
+            all.0.insert(now.clone(), object);
+            self.new.0.insert(kind.into(), Object::Dict(all.into()));
+            self.added = true;
+        }
+        self.known.insert((kind, name.clone()), now.clone());
+        now
+    }
+
+    fn moved_pattern(&mut self, pattern: &Object) -> Object {
+        let Some(by) = self.patterns else { return pattern.clone() };
+        let object = self.document.file.resolve(pattern);
+        let Some(dict) = object.dict() else { return pattern.clone() };
+        let own = match self.document.file.numbers(dict.raw("Matrix"))[..] {
+            [a, b, c, d, e, f] => Transform::from_row(a as f32, b as f32, c as f32, d as f32, e as f32, f as f32),
+            _ => Transform::identity(),
+        };
+        let t = by.pre_concat(own);
+        let mut dict = dict.clone();
+        let matrix = [t.sx, t.ky, t.kx, t.sy, t.tx, t.ty].map(|v| Object::Real(v as f64)).to_vec();
+        dict.0.insert("Matrix".into(), Object::Array(matrix.into()));
+        let moved = match &object {
+            Object::Stream(s) => Object::Stream(Stream { dict, data: s.data.clone() }.into()),
+            _ => Object::Dict(dict.into()),
+        };
+        let num = self.document.file.fresh_number();
+        self.objects.push((num, moved));
+        Object::Ref(num, 0)
+    }
+}
+
+/// In which resources the name of an operator is.
+fn kind_of(op: &[u8]) -> Option<&'static str> {
+    Some(match op {
+        b"Tf" => "Font",
+        b"gs" => "ExtGState",
+        b"cs" | b"CS" => "ColorSpace",
+        b"scn" | b"SCN" => "Pattern",
+        b"sh" => "Shading",
+        b"Do" => "XObject",
+        _ => return None,
+    })
 }
 
 impl Items {
     /// The same operators in what is on the page after they were changed, and where they draw now.
     pub fn follow(&self, chosen: &[usize], new: &Items) -> Option<(Vec<usize>, [f32; 4])> {
         // Changing them neither adds nor removes any, nor does it change their order.
-        let drawing = |items: &Items| -> Vec<usize> {
-            let draws = |s: &Step| matches!(s.kind, StepKind::Show { .. } | StepKind::Picture { .. });
-            items.steps.iter().enumerate().filter(|(_, s)| draws(s)).map(|(i, _)| i).collect()
-        };
-        let (before, after) = (drawing(self), drawing(new));
+        let (before, after) = (self.drawing(), new.drawing());
         if before.len() != after.len() {
             return None;
         }
@@ -294,7 +518,142 @@ impl Items {
         Some((steps, rect))
     }
 
-    fn rewritten(&self, chosen: &HashSet<usize>, effect: Option<Transform>) -> Option<Vec<u8>> {
+    /// What came to this page from another one, compared to what was there before: its operators, and where they draw.
+    pub fn added(&self, before: &Items) -> Option<(Vec<usize>, [f32; 4])> {
+        let steps = self.drawing().split_off(before.drawing().len().min(self.drawing().len()));
+        let rect = steps.iter().filter_map(|s| self.rects.get(s).copied()).reduce(union)?;
+        Some((steps, rect))
+    }
+
+    /// The operators that draw something.
+    fn drawing(&self) -> Vec<usize> {
+        let draws = |s: &Step| matches!(s.kind, StepKind::Show { .. } | StepKind::Picture { .. } | StepKind::Paint(_));
+        self.steps.iter().enumerate().filter(|(_, s)| draws(s)).map(|(i, _)| i).collect()
+    }
+
+    /// How many saved states it goes back to that nobody saved, and how many it leaves behind.
+    fn balance(&self) -> (usize, usize) {
+        self.steps.iter().fold((0, 0), |(missing, open), step| match step.kind {
+            StepKind::Save(_) => (missing, open + 1),
+            StepKind::Restore if open == 0 => (missing + 1, 0),
+            StepKind::Restore => (missing, open - 1),
+            _ => (missing, open),
+        })
+    }
+
+    /// An operator with its operands as they are in the file, but with the name that it has in its new place.
+    fn raw(&self, step: usize, names: &mut Names) -> Vec<u8> {
+        let step = &self.steps[step];
+        let raw = &self.data[step.start..step.end];
+        let (Some(kind), Some(name)) = (kind_of(step.op()), &step.name) else { return raw.to_vec() };
+        let new = names.follow(kind, name);
+        let Some(from) = raw.iter().position(|b| *b == b'/').filter(|_| new != *name) else { return raw.to_vec() };
+        let ends = |b: &u8| b.is_ascii_whitespace() || *b == 0 || b"()<>[]{}/%".contains(b);
+        let to = raw[from + 1..].iter().position(ends).map_or(raw.len(), |n| from + 1 + n);
+        let mut out = raw[..from].to_vec();
+        crate::save::write_name(&mut out, &new);
+        out.extend(&raw[to..]);
+        out
+    }
+
+    /// The operators that chose the patterns in force before a step, for areas and for lines.
+    fn patterns_before(&self, step: usize) -> Vec<usize> {
+        let mut now: [Option<usize>; 2] = [None, None];
+        let mut saved = vec![];
+        for (i, step) in self.steps[..step].iter().enumerate() {
+            match step.op() {
+                b"q" => saved.push(now),
+                b"Q" => now = saved.pop().unwrap_or(now),
+                b"scn" => now[0] = step.name.as_ref().map(|_| i),
+                b"SCN" => now[1] = step.name.as_ref().map(|_| i),
+                b"cs" | b"g" | b"rg" | b"k" | b"sc" => now[0] = None,
+                b"CS" | b"G" | b"RG" | b"K" | b"SC" => now[1] = None,
+                _ => {}
+            }
+        }
+        now.into_iter().flatten().collect()
+    }
+
+    /// Some operators in a state of their own, drawn elsewhere.
+    fn moved_part(&self, from: usize, to: usize, ctm: Transform, effect: Transform, names: &mut Names) -> Option<Vec<u8>> {
+        let mut part = format!("\nq {} cm\n", write_matrix(within(ctm, effect)?)).into_bytes();
+        for i in self.patterns_before(from) {
+            part.extend(self.raw(i, names));
+            part.push(b'\n');
+        }
+        (from..=to).for_each(|i| part.extend(self.raw(i, names)));
+        part.extend(b"\nQ\n");
+        Some(part)
+    }
+
+    /// Only the chosen, with everything that has an effect on them.
+    fn only(&self, chosen: &HashSet<usize>, names: &mut Names) -> Option<Vec<u8>> {
+        let others: HashSet<usize> = self.drawing().into_iter().filter(|s| !chosen.contains(s)).collect();
+        // Whole parts that only draw something else.
+        let skipped: HashMap<usize, usize> = self.groups(&others).into_iter().map(|(from, to, _)| (from, to)).collect();
+        let mut out = vec![];
+        let mut open = 0;
+        let mut i = 0;
+        let mut found = 0;
+        while i < self.steps.len() {
+            if let Some(to) = skipped.get(&i) {
+                i = to + 1;
+                continue;
+            }
+            let step = &self.steps[i];
+            match &step.kind {
+                StepKind::Save(_) => {
+                    open += 1;
+                    out.extend(b"\nq");
+                }
+                // One without its `q` would undo the place it gets on the other page.
+                StepKind::Restore => {
+                    if open > 0 {
+                        open -= 1;
+                        out.extend(b"\nQ");
+                    }
+                }
+                StepKind::Begin => {
+                    let next = |s: &Step| matches!(s.kind, StepKind::Begin | StepKind::End);
+                    let after = self.steps[i + 1..].iter().position(next).map(|n| i + 1 + n);
+                    let to = match after {
+                        Some(n) if matches!(self.steps[n].kind, StepKind::End) => n,
+                        Some(n) => n - 1,
+                        None => self.steps.len() - 1,
+                    };
+                    out.extend(self.rewritten_text(i, to, &others, None, names)?);
+                    found += (i..=to).filter(|s| chosen.contains(s)).count();
+                    i = to;
+                }
+                StepKind::Show { .. } => {
+                    if chosen.contains(&i) {
+                        return None;
+                    }
+                }
+                StepKind::Picture { .. } => {
+                    if chosen.contains(&i) {
+                        found += 1;
+                        out.extend(self.raw(i, names));
+                    }
+                }
+                StepKind::Paint(_) if chosen.contains(&i) => {
+                    found += 1;
+                    out.extend(self.raw(i, names));
+                }
+                // The path may be there to cut out what comes after it.
+                StepKind::Paint(_) => out.extend(if step.op() == b"sh" { &b"\n"[..] } else { &b"\nn"[..] }),
+                // Layers and the structure of the document do not go along. What is hidden stays where it is.
+                StepKind::Other if matches!(step.op(), b"BMC" | b"BDC" | b"EMC" | b"MP" | b"DP" | b"Do" | b"BI") => {}
+                _ => out.extend(self.raw(i, names)),
+            }
+            out.push(b'\n');
+            i += 1;
+        }
+        out.extend(b"\nQ".repeat(open));
+        (found == chosen.len()).then_some(out)
+    }
+
+    fn rewritten(&self, chosen: &HashSet<usize>, effect: Option<Transform>, names: &mut Names) -> Option<Vec<u8>> {
         // Which part of the content becomes what.
         let mut new: BTreeMap<usize, (usize, Vec<u8>)> = BTreeMap::new();
         let mut done: HashSet<usize> = HashSet::new();
@@ -303,10 +662,7 @@ impl Items {
         if let Some(effect) = effect {
             for (from, to, ctm) in self.groups(chosen) {
                 let (start, end) = (self.steps[from].start, self.steps[to].end);
-                let mut part = format!("\nq {} cm\n", write_matrix(within(ctm, effect)?)).into_bytes();
-                part.extend(&self.data[start..end]);
-                part.extend(b"\nQ\n");
-                new.insert(start, (end, part));
+                new.insert(start, (end, self.moved_part(from, to, ctm, effect, names)?));
                 done.extend(from..=to);
             }
         }
@@ -324,7 +680,7 @@ impl Items {
         texts.extend(open.map(|from| (from, self.steps.len() - 1)));
         for (from, to) in texts {
             if (from..=to).any(|s| chosen.contains(&s) && !done.contains(&s)) {
-                let part = self.rewritten_text(from, to, chosen, effect)?;
+                let part = self.rewritten_text(from, to, chosen, effect, names)?;
                 new.insert(self.steps[from].start, (self.steps[to].end, part));
                 done.extend(from..=to);
             }
@@ -333,15 +689,19 @@ impl Items {
             match &step.kind {
                 StepKind::Picture { ctm, .. } if chosen.contains(&i) && !done.contains(&i) => {
                     let part = match effect {
-                        Some(effect) => {
-                            let mut part = format!("\nq {} cm\n", write_matrix(within(*ctm, effect)?)).into_bytes();
-                            part.extend(&self.data[step.start..step.end]);
-                            part.extend(b"\nQ\n");
-                            part
-                        }
+                        Some(effect) => self.moved_part(i, i, *ctm, effect, names)?,
                         None => b"\n".to_vec(),
                     };
                     new.insert(step.start, (step.end, part));
+                    done.insert(i);
+                }
+                // Together with its path.
+                StepKind::Paint(Some(drawn)) if chosen.contains(&i) && !done.contains(&i) => {
+                    let part = match effect {
+                        Some(effect) => self.moved_part(drawn.from, i, drawn.ctm, effect, names)?,
+                        None => b"\n".to_vec(),
+                    };
+                    new.insert(self.steps[drawn.from].start, (step.end, part));
                     done.insert(i);
                 }
                 _ => {}
@@ -397,7 +757,7 @@ impl Items {
                 StepKind::End => in_text = false,
                 // Nothing shows there, like the blanks that some programs put after the text of a table cell.
                 StepKind::Show { mode, .. } if !chosen.contains(&i) && (*mode == 3 || *mode < 3 && !self.rects.contains_key(&i)) => {}
-                StepKind::Show { .. } | StepKind::Picture { .. } | StepKind::Paint => {
+                StepKind::Show { .. } | StepKind::Picture { .. } | StepKind::Paint(_) => {
                     if let Some(group) = open.last_mut() {
                         if chosen.contains(&i) { group.ours = true } else { group.others = true }
                     }
@@ -409,7 +769,7 @@ impl Items {
     }
 
     /// Text from `BT` to `ET` with a place of its own for each part, so that one can change without the others.
-    fn rewritten_text(&self, from: usize, to: usize, chosen: &HashSet<usize>, effect: Option<Transform>) -> Option<Vec<u8>> {
+    fn rewritten_text(&self, from: usize, to: usize, chosen: &HashSet<usize>, effect: Option<Transform>, names: &mut Names) -> Option<Vec<u8>> {
         let mut out = vec![];
         for (i, step) in self.steps.iter().enumerate().take(to + 1).skip(from) {
             let raw = &self.data[step.start..step.end];
@@ -440,6 +800,13 @@ impl Items {
                         None => out.extend(raw),
                     }
                 }
+                StepKind::Paint(_) if chosen.contains(&i) => {
+                    // Lines within text are not allowed, but there are such files.
+                    if effect.is_some() {
+                        return None;
+                    }
+                    out.extend(if step.op() == b"sh" { &b"\n"[..] } else { &b"\nn"[..] });
+                }
                 StepKind::Picture { ctm, .. } if chosen.contains(&i) => {
                     if let Some(effect) = effect {
                         out.extend(format!("\nq {} cm\n", write_matrix(within(*ctm, effect)?)).bytes());
@@ -447,7 +814,10 @@ impl Items {
                         out.extend(b"\nQ\n");
                     }
                 }
-                _ => out.extend(raw),
+                // Only when something goes to another page.
+                StepKind::Other if !names.is_same && matches!(step.op(), b"BMC" | b"BDC" | b"EMC" | b"MP" | b"DP" | b"Do" | b"BI") => {}
+                _ if names.is_same => out.extend(raw),
+                _ => out.extend(self.raw(i, names)),
             }
         }
         out.push(b'\n');
@@ -511,11 +881,13 @@ mod tests {
                 for (j, (old, new)) in items.list.iter().zip(&new.list).enumerate() {
                     let [l, t, r, b] = old.rect;
                     let want = if i == j { [l + 7.0, t - 5.0, r + 7.0, b - 5.0] } else { old.rect };
-                    assert!(near(new.rect, want), "{rotate} {i} {j}: {:?} {want:?}", new.rect);
+                    // The edges of the page cut off a little of the shape.
+                    let is_near = near(new.rect, want) || old.kind == ItemKind::Shape && new.rect.iter().zip(want).all(|(a, b)| (a - b).abs() < 8.0);
+                    assert!(is_near, "{rotate} {i} {j}: {:?} {want:?}", new.rect);
                     assert_eq!(old.text, new.text);
                 }
                 let (steps, rect) = items.follow(&steps(item), &new).unwrap();
-                assert!(near(rect, new.list[i].rect) && steps == super::tests::steps(&new.list[i]));
+                assert!((near(rect, new.list[i].rect) || item.kind == ItemKind::Shape) && steps == super::tests::steps(&new.list[i]));
             }
         }
     }
@@ -538,6 +910,103 @@ mod tests {
         let page = page(0);
         let stream = compressed(Dict::default(), content.as_bytes());
         Document::open(page.with([(4, stream)]).save()).unwrap()
+    }
+
+    #[test]
+    fn finds_and_moves_shapes() {
+        // A filled box with a line around it, a slanted line, a clip that must stay, and the background.
+        let page = with_content(
+            "1 g 0 0 300 200 re f 0 0 300 190 re W f q 1 0 0 rg 20 20 60 40 re f 0 0 1 RG 2 w 20 20 60 40 re S Q \
+             100 20 m 200 120 l S 0 1 0 rg 220 20 30 30 re f",
+        );
+        let items = page.items(0).unwrap();
+        assert_eq!(items.list.iter().filter(|i| i.kind == ItemKind::Shape).count(), 3);
+        let (square, line) = (&items.list[0], &items.list[1]);
+        assert!(near(square.rect, [19.0, 139.0, 81.0, 181.0]) && square.lines[0].1.len() == 2, "{:?}", square.rect);
+        assert!(square.is_at((50.0, 160.0), 0.0) && line.is_at((151.0, 130.0), 2.0) && !line.is_at((110.0, 100.0), 2.0));
+        let moved = page.rework(0, &items, &steps(square), &Rework::Move(0.0, -100.0)).unwrap();
+        let image = moved.render(0, 1.0).unwrap();
+        let at = |x: usize, y: usize| [image.rgba[(y * 300 + x) * 4], image.rgba[(y * 300 + x) * 4 + 1], image.rgba[(y * 300 + x) * 4 + 2]];
+        assert_eq!((at(50, 60), at(50, 160), at(230, 160)), ([255, 0, 0], [255; 3], [0, 255, 0]));
+        let gone = page.rework(0, &items, &steps(line), &Rework::Remove).unwrap().items(0).unwrap();
+        assert_eq!(gone.list.iter().filter(|i| i.kind == ItemKind::Shape).count(), 2);
+    }
+
+    #[test]
+    fn arrows_keep_their_heads() {
+        let page = with_content("2 w 50 50 m 150 50 l S 150 45 m 160 50 l 150 55 l f 200 50 m 250 50 l S 210 100 30 30 re f");
+        let items = page.items(0).unwrap();
+        let counts: Vec<usize> = items.list.iter().map(|i| steps(i).len()).collect();
+        assert_eq!(counts, [2, 1, 1]);
+        assert!(near(items.list[0].rect, [49.0, 144.5, 160.5, 155.5]) && !items.list[0].is_at((100.0, 145.5), 1.0));
+    }
+
+    /// The first page once more after itself, with other content and a font of the same name.
+    fn two_pages(rotate: u16, content: &str) -> Document {
+        let page = page(0);
+        let mut dict = (*page.page(0).unwrap().dict).clone();
+        dict.0.insert("Rotate".into(), Object::Int(rotate as i64));
+        dict.0.insert("Contents".into(), Object::Ref(21, 0));
+        let font = crate::annotate::dict([("F", Object::Ref(22, 0))]);
+        dict.0.insert("Resources".into(), Object::Dict(crate::annotate::dict([("Font", Object::Dict(font.into()))]).into()));
+        let courier = [("Type", "Font"), ("Subtype", "Type1"), ("BaseFont", "Courier")].map(|(k, v)| (k, crate::annotate::name(v)));
+        let mut pages = page.file.resolve(&Object::Ref(2, 0)).dict().unwrap().clone();
+        pages.0.insert("Kids".into(), Object::Array(vec![Object::Ref(3, 0), Object::Ref(20, 0)].into()));
+        pages.0.insert("Count".into(), Object::Int(2));
+        let changes = [
+            (2, Object::Dict(pages.into())),
+            (20, Object::Dict(dict.into())),
+            (21, compressed(Dict::default(), content.as_bytes())),
+            (22, Object::Dict(crate::annotate::dict(courier).into())),
+        ];
+        Document::open(page.with(changes).save()).unwrap()
+    }
+
+    #[test]
+    fn things_go_to_other_pages() {
+        for rotate in [0, 90, 180, 270] {
+            // It leaves a state behind that would change what comes after it, and undoes one that nobody saved.
+            let document = two_pages(rotate, "Q BT /F 9 Tf 1 0 0 1 10 10 Tm (There) Tj ET q 3 0 0 3 5 5 cm");
+            let (items, there) = (document.items(0).unwrap(), document.items(1).unwrap());
+            for item in &items.list {
+                // To the middle of the page.
+                let (w, h) = document.page_size(1);
+                let by = ((w - item.rect[0] - item.rect[2]) / 2.0, (h - item.rect[1] - item.rect[3]) / 2.0);
+                let new = document.transfer_items(0, &items, &steps(item), 1, &there, by).unwrap();
+                let new = Document::open(new.save()).unwrap();
+                assert_eq!(new.items(0).unwrap().list.len(), items.list.len() - 1);
+                let now = new.items(1).unwrap();
+                assert_eq!(now.list.len(), there.list.len() + 1, "{rotate} {:?}", item.kind);
+                assert!(now.list.iter().any(|i| i.text == "There"));
+                let (found, rect) = now.added(&there).unwrap();
+                let [l, t, r, b] = item.rect;
+                let want = [l + by.0, t + by.1, r + by.0, b + by.1];
+                assert!(item.kind != ItemKind::Text || near(rect, want), "{rotate} {rect:?} {want:?}");
+                assert!(now.list.iter().any(|i| i.text == item.text && i.kind == item.kind && steps(i) == found));
+                // Its letters are still as wide as they were, so it has its own font.
+                let back = new.transfer_items(1, &now, &found, 0, &new.items(0).unwrap(), (-by.0, -by.1)).unwrap();
+                assert_eq!(back.items(1).unwrap().list.len(), there.list.len());
+                assert!(back.items(0).unwrap().list.iter().any(|i| near(i.rect, item.rect) || i.kind != ItemKind::Text));
+            }
+        }
+    }
+
+    #[test]
+    fn gradients_move_with_their_shape() {
+        let page = page(0);
+        let mut dict = (*page.page(0).unwrap().dict).clone();
+        let pattern = "<</Type/Pattern/PatternType 2/Shading<</ShadingType 2/ColorSpace/DeviceRGB/Coords[20 0 80 0]/Function<</FunctionType 2/Domain[0 1]/C0[1 0 0]/C1[0 0 1]/N 1>>>>>>";
+        let resources = crate::parser::Parser::content(format!("<</Pattern<</P {pattern}>>>>").as_bytes()).object();
+        dict.0.insert("Resources".into(), resources);
+        let content = compressed(Dict::default(), b"/Pattern cs /P scn 20 20 60 40 re f");
+        let page = Document::open(page.with([(3, Object::Dict(dict.into())), (4, content)]).save()).unwrap();
+        let items = page.items(0).unwrap();
+        let row = |d: &Document, from: usize, y: usize| d.render(0, 1.0).unwrap().rgba[(y * 300 + from) * 4..][..60 * 4].to_vec();
+        let before = row(&page, 20, 160);
+        assert!(before[0] > 200 && before[59 * 4 + 2] > 200);
+        let moved = page.rework(0, &items, &steps(&items.list[0]), &Rework::Move(150.0, -50.0)).unwrap();
+        let moved = Document::open(moved.save()).unwrap();
+        assert_eq!(row(&moved, 170, 110), before);
     }
 
     #[test]
