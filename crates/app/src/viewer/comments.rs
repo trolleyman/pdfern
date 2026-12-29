@@ -124,6 +124,15 @@ fn stamp(time: i64, ahead: i64) -> String {
     format!("D:{y:04}{m:02}{d:02}{hour:02}{minute:02}{second:02}{sign}{:02}'{:02}'", zone / 60, zone % 60)
 }
 
+/// Today as people write it, and the time now as a file has it.
+pub(super) fn today() -> (String, String) {
+    let time = now() as i64;
+    let ahead = author::ahead(time);
+    let [year, month, day, ..] = calendar((time + ahead).max(0) as u64);
+    let month = MONTHS.get(month as usize - 1).copied().unwrap_or_default();
+    (format!("{day} {month} {year}"), stamp(time, ahead))
+}
+
 /// The name that goes with what the user writes.
 fn own_name(cx: &App) -> String {
     let chosen = Settings::of(cx).author.trim();
