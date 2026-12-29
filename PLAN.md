@@ -60,7 +60,8 @@ For v0.1.2. Finished ones are ticked, and removed with the next release.
 - [x] Spelling in text boxes on macOS: words that may be wrong are underlined, with suggestions on a right click
 - [ ] Spelling elsewhere. Linux and the web: the `spellbook` crate with SCOWL's dictionaries for British and American English, about 190 KB each
   and free to use. The web fetches one with the first text box. Windows: its own `ISpellChecker`, which needs no dictionary.
-- [ ] v0.1.2 with everything above. New screenshots are needed in `docs` and on the website, as the toolbar changed.
+- [x] v0.1.2 with everything above, and new screenshots in `docs`
+- [ ] New screenshots on the website too, as the toolbar changed
 - [ ] Signing the installers: SignPath for Windows and an Apple developer account, both of which need the owner of the project
 - [ ] Rename the local folder to `pdfrond`, where it still has its old name
 
