@@ -357,9 +357,15 @@ mod desktop {
         })
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
+    pub fn print(name: String, document: Arc<Document>, cx: &App) -> Task<Result<(), SharedString>> {
+        let owner = crate::windows_print::owner();
+        cx.background_executor().spawn(async move { crate::windows_print::print(&name, &document, owner).map_err(Into::into) })
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     pub fn print(_: String, _: Arc<Document>, _: &App) -> Task<Result<(), SharedString>> {
-        Task::ready(Err("Printing does not work on Windows yet. Save the file, and print it with another program.".into()))
+        Task::ready(Err("Printing does not work on this system. Save the file, and print it with another program.".into()))
     }
 }
 #[cfg(not(target_family = "wasm"))]

@@ -48,3 +48,38 @@ jobs:
           name: screenshots-${{ matrix.os }}
           path: screenshots
           if-no-files-found: ignore
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      # With what the tests print, as one says whether it found a printer.
+      - run: cargo test --release -p pdfrond-app -- --nocapture --test-threads 4
+      - run: cargo build --release -p pdfrond-app
+      - name: Start the app
+        shell: pwsh
+        run: |
+          $commit = (Select-String -Path scripts/fetch-corpus.sh -Pattern '^PDFJS_COMMIT=(.*)').Matches[0].Groups[1].Value.Trim('"')
+          Invoke-WebRequest "https://raw.githubusercontent.com/mozilla/pdf.js/$commit/test/pdfs/tracemonkey.pdf" -OutFile paper.pdf
+          $app = Start-Process target/release/pdfrond.exe -ArgumentList paper.pdf -PassThru -RedirectStandardError errors.txt
+          Start-Sleep 20
+          New-Item -ItemType Directory -Force screenshots | Out-Null
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $area = [System.Windows.Forms.SystemInformation]::VirtualScreen
+          $picture = New-Object System.Drawing.Bitmap $area.Width, $area.Height
+          [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen($area.Location, [System.Drawing.Point]::Empty, $area.Size)
+          $picture.Save("$pwd/screenshots/open.png")
+          Get-Content errors.txt
+          $app.Refresh()
+          if ($app.HasExited) { throw "It ended with $($app.ExitCode)" }
+          "The title is: $($app.MainWindowTitle)"
+          if ($app.MainWindowTitle -notlike "*paper.pdf*") { throw "It did not open the file" }
+          Stop-Process $app
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screenshots-windows
+          path: screenshots
+          if-no-files-found: ignore

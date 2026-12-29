@@ -18,6 +18,8 @@ mod spelling;
 mod style;
 mod touch;
 mod viewer;
+#[cfg(any(windows, test))]
+mod windows_print;
 
 use gpui::*;
 use platform::Chosen;

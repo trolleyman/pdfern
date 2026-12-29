@@ -12,7 +12,7 @@ Finished ones are ticked, and removed with the next release.
 It has to be safe to rely on:
 
 - [x] After a crash, offering the changes that were not saved. Not on the web, where the browser only warns before closing.
-- [ ] Windows: starting it for the first time, and printing, which only shows a message there. Needs somebody with Windows to try it.
+- [ ] Windows: printing is written, and GitHub starts the app there with each change. Needs somebody with Windows to try both.
 - [ ] Signing the installers: SignPath for Windows and an Apple developer account, both of which need the owner of the project
 
 What people open Acrobat for:
