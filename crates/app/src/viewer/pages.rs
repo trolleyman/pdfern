@@ -757,32 +757,79 @@ impl Viewer {
         let pages = self.picked_pages();
         let (first, last) = (*pages.first()?, *pages.last()?);
         let many = pages.len() > 1;
+        let (before, after) = (first > 0, last + 1 < self.sizes.len());
         type Action = Box<dyn Fn(&mut Viewer, &mut Window, &mut Context<Viewer>)>;
-        let row = |id: &'static str, icon: &'static str, name: String, can: bool, action: Action| {
-            div().id(id).when(!can, |d| d.opacity(0.4)).px_2().h(px(28.0)).flex().items_center().rounded(px(5.0)).gap_3().when(can, |d| d.hover(|s| s.bg(t.hover))).child(svg().path(icon).size(px(18.0)).flex_none().text_color(t.text)).child(name).on_click(cx.listener(
-                move |this, _, window, cx| {
-                    if !can {
-                        return;
+        // Entries of 28 pixels, and lines of 9 with their margins.
+        let high = Cell::new(12.0_f32);
+        let row = |id: &'static str, icon: &'static str, name: &str, can: bool, action: Action| {
+            high.set(high.get() + 28.0);
+            div()
+                .id(id)
+                .h(px(28.0))
+                .px_2()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_3()
+                .rounded(px(5.0))
+                .map(|d| if can { d.hover(|s| s.bg(t.hover)) } else { d.opacity(0.4) })
+                .child(svg().path(icon).size(px(18.0)).flex_none().text_color(t.text))
+                .child(name.to_string())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if can {
+                        this.close_page_menu();
+                        action(this, window, cx);
+                        cx.notify();
                     }
-                    this.close_page_menu();
-                    action(this, window, cx);
-                    cx.notify();
-                },
-            ))
+                }))
+                .into_any_element()
         };
-        const SIZE: (f32, f32) = (220.0, 384.0);
-        let x = (f32::from(at.x) - self.corner.0).min(self.content.0 - SIZE.0 - 8.0).max(4.0);
-        let y = (f32::from(at.y) - self.corner.1).min(self.content.1 - SIZE.1 - 8.0).max(4.0);
+        let line = || {
+            high.set(high.get() + 9.0);
+            div().h(px(1.0)).mx_2().my(px(4.0)).flex_none().bg(t.line).into_any_element()
+        };
         let delete = if many { format!("Delete {} pages", pages.len()) } else { "Delete page".into() };
+        let export = if many { "Export as images..." } else { "Export as image..." };
+        let rows = vec![
+            row("copy-pages", "copy", "Copy", true, Box::new(|this, _, cx| {
+                this.copy_pages(cx);
+            })),
+            row("paste-pages", "paste", "Paste", cx.has_global::<Copied>(), Box::new(|this, _, cx| {
+                if let Some(document) = cx.try_global::<Copied>().map(|c| c.document.clone()) {
+                    this.paste_pages(&document, cx);
+                }
+            })),
+            line(),
+            row("turn-right", "rotate", "Rotate right", true, Box::new(|this, _, cx| this.rotate_picked(1, cx))),
+            row("turn-left", "rotate-left", "Rotate left", true, Box::new(|this, _, cx| this.rotate_picked(-1, cx))),
+            row("page-size", "fit-page", "Page size...", true, Box::new(|this, w, cx| this.open_page_size(w, cx))),
+            row("crop-pages", "crop", "Crop pages...", true, Box::new(|this, w, cx| this.open_crop(this.picked_pages(), w, cx))),
+            line(),
+            row("blank-before", "page-add", "Add blank page before", true, Box::new(move |this, _, cx| this.add_blank(first, cx))),
+            row("blank-after", "page-add", "Add blank page after", true, Box::new(move |this, _, cx| this.add_blank(last + 1, cx))),
+            row("add-before", "page-before", "Add files before...", true, Box::new(move |this, w, cx| this.add_pages(first, w, cx))),
+            row("add-after", "page-after", "Add files after...", true, Box::new(move |this, w, cx| this.add_pages(last + 1, w, cx))),
+            line(),
+            row("export-images", "picture", export, true, Box::new(|this, w, cx| this.open_imaging(this.picked_pages(), w, cx))),
+            line(),
+            row("delete-pages", "delete", &delete, true, Box::new(|this, _, cx| this.delete_picked(cx))),
+            row("delete-before", "delete", "Delete pages before", before, Box::new(move |this, _, cx| this.delete_these((0..first).collect(), cx))),
+            row("delete-after", "delete", "Delete pages after", after, Box::new(move |this, _, cx| {
+                this.delete_these((last + 1..this.sizes.len()).collect(), cx)
+            })),
+        ];
+        const WIDE: f32 = 220.0;
+        // In a low window it scrolls.
+        let high = high.get().min(self.content.1 - 8.0);
+        let x = (f32::from(at.x) - self.corner.0).min(self.content.0 - WIDE - 8.0).max(4.0);
+        let y = (f32::from(at.y) - self.corner.1).min(self.content.1 - high - 4.0).max(4.0);
         Some(
             div()
                 .absolute()
                 .left(px(x))
                 .top(px(y))
-                .w(px(SIZE.0))
-                .p(px(5.0))
-                .flex()
-                .flex_col()
+                .w(px(WIDE))
+                .h(px(high))
                 .rounded(px(8.0))
                 .bg(t.panel)
                 .border_1()
@@ -793,23 +840,7 @@ impl Viewer {
                     this.close_page_menu();
                     cx.notify();
                 }))
-                .child(row("turn-right", "rotate", "Rotate right".into(), true, Box::new(|this, _, cx| this.rotate_picked(1, cx))))
-                .child(row("turn-left", "rotate-left", "Rotate left".into(), true, Box::new(|this, _, cx| this.rotate_picked(-1, cx))))
-                .child(row("page-size", "fit-page", "Page size...".into(), true, Box::new(|this, w, cx| this.open_page_size(w, cx))))
-                .child(row("crop-pages", "crop", "Crop pages...".into(), true, Box::new(|this, w, cx| this.open_crop(this.picked_pages(), w, cx))))
-                .child(row("export-images", "picture", if many { "Export as images..." } else { "Export as image..." }.into(), true, Box::new(|this, w, cx| {
-                    this.open_imaging(this.picked_pages(), w, cx)
-                })))
-                .child(row("blank-before", "page-add", "Add blank page before".into(), true, Box::new(move |this, _, cx| this.add_blank(first, cx))))
-                .child(row("blank-after", "page-add", "Add blank page after".into(), true, Box::new(move |this, _, cx| this.add_blank(last + 1, cx))))
-                .child(row("add-before", "page-before", "Add files before...".into(), true, Box::new(move |this, w, cx| this.add_pages(first, w, cx))))
-                .child(row("add-after", "page-after", "Add files after...".into(), true, Box::new(move |this, w, cx| this.add_pages(last + 1, w, cx))))
-                .child(div().h(px(1.0)).mx_2().my(px(4.0)).flex_none().bg(t.line))
-                .child(row("delete-pages", "delete", delete, true, Box::new(|this, _, cx| this.delete_picked(cx))))
-                .child(row("delete-before", "delete", "Delete pages before".into(), first > 0, Box::new(move |this, _, cx| this.delete_these((0..first).collect(), cx))))
-                .child(row("delete-after", "delete", "Delete pages after".into(), last + 1 < self.sizes.len(), Box::new(move |this, _, cx| {
-                    this.delete_these((last + 1..this.sizes.len()).collect(), cx)
-                }))),
+                .child(div().id("page-menu").size_full().overflow_y_scroll().p(px(5.0)).flex().flex_col().children(rows)),
         )
     }
 }

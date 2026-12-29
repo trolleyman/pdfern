@@ -3427,6 +3427,9 @@ impl Render for Viewer {
                 if this.settings_open {
                     return this.toggle_settings(window, cx);
                 }
+                if this.close_page_menu() {
+                    return cx.notify();
+                }
                 if this.close_page_size(window, cx) || this.close_locking(window, cx) || this.close_compressing(window, cx) || this.close_imaging(window, cx) || this.close_beside(window, cx) || this.put_pages_back(cx) || this.leave_markup(window, cx) {
                     return;
                 }
