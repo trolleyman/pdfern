@@ -3,6 +3,7 @@
 //! A shape is read into a `Shape` first and drawn later, since text has to be laid out before a page is begun.
 pub mod geometry;
 
+use crate::metafile::{self, Metafile};
 use crate::package::{Package, Relation, Xml, emu, parse};
 use crate::text::{self, Page};
 use crate::theme::{Rgb, Theme};
@@ -15,6 +16,7 @@ use krilla::paint::{FillRule, LineCap, LineJoin, LinearGradient, RadialGradient,
 use roxmltree::Node;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 /// Nothing is further away or larger than this, in points. Office stops at 4,032.
 const FAR: f32 = 100_000.0;
@@ -24,20 +26,49 @@ const MOST_PIXELS: u64 = 1 << 27;
 
 /// The pictures of a file that were read already, by the name of their part. Those that can not be shown are `None`.
 #[derive(Default)]
-pub struct Pictures(RefCell<HashMap<String, Option<Image>>>);
+pub struct Pictures(RefCell<HashMap<String, Option<Art>>>);
 
 impl Pictures {
-    pub fn get(&self, package: &Package, part: &str) -> Option<Image> {
+    pub fn get(&self, package: &Package, part: &str) -> Option<Art> {
         if let Some(known) = self.0.borrow().get(part) {
             return known.clone();
         }
-        let image = package.part(part).and_then(read_image);
+        let image = package.part(part).and_then(read_art);
         self.0.borrow_mut().insert(part.to_string(), image.clone());
         image
     }
 }
 
-/// A picture, going by what is in it rather than by its name. Nothing for kinds such as EMF, and for damaged ones.
+/// What a picture shows: pixels, or drawings and text as in WMF and EMF.
+#[derive(Clone, Debug)]
+pub enum Art {
+    Image(Image),
+    Metafile(Rc<Metafile>),
+}
+
+impl Art {
+    /// The width and height in pixels, of which an inch has 96.
+    fn size(&self) -> (f32, f32) {
+        match self {
+            Art::Image(image) => (image.size().0 as f32, image.size().1 as f32),
+            Art::Metafile(file) => (file.size[0] / 0.75, file.size[1] / 0.75),
+        }
+    }
+
+    fn draw(&self, page: &mut Page, x: f32, y: f32, w: f32, h: f32) {
+        match self {
+            Art::Image(image) => page.image(image.clone(), x, y, w, h),
+            Art::Metafile(file) => file.draw(page, [x, y, w, h]),
+        }
+    }
+}
+
+/// A picture, going by what is in it rather than by its name. Nothing for kinds that are not known, and for damaged ones.
+fn read_art(data: &[u8]) -> Option<Art> {
+    read_image(data).map(Art::Image).or_else(|| metafile::read(data).map(|file| Art::Metafile(Rc::new(file))))
+}
+
+/// A picture that is made of pixels.
 fn read_image(data: &[u8]) -> Option<Image> {
     let copy = || data.to_vec().into();
     let image = match data {
@@ -45,6 +76,7 @@ fn read_image(data: &[u8]) -> Option<Image> {
         [0xFF, 0xD8, ..] => Image::from_jpeg(copy(), true),
         [b'G', b'I', b'F', ..] => Image::from_gif(copy(), true),
         [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Image::from_webp(copy(), true),
+        [b'B', b'M', ..] => metafile::bitmap(data).ok_or_else(String::new),
         _ => return None,
     };
     let image = image.ok()?;
@@ -100,7 +132,7 @@ pub struct Gradient {
 
 #[derive(Clone, Debug)]
 pub struct Picture {
-    pub image: Image,
+    pub image: Art,
     /// How much of the picture is cut off at the left, top, right and bottom, in parts of its size. Less than 0 adds a margin.
     pub crop: [f32; 4],
     /// How far from the edges of the shape it is, in parts of the shape's size.
@@ -194,7 +226,7 @@ impl Source<'_> {
         })
     }
 
-    /// The picture in a `blipFill`, unless it can not be shown, such as EMF.
+    /// The picture in a `blipFill`, unless it can not be shown.
     pub fn picture(&self, fill: Node) -> Option<Picture> {
         let blip = fill.child("blip")?;
         let relation = self.relations.get(blip.attr("embed")?).filter(|r| !r.external)?;
@@ -209,7 +241,7 @@ impl Source<'_> {
             let (w, h) = image.size();
             let scale = |name| (t.num(name).unwrap_or(100_000.0) / 100_000.0).abs();
             // Pictures have 96 pixels in an inch unless they say otherwise.
-            let size = |pixels: u32, scale: f32| (pixels as f32 * 0.75 * scale).clamp(1.0, FAR);
+            let size = |pixels: f32, scale: f32| (pixels * 0.75 * scale).clamp(1.0, FAR);
             [points(t, "tx"), points(t, "ty"), size(w, scale("sx")), size(h, scale("sy"))]
         });
         let opacity = blip.child("alphaModFix").and_then(|a| a.num("amt")).unwrap_or(100_000.0) / 100_000.0;
@@ -609,15 +641,19 @@ fn draw_picture(page: &mut Page, picture: &Picture, steps: &[Step], path: &Path,
     if picture.opacity < 1.0 {
         page.surface.push_opacity(part(picture.opacity));
     }
+    let most = match &picture.image {
+        Art::Image(_) => 2500.0,
+        Art::Metafile(file) => file.repeats(),
+    };
     match picture.tile {
-        Some([left, top, tw, th]) if w / tw * h / th < 2500.0 => {
+        Some([left, top, tw, th]) if w / tw * h / th < most => {
             let (columns, rows) = ((w / tw).ceil() as i32 + 1, (h / th).ceil() as i32 + 1);
             let (left, top) = (left.rem_euclid(tw) - tw, top.rem_euclid(th) - th);
             for (row, column) in (0..rows).flat_map(|r| (0..columns).map(move |c| (r, c))) {
-                page.image(picture.image.clone(), left + column as f32 * tw, top + row as f32 * th, tw, th);
+                picture.image.draw(page, left + column as f32 * tw, top + row as f32 * th, tw, th);
             }
         }
-        _ => page.image(picture.image.clone(), x - l * all_w, y - t * all_h, all_w, all_h),
+        _ => picture.image.draw(page, x - l * all_w, y - t * all_h, all_w, all_h),
     }
     if picture.opacity < 1.0 {
         page.surface.pop();

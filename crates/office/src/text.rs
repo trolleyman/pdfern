@@ -129,47 +129,21 @@ fn alike(font: &str) -> &'static [&'static str] {
     }
 }
 
-/// The PDF that is being made, and the fonts for it.
-pub struct Writer {
-    document: krilla::Document,
-    fonts: FontContext,
+/// The fonts there are, and what is needed to lay out text with them.
+struct Fonts {
+    context: FontContext,
     layouts: LayoutContext<usize>,
     /// By the id of its data, and its number in there.
     known: HashMap<(u64, u32), Option<Font>>,
-    pages: usize,
     /// The families of the fonts that came along, for when there are no others.
     extra: Vec<String>,
-    /// Where links to names such as `#chapter` lead: the number of the page, counted from 0, and how far down on it.
-    pub places: HashMap<String, (usize, f32)>,
 }
 
-impl Writer {
-    pub fn new(fonts: &[Vec<u8>]) -> Writer {
-        let mut collection = Collection::new(CollectionOptions { shared: false, system_fonts: true });
-        let mut extra = vec![];
-        for font in fonts {
-            let added = collection.register_fonts(Blob::from(font.clone()), None);
-            extra.extend(added.iter().filter_map(|(id, _)| collection.family_name(*id).map(str::to_string)));
-        }
-        let fonts = FontContext { collection, source_cache: SourceCache::default() };
-        Writer { document: krilla::Document::new(), fonts, layouts: LayoutContext::new(), known: HashMap::new(), pages: 0, extra, places: HashMap::new() }
-    }
-
-    /// Whether there is a font of this name, or one with the same widths.
-    pub fn has_font(&mut self, name: &str) -> bool {
-        let same = match name.to_ascii_lowercase().as_str() {
-            "calibri" => "Carlito",
-            "cambria" => "Caladea",
-            _ => name,
-        };
-        self.fonts.collection.family_id(name).is_some() || self.fonts.collection.family_id(same).is_some()
-    }
-
-    /// Breaks a paragraph into lines. Without a `width`, only where the text has line breaks.
-    pub fn lay_out(&mut self, runs: &[Run], width: Option<f32>, align: Align, spacing: Spacing) -> Laid {
+impl Fonts {
+    fn lay_out(&mut self, runs: &[Run], width: Option<f32>, align: Align, spacing: Spacing) -> Laid {
         let text: String = runs.iter().map(|r| r.text.as_str()).collect();
         let looks: Vec<Look> = runs.iter().map(|r| r.look.clone()).collect();
-        let mut builder = self.layouts.ranged_builder(&mut self.fonts, &text, 1.0, false);
+        let mut builder = self.layouts.ranged_builder(&mut self.context, &text, 1.0, false);
         let height = match spacing {
             Spacing::Lines(v) => LineHeight::MetricsRelative(v),
             Spacing::Exactly(v) => LineHeight::Absolute(v),
@@ -219,13 +193,52 @@ impl Writer {
             .collect();
         Laid { text, looks, layout, lines }
     }
+}
+
+/// The PDF that is being made, and the fonts for it.
+pub struct Writer {
+    document: krilla::Document,
+    fonts: Fonts,
+    pages: usize,
+    /// Where links to names such as `#chapter` lead: the number of the page, counted from 0, and how far down on it.
+    pub places: HashMap<String, (usize, f32)>,
+}
+
+impl Writer {
+    pub fn new(fonts: &[Vec<u8>]) -> Writer {
+        let mut collection = Collection::new(CollectionOptions { shared: false, system_fonts: true });
+        let mut extra = vec![];
+        for font in fonts {
+            let added = collection.register_fonts(Blob::from(font.clone()), None);
+            extra.extend(added.iter().filter_map(|(id, _)| collection.family_name(*id).map(str::to_string)));
+        }
+        let context = FontContext { collection, source_cache: SourceCache::default() };
+        let fonts = Fonts { context, layouts: LayoutContext::new(), known: HashMap::new(), extra };
+        Writer { document: krilla::Document::new(), fonts, pages: 0, places: HashMap::new() }
+    }
+
+    /// Whether there is a font of this name, or one with the same widths.
+    pub fn has_font(&mut self, name: &str) -> bool {
+        let same = match name.to_ascii_lowercase().as_str() {
+            "calibri" => "Carlito",
+            "cambria" => "Caladea",
+            _ => name,
+        };
+        let fonts = &mut self.fonts.context.collection;
+        fonts.family_id(name).is_some() || fonts.family_id(same).is_some()
+    }
+
+    /// Breaks a paragraph into lines. Without a `width`, only where the text has line breaks.
+    pub fn lay_out(&mut self, runs: &[Run], width: Option<f32>, align: Align, spacing: Spacing) -> Laid {
+        self.fonts.lay_out(runs, width, align, spacing)
+    }
 
     /// Adds a page, and lets `draw` put things on it.
     pub fn page(&mut self, width: f32, height: f32, draw: impl FnOnce(&mut Page)) -> Result<()> {
         let settings = PageSettings::from_wh(width, height).ok_or(Error("a page has no size".into()))?;
         let mut page = self.document.start_page_with(settings);
         let links = {
-            let mut on = Page { surface: page.surface(), known: &mut self.known, links: vec![] };
+            let mut on = Page { surface: page.surface(), fonts: &mut self.fonts, links: vec![] };
             draw(&mut on);
             let Page { surface, links, .. } = on;
             surface.finish();
@@ -261,7 +274,7 @@ impl Writer {
 pub struct Page<'a> {
     /// For everything that has no function here, such as paths, clipping and turning.
     pub surface: Surface<'a>,
-    known: &'a mut HashMap<(u64, u32), Option<Font>>,
+    fonts: &'a mut Fonts,
     links: Vec<(Rect, String)>,
 }
 
@@ -296,6 +309,11 @@ impl Page<'_> {
         self.surface.push_transform(&Transform::from_translate(x, y));
         self.surface.draw_image(image, size);
         self.surface.pop();
+    }
+
+    /// Lays out one line of text that is only known now, as in pictures that have text.
+    pub fn lay_out(&mut self, run: Run) -> Laid {
+        self.fonts.lay_out(&[run], None, Align::Left, Spacing::Lines(1.0))
     }
 
     /// Puts all lines of a text below each other.
@@ -349,7 +367,7 @@ impl Page<'_> {
     /// The font that parley found, as the PDF needs it.
     pub(crate) fn font(&mut self, font: &parley::FontData) -> Option<Font> {
         let (data, id) = font.data.clone().into_raw_parts();
-        self.known.entry((id, font.index)).or_insert_with(|| Font::new(data.into(), font.index)).clone()
+        self.fonts.known.entry((id, font.index)).or_insert_with(|| Font::new(data.into(), font.index)).clone()
     }
 
     /// Makes an area lead to an address: its left, top, right and bottom, as the surface is now.

@@ -8,7 +8,7 @@ mod tables;
 mod tests;
 
 use crate::chart::{self, Chart};
-use crate::drawing::{self, Frame, Group, Paint, Pictures, Shape, Source, geometry};
+use crate::drawing::{self, Frame, Group, Paint, Picture, Pictures, Shape, Source, geometry, geometry::Geometry};
 use crate::package::{Package, Relation, Xml, emu, parse};
 use crate::text::{Page, Writer};
 use crate::theme::Theme;
@@ -429,8 +429,25 @@ impl<'s> Reader<'s, '_> {
         if let Some(pic) = inside.child("oleObj").and_then(|o| o.child("pic")) {
             return self.items.extend(drawing::picture(&self.source, pic, frame).map(Item::Shape));
         }
+        if let Some(shape) = inside.child("oleObj").and_then(|o| self.preview(o, frame)) {
+            return self.items.push(Item::Shape(shape));
+        }
         let name = names(node).and_then(|n| n.child("cNvPr")).and_then(|n| n.attr("name")).unwrap_or_default();
         self.items.push(Item::Chart(chart::empty(self.writer, &self.source, name, size), frame));
+    }
+
+    /// How something from another program looks there, which older files keep in a drawing of its own (VML).
+    fn preview(&self, object: Node, frame: Frame) -> Option<Shape> {
+        let (package, id) = (self.source.package, object.attr("spid")?);
+        let part = &self.source.relations.values().find(|r| r.kind == "vmlDrawing" && !r.external)?.target;
+        let text = package.text(part)?;
+        let xml = parse(&text).ok()?;
+        let shape = xml.descendants().find(|n| n.is("shape") && n.attributes().any(|a| matches!(a.name(), "id" | "spid") && a.value() == id))?;
+        let relations = package.relations(part);
+        let image = relations.get(shape.child("imagedata")?.attr("relid")?).filter(|r| !r.external)?;
+        let image = self.source.pictures.get(package, &image.target)?;
+        let paint = Paint::Picture(Picture { image, crop: [0.0; 4], inset: [0.0; 4], opacity: 1.0, tile: None });
+        Some(Shape { frame, geometry: Geometry::rectangle(frame.w, frame.h), paint, line: None })
     }
 
     /// The shapes that PowerPoint made of a SmartArt diagram and saved along with it.

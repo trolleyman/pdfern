@@ -282,6 +282,47 @@ fn shapes_groups_and_pictures_are_drawn() {
 }
 
 #[test]
+fn older_objects_show_their_preview() {
+    let frame = xfrm(0, 0, 50, 50, "").replace("a:xfrm", "p:xfrm");
+    let object = format!(
+        r#"<p:graphicFrame><p:nvGraphicFramePr/>{frame}<a:graphic><a:graphicData><p:oleObj spid="_x0000_s2"/></a:graphicData></a:graphic></p:graphicFrame>"#
+    );
+    let mut deck = Deck::new(&[]);
+    deck.slide(&object, "", "", &[("rId2", "vmlDrawing", "../drawings/v.vml")]);
+    let shapes = r#"<v:shape id="_x0000_s1"/><v:shape id="_x0000_s2"><v:imagedata o:relid="rId1"/></v:shape>"#;
+    deck.add("ppt/drawings/v.vml", format!(r#"<xml xmlns:v="urn:v" xmlns:o="urn:o">{shapes}</xml>"#));
+    deck.add("ppt/drawings/_rels/v.vml.rels", relations(&[("rId1", "image", "../media/a.png")]));
+    deck.add("ppt/media/a.png", png());
+    let page = deck.open().render(0, 1.0).unwrap();
+    assert!(pixel(&page, 5, 25)[0] > 200 && pixel(&page, 45, 25)[2] > 200);
+    assert_eq!(pixel(&page, 60, 25), [255; 3]);
+}
+
+#[test]
+fn metafiles_are_drawn_and_cropped() {
+    // A picture of 100 by 100 pixels, where the left half is red.
+    let longs = |all: &[i32]| all.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+    let mut emf = longs(&[1, 88, 0, 0, 99, 99, 0, 0, 10_000, 10_000]);
+    emf.extend(b" EMF");
+    emf.resize(72, 0);
+    emf.extend(longs(&[1000, 1000, 1000, 1000, 39, 24, 1, 0, 0xff, 0, 37, 12, 1, 43, 24, 0, 0, 50, 100, 14, 20, 0, 0, 20]));
+    let picture = |x: i32, crop: &str| {
+        let frame = xfrm(x, 0, 50, 50, "");
+        format!(
+            r#"<p:pic><p:nvPicPr/><p:blipFill><a:blip r:embed="rId2"/>{crop}<a:stretch/></p:blipFill><p:spPr>{frame}<a:prstGeom prst="rect"/></p:spPr></p:pic>"#
+        )
+    };
+    let mut deck = Deck::new(&[]);
+    let shapes = picture(0, "") + &picture(100, r#"<a:srcRect l="25000" r="25000"/>"#) + &picture(200, r#"<a:srcRect r="50000"/>"#);
+    deck.slide(&shapes, "", "", &[("rId2", "image", "../media/a.emf")]);
+    deck.add("ppt/media/a.emf", emf);
+    let page = deck.open().render(0, 1.0).unwrap();
+    let (white, red) = ([255; 3], [255, 0, 0]);
+    let all = [(20, 25), (30, 25), (60, 25), (95, 25), (120, 25), (130, 25), (155, 25), (210, 25), (245, 25), (255, 25)];
+    assert_eq!(all.map(|(x, y)| pixel(&page, x, y)), [red, white, white, white, red, white, white, red, red, white]);
+}
+
+#[test]
 fn text_has_its_look_and_place() {
     let body = |properties: &str, text: &str| format!("<a:bodyPr {properties}/>{text}");
     let at = |x: i32, y: i32, properties: &str, text: &str| {
