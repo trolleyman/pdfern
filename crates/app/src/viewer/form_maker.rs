@@ -595,6 +595,11 @@ impl Viewer {
         let mut out = vec![];
         // Pages are white in dark mode too.
         let ink = Hsla::from(rgb(0x1f5fbf));
+        // Names would be on top of what fields say, or of the choices that a list shows.
+        let shows = |f: &pdfrond_pdf::FormField| {
+            !f.text.is_empty() || matches!(&f.input, pdfrond_pdf::Input::Choice { list: true, options, .. } if !options.is_empty())
+        };
+        let filled: HashSet<usize> = self.form_fields(page).iter().filter(|f| shows(f)).map(|f| f.id).collect();
         for setup in self.setups(page).iter() {
             let [l, top, r, b] = setup.rect.map(|v| v * zoom);
             let place = div().absolute().left(px(l)).top(px(top)).w(px(r - l)).h(px(b - top));
@@ -602,7 +607,7 @@ impl Viewer {
             let place = place.bg(ink.opacity(TINT)).border_1().border_color(ink.opacity(EDGE)).when(round, |d| d.rounded_full());
             // Boxes to tick have no room for their name.
             let size = ((b - top) * 0.55).clamp(8.0, 12.0);
-            let has_room = !is_square(setup.kind) && b - top >= 11.0 && r - l >= 24.0;
+            let has_room = !filled.contains(&setup.id) && !is_square(setup.kind) && b - top >= 11.0 && r - l >= 24.0;
             let name = has_room.then(|| {
                 let name = div().min_w_0().truncate().text_size(px(size)).line_height(px(size * 1.25)).text_color(ink.opacity(0.8));
                 name.child(setup.name.clone())
@@ -654,7 +659,8 @@ impl Viewer {
         let typed = |field: &Entity<Field>, wide: f32| boxed(field, t).flex_none().w(px(wide)).cursor(CursorStyle::IBeam);
 
         let refused = self.maker.refused.clone();
-        let name = typed(&self.maker.name, 170.0).id("field-name").when_some(refused, |d, why| {
+        // Narrower where the row would not fit otherwise.
+        let name = typed(&self.maker.name, if self.view.0 < 540.0 { 130.0 } else { 170.0 }).id("field-name").when_some(refused, |d, why| {
             // It is a sentence of its own here.
             let why = why[..1].to_uppercase() + &why[1..];
             d.border_color(rgb(RED)).tooltip(crate::style::tip(why))
