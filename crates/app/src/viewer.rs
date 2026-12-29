@@ -12,13 +12,14 @@ pub mod menu;
 mod ocr;
 mod pages;
 mod signature;
+mod spelling;
 
 use crate::bench::Bench;
 use crate::field::{Field, FieldEvent, Placed};
 use crate::frame;
 use crate::touch::{self, Hold};
 use crate::platform::{self, Chosen};
-use crate::settings::{Acceleration, Appearance, History, HomeEnd, SIDEBAR_WIDTH, SIDEBAR_WIDTHS, THUMB_COLUMNS, Settings, Sidebar, Smooth, Zoom};
+use crate::settings::{Acceleration, Appearance, History, HomeEnd, SIDEBAR_WIDTH, SIDEBAR_WIDTHS, THUMB_COLUMNS, Settings, Sidebar, Smooth, Spelling, Zoom};
 use crate::style::{Look, Theme, bind, boxed, icon_button, options, text_button, tip};
 use gpui::{prelude::FluentBuilder, *};
 use pdfrond_pdf::{Bookmark, Document, Link, PageText, Target};
@@ -325,6 +326,7 @@ pub struct Viewer {
     fields: HashMap<usize, Arc<Vec<pdfrond_pdf::FormField>>>,
     /// The field, by page and number, whose choices are shown.
     form_menu: Option<(usize, usize)>,
+    spelling: spelling::Checked,
     picked: pages::Picked,
     glide: pages::Glide,
     coast: Coast,
@@ -483,6 +485,7 @@ impl Viewer {
             retired: vec![],
             fields: HashMap::new(),
             form_menu: None,
+            spelling: Default::default(),
             picked: Default::default(),
             glide: Default::default(),
             coast: Default::default(),
@@ -2701,6 +2704,7 @@ impl Viewer {
             div().id(name).flex().items_center().child(div().w(px(if small { 112.0 } else { 150.0 })).flex_none().child(name)).child(options.flex_1())
         };
         let now = Settings::of(cx).clone();
+        let spelling = change.clone();
         let (appearance, zoom, sidebar, history, home_end, smooth, acceleration) =
             (change.clone(), change.clone(), change.clone(), change.clone(), change.clone(), change.clone(), change);
         let panel = div()
@@ -2733,6 +2737,9 @@ impl Viewer {
             .child(row("Sidebar at start", options(Sidebar::ALL, now.sidebar, t, move |v, _, cx| sidebar(cx, &|s| s.sidebar = v))))
             .child(row("Back and forward", options(History::ALL, now.history, t, move |v, _, cx| history(cx, &|s| s.history = v))))
             .child(row("Home/End keys", options(HomeEnd::ALL, now.home_end, t, move |v, _, cx| home_end(cx, &|s| s.home_end = v))))
+            .when(crate::spelling::AVAILABLE, |d| {
+                d.child(row("Check spelling", options(Spelling::ALL, now.spelling, t, move |v, _, cx| spelling(cx, &|s| s.spelling = v))))
+            })
             // macOS smooths by itself.
             .when(!cfg!(target_os = "macos"), |d| {
                 d.child(row("Smooth scrolling", options(Smooth::ALL, now.smooth, t, move |v, _, cx| smooth(cx, &|s| s.smooth = v))))
@@ -2872,6 +2879,7 @@ impl Viewer {
                 _ => d,
             })
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::spelling_down))
             .on_scroll(cx.listener(|this, e: &ScrollEvent, window, cx| {
                 let d = e.delta.pixel_delta(px(40.0));
                 if e.modifiers.secondary(cx) {
@@ -3064,6 +3072,7 @@ impl Render for Viewer {
         let password = self.password.as_ref().map(|p| p.wrong).map(|wrong| self.password_panel(wrong, t, cx));
 
         let page_menu = self.draw_page_menu(t, cx);
+        let spelling_menu = self.draw_spelling_menu(t, cx);
         let recognition = self.draw_recognition(t, cx);
         let certifying = self.certificate_panel(t, cx);
         let about = self.about_panel(t, cx);
@@ -3233,6 +3242,7 @@ impl Render for Viewer {
             .children(signing)
             .children(password)
             .children(page_menu)
+            .children(spelling_menu)
             .children(certifying)
             .children(about)
             .children(recognition)
