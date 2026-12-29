@@ -26,7 +26,7 @@ macro_rules! choice {
 choice!(Appearance, "appearance", System "system" "System", Light "light" "Light", Dark "dark" "Dark");
 choice!(
     /// The zoom when a document opens. `Automatic` is 100%, or less if the page is wider than the window.
-    Zoom, "zoom", Automatic "automatic" "Automatic", Width "width" "Fit width", Actual "actual" "100%"
+    Zoom, "zoom", Automatic "automatic" "Automatic", Width "width" "Fit to width", Actual "actual" "100%"
 );
 choice!(
     /// Whether to draw with the graphics card.

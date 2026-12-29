@@ -51,7 +51,8 @@ For v0.1.2. Finished ones are ticked, and removed with the next release.
 - [x] Adding pages from several files at once, chosen in one dialog
 - [ ] Pictures in Word and PowerPoint files that are drawings (wmf, emf)
 - [x] While a page is drawn, a blurred one is shown if possible. Only if there is none for more than half a second, dots say that it is coming.
-- [ ] A review of the code for bugs, and of the wording of menus, tooltips and messages
+- [x] A review of the wording of menus, tooltips and messages
+- [ ] A review of the code for bugs
 - [ ] Dragging pages out of the sidebar gives a PDF of them: to the Finder, other programs, and other windows
 - [ ] Spelling in text boxes: words that may be wrong are underlined, with suggestions. macOS has a checker that apps can ask. Linux, Windows
   and the web need a dictionary that comes along, which has to be small and freely licensed.

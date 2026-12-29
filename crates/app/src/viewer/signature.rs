@@ -412,7 +412,7 @@ impl Viewer {
             .child(Self::panel_title("Signatures"))
             .child(div().id("signatures").max_h(px(330.0)).overflow_y_scroll().flex().flex_wrap().gap(px(9.0)).children(cards).child(new))
             .child(
-                div().flex().items_center().justify_between().child(div().text_color(t.faint).child("Saved on this computer")).child(
+                div().flex().items_center().justify_between().child(div().text_color(t.faint).child(if cfg!(target_family = "wasm") { "Saved in this browser" } else { "Saved on this computer" })).child(
                     text_button("signature-cancel", "Cancel", false, t).on_click(cx.listener(|this, _, _, cx| this.close_signing(cx))),
                 ),
             )

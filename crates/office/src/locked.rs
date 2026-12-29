@@ -194,7 +194,7 @@ pub fn unlock(data: &[u8], password: &str) -> Result<Option<Vec<u8>>> {
     let mut out = match (version & 0xFFFF, version >> 16) {
         (4, 4) => unlock_agile(&info[8..], content, password)?,
         (2..=4, 2) => unlock_standard(&info, content, password)?,
-        _ => return Err(Error("it is locked in a way that is not known here".into())),
+        _ => return Err(Error("it is locked in a way that PDFrond can't open".into())),
     };
     if let Some(out) = &mut out {
         out.truncate(size);
@@ -206,7 +206,7 @@ pub fn unlock(data: &[u8], password: &str) -> Result<Option<Vec<u8>>> {
 fn unlock_agile(info: &[u8], content: &[u8], password: &str) -> Result<Option<Vec<u8>>> {
     let text = String::from_utf8_lossy(info);
     let xml = parse(text.trim_end_matches('\0'))?;
-    let unknown = || Error("it is locked in a way that is not known here".into());
+    let unknown = || Error("it is locked in a way that PDFrond can't open".into());
     let read = || {
         let root = xml.root_element();
         let about = root.child("keyData")?;
@@ -255,7 +255,7 @@ fn unlock_standard(info: &[u8], content: &[u8], password: &str) -> Result<Option
         Hash::Sha1.of(&[&block])
     };
     let key = [half(0x36), half(0x5C)].concat();
-    let unknown = || Error("it is locked in a way that is not known here".into());
+    let unknown = || Error("it is locked in a way that PDFrond can't open".into());
     let key = key.get(..key_size).ok_or_else(unknown)?;
     let (input, value) = (decrypt_plain(key, input).ok_or_else(unknown)?, decrypt_plain(key, value).ok_or_else(unknown)?);
     if !value.starts_with(&Hash::Sha1.of(&[&input])) {

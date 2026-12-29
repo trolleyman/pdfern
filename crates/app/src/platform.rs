@@ -41,6 +41,19 @@ pub fn choose(files: Files, window: &Window, cx: &App) -> Task<Result<Option<Cho
     cx.spawn(async move |_| Ok(chosen.await?.into_iter().next()))
 }
 
+/// Why a file could not be read or written, without the numbers of the system.
+#[cfg(not(target_family = "wasm"))]
+fn reason(e: &std::io::Error) -> String {
+    use std::io::ErrorKind;
+    match e.kind() {
+        ErrorKind::NotFound => "it is not there any more".into(),
+        ErrorKind::PermissionDenied => "you are not allowed to".into(),
+        ErrorKind::StorageFull => "the disk is full".into(),
+        ErrorKind::ReadOnlyFilesystem => "nothing can be changed there".into(),
+        _ => e.to_string(),
+    }
+}
+
 #[cfg(not(target_family = "wasm"))]
 mod desktop {
     use super::*;
@@ -57,7 +70,7 @@ mod desktop {
         let stamp = stamp(path);
         match std::fs::read(path) {
             Ok(data) => Ok(Chosen { name, path: Some(path.into()), data, stamp }),
-            Err(e) => Err(format!("Could not read {name}: {e}").into()),
+            Err(e) => Err(format!("Could not read {name}: {}", reason(&e)).into()),
         }
     }
 
@@ -117,7 +130,7 @@ mod desktop {
             let chosen = match shown.await {
                 Ok(chosen) => chosen,
                 Err(ashpd::Error::Response(_)) => return Ok(vec![]),
-                Err(e) => return Err(format!("Could not show the file chooser: {e}").into()),
+                Err(_) => return Err("Could not show the file chooser".into()),
             };
             let paths = chosen.uris().iter().filter_map(|uri| url::Url::parse(uri.as_str()).ok()?.to_file_path().ok());
             let paths: Vec<PathBuf> = paths.collect();
@@ -144,7 +157,7 @@ mod desktop {
         cx.background_executor().spawn(async move {
             match paths.await {
                 Ok(Ok(Some(paths))) => paths.iter().map(|p| read(p)).collect(),
-                Ok(Err(e)) => Err(format!("Could not show the file chooser: {e}").into()),
+                Ok(Err(_)) => Err("Could not show the file chooser. Drop the file on the window instead.".into()),
                 _ => Ok(vec![]),
             }
         })
@@ -205,7 +218,7 @@ mod desktop {
                 (Some(path), _) => path,
                 (None, Some(asked)) => match asked.await {
                     Ok(Ok(Some(path))) => path,
-                    Ok(Err(e)) => return Err(format!("Could not show the file chooser: {e}").into()),
+                    Ok(Err(_)) => return Err("Could not show the file chooser".into()),
                     _ => return Ok(None),
                 },
                 (None, None) => return Ok(None),
@@ -213,7 +226,7 @@ mod desktop {
             let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
             match write(&path, &document.save()) {
                 Ok(()) => Ok(Some(Saved { name, stamp: stamp(&path), path: Some(path) })),
-                Err(e) => Err(format!("Could not save {name}: {e}").into()),
+                Err(e) => Err(format!("Could not save {name}: {}", reason(&e)).into()),
             }
         })
     }
@@ -319,7 +332,7 @@ mod desktop {
             match shown.await {
                 Ok(()) | Err(ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled)) => Ok(()),
                 Err(ashpd::Error::Response(_)) => Err("Printing did not work".into()),
-                Err(e) => Err(format!("Could not show the print dialog: {e}").into()),
+                Err(_) => Err("Could not show the print dialog".into()),
             }
         })
     }
@@ -334,7 +347,7 @@ mod desktop {
 
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     pub fn print(_: String, _: Arc<Document>, _: &App) -> Task<Result<(), SharedString>> {
-        Task::ready(Err("Printing does not work on this system yet".into()))
+        Task::ready(Err("Printing does not work on Windows yet. Save the file, and print it with another program.".into()))
     }
 }
 #[cfg(not(target_family = "wasm"))]

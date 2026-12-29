@@ -814,10 +814,10 @@ impl Viewer {
                 self.markup.cropping = false;
                 self.drop_float();
                 self.edit(new, cx);
-                let things = if count == 1 { "annotation".into() } else { format!("{count} annotations") };
-                self.say(format!("Deleted {}{things}. Undo brings them back.", if count == 1 { "one " } else { "" }), cx);
+                let (things, them) = if count == 1 { ("annotation", "it") } else { ("annotations", "them") };
+                self.say(format!("Deleted {count} {things}. Undo brings {them} back."), cx);
             }
-            Err(_) => self.say("There are no annotations to delete", cx),
+            Err(e) => self.say(format!("Could not delete the annotations: {}", e.0), cx),
         }
     }
 
@@ -1127,7 +1127,7 @@ impl Viewer {
                 .await;
             let _ = this.update(cx, |this, cx| match picture {
                 Some(picture) => this.place_picture(&picture, cx),
-                None => this.say("Nothing here that can be pasted", cx),
+                None => this.say("Nothing to paste. Copy a picture or pages first.", cx),
             });
         })
         .detach();
@@ -2353,7 +2353,7 @@ impl Viewer {
                 cx.notify();
             }))
         };
-        let (edge, inside) = (part("edge", "Line", false), part("inside", "Fill", true));
+        let (edge, inside) = (part("edge", "Outline", false), part("inside", "Fill", true));
         div().flex().items_center().gap(px(2.0)).child(edge).child(inside).child(line())
     }
 
@@ -2642,7 +2642,7 @@ impl Viewer {
             Some(Tool::Select) => {
                 let on = self.group.deep;
                 let deep = div().id("deep").h(px(30.0)).px(px(8.0)).flex().items_center().rounded(px(6.0));
-                let deep = deep.map(|d| if on { d.bg(t.pressed) } else { d.hover(|s| s.bg(t.hover)) }).child("Include page content");
+                let deep = deep.map(|d| if on { d.bg(t.pressed) } else { d.hover(|s| s.bg(t.hover)) }).child("Also text and pictures of the page");
                 Some(bar(t).child(deep.on_click(cx.listener(|this, _, _, cx| {
                     this.group.deep = !this.group.deep;
                     cx.notify();
@@ -2674,7 +2674,7 @@ impl Viewer {
                     .on_click(cx.listener(|this, _, window, cx| this.sign(window, cx))),
             )
             .child(line())
-            .child(tool("select", "Select box", Tool::Select, cx))
+            .child(tool("select", "Select several", Tool::Select, cx))
             .child(tool("arrange", "Move elements", Tool::Arrange, cx));
         div().absolute().bottom(px(16.0)).w_full().flex().flex_col().items_center().gap(px(8.0)).children(options).children(figures).child(tools)
     }

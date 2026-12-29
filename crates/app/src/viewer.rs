@@ -2761,9 +2761,9 @@ impl Viewer {
                     ),
             )
             .child(row("Appearance", options(Appearance::ALL, now.appearance, t, move |v, _, cx| appearance(cx, &|s| s.appearance = v))))
-            .child(row("Initial zoom", options(Zoom::ALL, now.zoom, t, move |v, _, cx| zoom(cx, &|s| s.zoom = v))))
+            .child(row("Zoom on opening", options(Zoom::ALL, now.zoom, t, move |v, _, cx| zoom(cx, &|s| s.zoom = v))))
             .child(row("Sidebar at start", options(Sidebar::ALL, now.sidebar, t, move |v, _, cx| sidebar(cx, &|s| s.sidebar = v))))
-            .child(row("Back and forward", options(History::ALL, now.history, t, move |v, _, cx| history(cx, &|s| s.history = v))))
+            .child(row("Back/forward buttons", options(History::ALL, now.history, t, move |v, _, cx| history(cx, &|s| s.history = v))))
             .child(row("Home/End keys", options(HomeEnd::ALL, now.home_end, t, move |v, _, cx| home_end(cx, &|s| s.home_end = v))))
             // macOS smooths by itself.
             .when(!cfg!(target_os = "macos"), |d| {
@@ -2800,12 +2800,14 @@ impl Viewer {
     }
 
     fn password_panel(&self, wrong: bool, t: Theme, cx: &mut Context<Self>) -> Div {
+        let file = self.password.as_ref().and_then(|p| p.file.as_ref());
+        let name = file.map_or("this file", |f| f.file.name.as_str());
         let panel = Self::panel(t)
             .child(Self::panel_title("Password needed"))
             .child(
                 div()
                     .text_color(t.faint)
-                    .child(if wrong { "Wrong password" } else { "Enter the password" }),
+                    .child(if wrong { "Wrong password".to_string() } else { format!("Enter the password for {name}") }),
             )
             .child(boxed(&self.password_field, t))
             .child(
@@ -2846,7 +2848,7 @@ impl Viewer {
                             .on_click(cx.listener(|this, _, window, cx| this.new_document(window, cx))),
                     ),
             )
-            .child(div().text_color(t.faint).child("or drop one here"))
+            .child(div().text_color(t.faint).child("or drop a file here"))
     }
 
     /// Takes fingers that drag something on a page, or select text.

@@ -157,7 +157,7 @@ impl Document {
         let mut changes = vec![];
         for index in pages {
             let page = self.page(*index)?;
-            let num = page.num.ok_or_else(|| Error("this page is not an object of its own".into()))?;
+            let num = page.num.ok_or_else(|| Error("this page is stored in a way that can't be edited".into()))?;
             let mut dict = (*page.dict).clone();
             let angle = (page.rotate as i32 + turns.rem_euclid(4) * 90) % 360;
             dict.0.insert("Rotate".into(), object::Object::Int(angle as i64));

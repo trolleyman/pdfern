@@ -36,7 +36,7 @@ fn menus() -> Menus {
     }
     let mut file = vec![
         e("page", "New", Nothing, NewDocument),
-        e("two-windows", "New window", Nothing, NewWindow),
+        e("two-windows", if cfg!(target_family = "wasm") { "New tab" } else { "New window" }, Nothing, NewWindow),
         e("open", "Open...", Nothing, Open),
         None,
         e("save", "Save", Changes, Save),
@@ -135,8 +135,8 @@ pub fn menu_bar(columns: usize) -> Vec<Menu> {
         MenuItem::os_submenu("Services", SystemMenuType::Services),
         MenuItem::separator(),
         MenuItem::action("Hide PDFrond", Hide),
-        MenuItem::action("Hide Others", HideOthers),
-        MenuItem::action("Show All", ShowAll),
+        MenuItem::action("Hide others", HideOthers),
+        MenuItem::action("Show all", ShowAll),
         MenuItem::separator(),
         MenuItem::action("Quit PDFrond", Quit),
     ]);

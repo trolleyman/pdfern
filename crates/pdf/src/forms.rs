@@ -228,7 +228,7 @@ impl Document {
         let own = self.file.get(&shown.dict, "Annots").array().and_then(|a| a.get(id)).cloned().ok_or_else(missing)?;
         let Object::Ref(own, _) = own else {
             // Written right in the list of the page. It becomes an object of its own first.
-            let num = shown.num.ok_or_else(|| Error("this page is not an object of its own".into()))?;
+            let num = shown.num.ok_or_else(|| Error("this page is stored in a way that can't be edited".into()))?;
             let mut list = self.file.get(&shown.dict, "Annots").array().unwrap_or_default().to_vec();
             let new = self.file.fresh_number();
             list[id] = Object::Ref(new, 0);

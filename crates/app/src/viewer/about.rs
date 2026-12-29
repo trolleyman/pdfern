@@ -235,7 +235,7 @@ impl Viewer {
                 self.list_panel(licence.name, list, About::Licences, t, cx)
             }
             About::Document => Self::panel(t)
-                .child(Self::panel_title("Document"))
+                .child(Self::panel_title("Document details"))
                 .child(facts)
                 .child(
                     div()

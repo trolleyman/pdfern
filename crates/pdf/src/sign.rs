@@ -135,7 +135,7 @@ impl Document {
             return Err(Error("the file is damaged, and repairing it would break the signature it has".into()));
         }
         let page = self.file.pages.get(new.page).ok_or_else(|| Error("no such page".into()))?;
-        let num = page.num.ok_or_else(|| Error("this page is not an object of its own".into()))?;
+        let num = page.num.ok_or_else(|| Error("this page is stored in a way that can't be edited".into()))?;
         let Object::Ref(root, _) = *self.file.trailer.raw("Root") else { return Err(Error("the file is damaged".into())) };
         let mut catalog = self.file.object(root).dict().cloned().ok_or_else(|| Error("the file is damaged".into()))?;
         let mut changes = vec![];

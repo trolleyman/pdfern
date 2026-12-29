@@ -110,7 +110,7 @@ impl Crypt {
         let (o, u) = (bytes("O"), bytes("U"));
         let encrypt_metadata = dict.raw("EncryptMetadata").bool().unwrap_or(true);
         if dict.raw("Filter").name().is_some_and(|f| f != "Standard") {
-            return Err("unsupported security handler");
+            return Err("it is locked in a way that PDFrond can't open");
         }
         let by_name = |name: &str| {
             let filter = dict.raw("CF").dict().map(|d| d.raw(name).clone()).unwrap_or_default();
@@ -130,7 +130,7 @@ impl Crypt {
         let key = if r >= 5 {
             let ue = bytes("UE");
             if u.len() < 48 || ue.len() < 32 {
-                return Err("damaged encryption dictionary");
+                return Err("the file is damaged");
             }
             let password = &password.as_bytes()[..password.len().min(127)];
             let hash = |salt: &[u8], user: &[u8]| {

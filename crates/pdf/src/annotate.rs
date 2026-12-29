@@ -485,7 +485,7 @@ struct Edit<'a> {
 impl<'a> Edit<'a> {
     fn new(document: &'a Document, index: usize) -> Result<Edit<'a>, Error> {
         let page = document.page(index)?;
-        let num = page.num.ok_or_else(|| Error("this page is not an object of its own".into()))?;
+        let num = page.num.ok_or_else(|| Error("this page is stored in a way that can't be edited".into()))?;
         // Other programs read them as signed numbers.
         if document.file.next_number() > i32::MAX as u32 - 1000 {
             return Err(Error("the file has no numbers left for new objects".into()));
@@ -1656,7 +1656,7 @@ impl Document {
             Change::Width(width) if now.kind == Kind::Drawing => {
                 let strokes = self.strokes(edit.page, &a).0;
                 if !can_draw(&strokes, width) {
-                    return Err(Error("the file does not say where its lines are".into()));
+                    return Err(Error("part of it is missing in the file".into()));
                 }
                 edit.drawing(&mut a, &strokes, width, now.color);
             }
@@ -1715,16 +1715,16 @@ impl Document {
                     Kind::Drawing => {
                         let (strokes, width) = self.strokes(edit.page, &a);
                         if !can_draw(&strokes, width) {
-                            return Err(Error("the file does not say where its lines are".into()));
+                            return Err(Error("part of it is missing in the file".into()));
                         }
                         edit.drawing(&mut a, &strokes, width, color);
                     }
-                    _ => return Err(Error("its colour can not change".into())),
+                    _ => return Err(Error("its colour can't be changed".into())),
                 }
             }
             Change::Move(x, y) => {
                 if !is_finite(&(x, y)) {
-                    return Err(Error("there is no such place".into()));
+                    return Err(Error("it can't go there".into()));
                 }
                 let (from, to) = (edit.to_page((0.0, 0.0)), edit.to_page((x, y)));
                 let by = [to.0 - from.0, to.1 - from.1];
@@ -1748,7 +1748,7 @@ impl Document {
                     Kind::Drawing => {
                         let (mut strokes, width) = self.strokes(edit.page, &a);
                         if !can_draw(&strokes, width) {
-                            return Err(Error("the file does not say where its lines are".into()));
+                            return Err(Error("part of it is missing in the file".into()));
                         }
                         let from = bounds(strokes.iter().flatten().copied());
                         let scale = |new: f32, old: f32| if old > 0.01 { ((new - 2.0 * width).max(0.01)) / old } else { 1.0 };
@@ -1769,7 +1769,7 @@ impl Document {
                     _ => return Err(Error("its shape can not change".into())),
                 }
             }
-            _ => return Err(Error("it can not change like this".into())),
+            _ => return Err(Error("it can't be changed like this".into())),
         }
         edit.put(Some(id), a);
         Ok(edit.done())

@@ -144,7 +144,7 @@ impl Viewer {
                 let time = now();
                 if !(identity.valid.0..=identity.valid.1).contains(&time) {
                     self.stop_certifying(window, cx);
-                    return self.say(format!("The certificate of {} has expired or is not valid yet", identity.name), cx);
+                    return self.say(format!("The certificate of {} {}", identity.name, if time > identity.valid.1 { "has expired" } else { "is not valid yet" }), cx);
                 }
                 self.pick(None, cx);
                 self.markup.open = true;
@@ -155,7 +155,7 @@ impl Viewer {
                     Some(Certifying::Placing { identity, .. }) => identity.name.clone(),
                     _ => String::new(),
                 };
-                self.say(format!("Drag a box for the signature of {name}"), cx);
+                self.say(format!("Click where the signature of {name} goes, or drag a box"), cx);
             }
             Err(Error::Password) => *wrong = true,
             Err(e) => {
@@ -319,11 +319,11 @@ impl Viewer {
         let Some(Certifying::Choosing { file, wrong, saved, look }) = &self.certifying else { return None };
         let label = |text: &'static str| div().text_color(t.faint).child(text);
         let name = file.as_ref().map(|f| SharedString::from(f.0.clone()));
-        let choose = text_button("certificate-file", if name.is_some() { "Change..." } else { "Choose a file..." }, name.is_none(), t)
+        let choose = text_button("certificate-file", if name.is_some() { "Change..." } else { "Choose file..." }, name.is_none(), t)
             .on_click(cx.listener(|this, _, window, cx| this.choose_certificate(window, cx)));
         let panel = Self::panel(t)
             .w(px(460.0))
-            .child(Self::panel_title("Sign with a certificate"))
+            .child(Self::panel_title("Sign with certificate"))
             .child(label("Shows who signed the file, and whether it was changed since."))
             .child(
                 div()
@@ -334,7 +334,7 @@ impl Viewer {
                     .child(div().flex_1().min_w_0().truncate().when(name.is_none(), |d| d.text_color(t.faint)).child(name.unwrap_or("A .p12 or .pfx file".into()))),
             )
             .when(file.is_some(), |d| {
-                d.child(label(if *wrong { "Wrong password" } else { "Password of the file" }))
+                d.child(label(if *wrong { "Wrong password" } else { "Password of the certificate" }))
                     .child(boxed(&self.certificate_field, t))
                     .child(label("How it looks"))
                     .child(Self::signature_choices(saved, *look, t, cx))

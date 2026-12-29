@@ -337,12 +337,12 @@ impl Document {
     /// A version in which some of what `items` found on the page is different. `chosen` are numbers of its operators.
     pub fn rework(&self, index: usize, items: &Items, chosen: &[usize], change: &Rework) -> Result<Document, Error> {
         let page = self.page(index)?;
-        let num = page.num.ok_or_else(|| Error("this page is not an object of its own".into()))?;
+        let num = page.num.ok_or_else(|| Error("this page is stored in a way that can't be edited".into()))?;
         let effect = effect(change);
         if let Some(t) = effect
             && !is_sound(t)
         {
-            return Err(Error("there is no such place".into()));
+            return Err(Error("it can't go there".into()));
         }
         let mut names = Names::new(self, page.resources.dict(), page.resources.dict());
         // Colour gradients and the like stay with the page, unless they are told where to go.
@@ -362,8 +362,8 @@ impl Document {
     /// `there` is what the other page draws.
     pub fn transfer_items(&self, from: usize, items: &Items, chosen: &[usize], to: usize, there: &Items, by: (f32, f32)) -> Result<Document, Error> {
         let (old, new) = (self.page(from)?, self.page(to)?);
-        let num = new.num.ok_or_else(|| Error("this page is not an object of its own".into()))?;
-        let bad = || Error("there is no such place".into());
+        let num = new.num.ok_or_else(|| Error("this page is stored in a way that can't be edited".into()))?;
+        let bad = || Error("it can't go there".into());
         let back = page_transform(new, 1.0).invert().ok_or_else(bad)?;
         // From the coordinates of the one page to those of the other, which may be turned.
         let place = back.pre_concat(Transform::from_translate(by.0, by.1)).pre_concat(page_transform(old, 1.0));
@@ -407,7 +407,7 @@ impl Document {
 }
 
 fn refused() -> Error {
-    Error("the way it is written in the file does not allow it".into())
+    Error("it is stored in a way that can't be edited".into())
 }
 
 fn is_sound(t: Transform) -> bool {

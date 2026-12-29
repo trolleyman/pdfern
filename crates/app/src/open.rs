@@ -33,7 +33,9 @@ pub fn document(data: Vec<u8>, password: &str, picture: impl FnOnce(&[u8]) -> Op
             data = pdfrond_office::unlock(&data, password).map_err(|e| Error(e.0))?.ok_or_else(Error::password)?;
         }
         if pdfrond_office::kind(&data).is_none() {
-            return Ok((Document::open_with_password(data, password)?, false));
+            // It may still be a damaged PDF.
+            let other = |e: Error| if e.needs_password() { e } else { Error("it is not a PDF, picture, Word or PowerPoint file".into()) };
+            return Ok((Document::open_with_password(data, password).map_err(other)?, false));
         }
         let pdf = pdfrond_office::to_pdf(&data, FONTS.get().map_or(&[], Vec::as_slice)).map_err(|e| Error(e.0))?;
         return Ok((Document::open(pdf)?, true));

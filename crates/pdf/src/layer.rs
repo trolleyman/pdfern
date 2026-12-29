@@ -20,7 +20,7 @@ impl Document {
     /// A version with invisible words on a page.
     pub fn add_words(&self, index: usize, words: &[Word]) -> Result<Document, Error> {
         let page = self.page(index)?;
-        let num = page.num.ok_or_else(|| Error("this page is not an object of its own".into()))?;
+        let num = page.num.ok_or_else(|| Error("this page is stored in a way that can't be edited".into()))?;
         let back = page_transform(page, 1.0).invert().ok_or_else(|| Error("the page has no size".into()))?;
         let font = dict([
             ("Type", name("Font")),

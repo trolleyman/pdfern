@@ -247,7 +247,7 @@ impl Writer {
         if self.pages == 0 {
             return Err(Error("it has no pages".into()));
         }
-        self.document.finish().map_err(|e| Error(format!("the PDF could not be made: {e:?}")))
+        self.document.finish().map_err(|_| Error("it could not be made into a PDF".into()))
     }
 }
 
