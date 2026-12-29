@@ -19,6 +19,7 @@ mod ocr;
 mod page_size;
 mod pages;
 pub mod recent;
+mod redact;
 #[cfg(not(target_family = "wasm"))]
 mod recovery;
 mod password;
@@ -54,7 +55,7 @@ actions!(
         Open, Print, Find, FindNext, FindPrevious, CopyText, SelectAll, ZoomIn, ZoomOut, ActualSize, FitWidth, FitPage, OneColumn, TwoColumns, ThreeColumns, FourColumns, NewDocument, NewWindow, Quit, ToggleSidebar,
         LineUp, LineDown, ScrollLeft, ScrollRight, PageUp, PageDown, FirstPage, LastPage, Dismiss, Close, Back, Forward, Home, End, ToPage, DeleteAnnotations, ShowSettings,
         Highlight, Underline, TextBox, Markup, PastePicture, Remove, Save, SaveAs, SaveClean, SaveWord, SetPassword, Compress, Undo, Redo, RotateRight, RotateLeft, Confirm,
-        ShowAbout, ShowLicences, ShowSource, ShowDocument, Recognize, AddSignature, SignWithCertificate,
+        ShowAbout, ShowLicences, ShowSource, ShowDocument, Recognize, Redact, AddSignature, SignWithCertificate,
         Bold, Italic, Hide, HideOthers, ShowAll, Minimize, ZoomWindow, FullScreen
     ]
 );
@@ -376,6 +377,7 @@ pub struct Viewer {
     coast: Coast,
     arrange: arrange::Arrange,
     maker: form_maker::FormMaker,
+    redaction: redact::Redaction,
     typed: edit_text::Typed,
     certifying: Option<certificate::Certifying>,
     /// The certificate signatures of the document.
@@ -549,6 +551,7 @@ impl Viewer {
             coast: Default::default(),
             arrange: Default::default(),
             maker: form_maker::FormMaker::new(window, cx),
+            redaction: Default::default(),
             typed: Default::default(),
             certifying: None,
             signed: vec![],
@@ -743,6 +746,7 @@ impl Viewer {
         self.glide = Default::default();
         self.arrange.leave();
         self.maker.leave();
+        self.redaction = Default::default();
         self.certifying = None;
         if let Some(summary) = certificate::summary(&signed) {
             self.message = Some(summary.into());
@@ -816,6 +820,9 @@ impl Viewer {
     }
 
     fn print(&mut self, cx: &mut Context<Self>) {
+        if self.has_open_redactions(cx) {
+            return;
+        }
         self.finish_markup(cx);
         let Some(document) = &self.document else { return };
         let done = platform::print(self.name.to_string(), document.clone(), cx);
@@ -2282,6 +2289,7 @@ impl Viewer {
         markup.extend(self.draw_typing_over(page));
         markup.extend(self.draw_group(page, t));
         markup.extend(self.draw_making(page, t));
+        markup.extend(self.draw_redactions(page));
         markup.extend(self.draw_certifying(page, t));
         let fields = self.draw_fields(page);
         div()
@@ -3238,6 +3246,7 @@ impl Render for Viewer {
         let page_size = self.page_size_panel(t, cx);
         let locking = self.locking_panel(t, cx);
         let compressing = self.compressing_panel(t, cx);
+        let redacting = self.redact_panel(t, cx);
         let asking = self.versions.asking.is_some().then(|| self.save_panel(t, cx));
         #[cfg(target_os = "macos")]
         crate::macos::set_unsaved(cx.entity_id().as_u64(), self.is_modified(cx));
@@ -3270,6 +3279,7 @@ impl Render for Viewer {
             .on_action(cx.listener(|_, _: &ShowSource, _, cx| cx.open_url(about::SOURCE)))
             .on_action(cx.listener(|this, _: &ShowDocument, window, cx| this.show_document(window, cx)))
             .on_action(cx.listener(|this, _: &Recognize, window, cx| this.recognize(window, cx)))
+            .on_action(cx.listener(|this, _: &Redact, _, cx| this.pick(Some(markup::Tool::Redact), cx)))
             .on_action(cx.listener(|this, _: &AddSignature, window, cx| this.sign(window, cx)))
             .on_action(cx.listener(|this, _: &SignWithCertificate, window, cx| this.sign_with_certificate(window, cx)))
             .on_action(cx.listener(|this, _: &Close, window, cx| this.unless_modified(edit::After::Close, window, cx)))
@@ -3434,6 +3444,7 @@ impl Render for Viewer {
             .children(page_size)
             .children(locking)
             .children(compressing)
+            .children(redacting)
             .children(recognition)
             .children(asking)
             .children(found)

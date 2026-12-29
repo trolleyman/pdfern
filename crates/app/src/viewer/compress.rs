@@ -44,6 +44,9 @@ impl Compressing {
 
 impl Viewer {
     pub(super) fn open_compressing(&mut self, cx: &mut Context<Self>) {
+        if self.has_open_redactions(cx) {
+            return;
+        }
         self.finish_markup(cx);
         let Some(document) = self.document.clone() else { return };
         let executor = cx.background_executor().clone();

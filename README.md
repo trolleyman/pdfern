@@ -16,6 +16,7 @@ Fast, open source, local-first PDF editor for desktop and web.
 - Move text, pictures and shapes, also to other pages
 - OCR for scans (English only)
 - Signatures: drawn, from a photo, or with a certificate
+- Redact text and images, so that they are really gone
 - Export to Word
 - Compress files, and protect them with a password
 - Dark mode

@@ -99,6 +99,7 @@ impl Viewer {
         renumber(&mut self.fields, &to);
         self.markup.renumber(&to);
         self.comments.renumber(&to);
+        self.redaction.renumber(&to);
         // Links say which page they lead to.
         self.links.clear();
         self.stale_texts = self.texts.keys().copied().collect();

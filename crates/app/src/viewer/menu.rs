@@ -102,6 +102,7 @@ fn menus() -> Menus {
         e("rotate-left", "Rotate page left", Document, RotateLeft),
         None,
         e("scan", "Recognise text", Scans, Recognize),
+        e("redact", "Redact", Document, super::Redact),
         None,
         e("delete", "Delete annotations", Document, DeleteAnnotations),
     ];

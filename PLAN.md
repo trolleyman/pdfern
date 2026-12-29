@@ -25,8 +25,9 @@ What people open Acrobat for:
 - [x] Giving a file a password, changing it, and taking it off. Preview on macOS does not open files whose password has accented
   letters, though the file is right and other parts of macOS do.
 - [x] Compressing files: images with a lower resolution, and without what nothing uses any more. It shows the size first. Fonts stay whole.
-- [ ] Redaction: blacking out text and pictures so that they are really gone: from the page, the text for searching, comments, the title and earlier
-  versions in the file. Needs a test that looks for the words in the saved bytes, as a mistake would show what somebody meant to hide.
+- [x] Redaction: text, pixels and lines in marked areas are taken out of the page, its forms, patterns, masks and hidden layers, and comments
+  and fields there go. Title, bookmarks and metadata that mention the text go too, and the file is written anew without its old version.
+  Fonts stay whole, so they can still show which letters the document uses. A document can't be saved while marks are not applied.
 - [x] Sums and formats in forms: the usual scripts that Acrobat writes itself and short formulas, not all of JavaScript
 - [x] Making forms to fill in, with a single tool in the bar at the bottom. To be tried in Acrobat.
 - [x] Export to Word, with headings, lists, tables, columns and footnotes. To be tried in Word itself. Drawings become pictures.

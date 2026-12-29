@@ -29,6 +29,9 @@ async fn convert(document: Arc<Document>, executor: BackgroundExecutor) -> Resul
 impl Viewer {
     /// Asks where to save a Word file with the text and pictures. The open document and its file stay as they are.
     pub(super) fn save_word(&mut self, cx: &mut Context<Self>) {
+        if self.has_open_redactions(cx) {
+            return;
+        }
         self.finish_markup(cx);
         let Some(document) = self.document.clone() else { return };
         let folder = self.path.as_deref().and_then(platform::folder).or_else(|| self.versions.picture.clone().flatten());

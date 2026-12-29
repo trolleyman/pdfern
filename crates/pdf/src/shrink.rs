@@ -324,7 +324,7 @@ fn deflated(data: &[u8]) -> Vec<u8> {
 }
 
 /// A stream with other data in it, which is compressed by a filter.
-fn refilled(dict: &Dict, data: Vec<u8>, filter: &str, params: Option<Dict>) -> Object {
+pub(crate) fn refilled(dict: &Dict, data: Vec<u8>, filter: &str, params: Option<Dict>) -> Object {
     let mut dict = dict.clone();
     for key in ["Filter", "DecodeParms", "DP", "DL"] {
         dict.0.remove(key);
@@ -352,10 +352,10 @@ fn pack(file: &File, stream: &Stream) -> Option<Object> {
 }
 
 /// Pixels with 8 bits for each of some channels.
-struct Pixels {
-    data: Vec<u8>,
-    size: (usize, usize),
-    channels: usize,
+pub(crate) struct Pixels {
+    pub(crate) data: Vec<u8>,
+    pub(crate) size: (usize, usize),
+    pub(crate) channels: usize,
 }
 
 /// Smaller versions of a picture, or none if nothing is known about it that would allow more than for any other stream.
@@ -462,7 +462,7 @@ fn eight_bits(s: Samples, channels: usize) -> Option<Pixels> {
 }
 
 /// The object for a picture with other pixels.
-fn picture(dict: &Dict, pixels: &Pixels, data: Vec<u8>, filter: &str, params: Option<Dict>) -> Object {
+pub(crate) fn picture(dict: &Dict, pixels: &Pixels, data: Vec<u8>, filter: &str, params: Option<Dict>) -> Object {
     let mut dict = dict.clone();
     dict.0.insert("Width".into(), Object::Int(pixels.size.0 as i64));
     dict.0.insert("Height".into(), Object::Int(pixels.size.1 as i64));
@@ -482,7 +482,7 @@ fn looks_like_photo(pixels: &Pixels, packed: usize) -> bool {
     colors.len() > if n == 1 { 64 } else { 500 } && packed * 8 > pixels.data.len() * 6 / 5
 }
 
-fn jpeg(pixels: &Pixels, quality: u8) -> Option<Vec<u8>> {
+pub(crate) fn jpeg(pixels: &Pixels, quality: u8) -> Option<Vec<u8>> {
     use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
     let (w, h) = (u16::try_from(pixels.size.0).ok()?, u16::try_from(pixels.size.1).ok()?);
     let mut out = vec![];

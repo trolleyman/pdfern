@@ -52,6 +52,8 @@ pub struct File {
     /// The encryption dictionary with everything in it, which is itself never encrypted.
     pub(crate) locks: Dict,
     pub(crate) lock: Lock,
+    /// Something was redacted, so the old version must not stay in the file.
+    pub(crate) anew: bool,
     /// The cross references were unusable, so the file can not be added to.
     pub(crate) rebuilt: bool,
     /// There was something in front of the file, which is left out.
@@ -87,6 +89,7 @@ impl File {
             crypt: None,
             locks: Dict::default(),
             lock: Lock::AsBefore,
+            anew: false,
             rebuilt: false,
             had_junk,
             password: password.into(),
