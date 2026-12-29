@@ -103,6 +103,12 @@ impl Theme {
     }
 }
 
+/// A colour with its lightness multiplied, and then raised.
+pub fn lighter(color: Rgb, times: f32, plus: f32) -> Rgb {
+    let [h, s, l] = to_hsl(color);
+    from_hsl([h, s, l * times + plus])
+}
+
 fn preset(name: &str) -> Rgb {
     match name {
         "white" => [255; 3],

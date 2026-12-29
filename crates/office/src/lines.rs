@@ -2,7 +2,6 @@
 //!
 //! Parley finds the glyphs, but the lines are broken here, as it knows no tab stops, and breaks at other places than Office does.
 use crate::text::{Align, Look, Page, Run, Spacing, Writer};
-use crate::theme::Rgb;
 use krilla::text::{GlyphId, KrillaGlyph};
 use std::ops::Range;
 
@@ -44,8 +43,11 @@ pub struct Format {
     pub default_tab: f32,
     pub align: Align,
     pub spacing: Spacing,
-    /// Whether the text goes from right to left as a whole. Single words do so by themselves.
+    /// Whether the text goes from right to left as a whole, and then everything is counted from the right, also `left` and the tabs.
+    /// Single words go that way by themselves.
     pub rtl: bool,
+    /// Whether justified lines that end with a line break are left as they are, and not stretched as others.
+    pub loose_breaks: bool,
     /// The width and height of each `OBJECT` in the text.
     pub objects: Vec<[f32; 2]>,
     /// Lines that start above these heights have less room on the left and on the right, as something is there.
@@ -71,6 +73,7 @@ impl Default for Format {
             align: Align::Left,
             spacing: Spacing::Lines(1.0),
             rtl: false,
+            loose_breaks: false,
             objects: vec![],
             beside: vec![],
         }
@@ -170,6 +173,8 @@ fn metrics(font: &str) -> Option<(f32, f32)> {
         "verdana" => (1.005, 0.210),
         "consolas" => (0.914, 0.257),
         "georgia" => (0.917, 0.219),
+        // The fonts that stand in for these are much higher, which would push the lines of a list apart.
+        "symbol" | "wingdings" | "wingdings 2" | "wingdings 3" | "webdings" => (0.950, 0.220),
         _ => return None,
     })
 }
@@ -177,7 +182,7 @@ fn metrics(font: &str) -> Option<(f32, f32)> {
 /// How much smaller the font that stands in for another one must be to look as large, and to need about as much room.
 fn shrink(writer: &mut Writer, font: &str) -> f32 {
     match font.to_ascii_lowercase().as_str() {
-        "calibri" | "calibri light" if !writer.has_font("Calibri") => 0.9,
+        "calibri" | "calibri light" if !writer.has_font("Calibri") => 0.915,
         _ => 1.0,
     }
 }
@@ -355,12 +360,6 @@ impl Lines {
         self.lines.iter().map(|l| l.height).sum()
     }
 
-    /// The colour of the text there, for things that take it.
-    pub fn color(&self, at: usize) -> Rgb {
-        let cluster = self.clusters.iter().find(|c| (c.text.start as usize..c.text.end as usize).contains(&at));
-        cluster.map_or([0; 3], |c| self.looks[c.look as usize].color)
-    }
-
     fn fill(&mut self, format: &Format) {
         let (mut start, mut top, mut object) = (0, 0.0, 0);
         loop {
@@ -499,11 +498,7 @@ impl Lines {
             Align::Left => {}
             Align::Center => left += free / 2.0,
             Align::Right => left += free,
-            Align::Justify if last => {
-                if format.rtl {
-                    left += free;
-                }
-            }
+            Align::Justify if last || (format.loose_breaks && all.last().is_some_and(|c| c.kind == Kind::Newline)) => {}
             Align::Justify => {
                 let from = tabs.last().map_or(0, |t| t.0);
                 let spaces: Vec<usize> = (from..shown).filter(|i| all[*i].kind == Kind::Space).collect();
@@ -513,7 +508,9 @@ impl Lines {
                 }
             }
         }
-        let left = left.max(low.min(0.0)).max(if free < 0.0 { low } else { f32::MIN });
+        // What is too wide starts where the others do.
+        let left = if free < 0.0 { low } else { left };
+        let left = if format.rtl { format.width - left - widths.iter().sum::<f32>() } else { left };
         let (mut x, mut placed, mut gaps, mut found) = (left, Vec::with_capacity(shown), vec![], vec![]);
         for i in self.visual(format.rtl, &all[..shown]) {
             match all[i].kind {

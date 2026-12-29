@@ -158,9 +158,7 @@ impl<C: Content> Laid<C> {
     /// Splits a row, so that the first part is as high as `room`. Check `least` before, as this does not.
     pub fn split(mut self, room: f32) -> (Laid<C>, Laid<C>) {
         let mut rest = Laid { height: (self.height - room).max(0.0), cells: vec![], whole: false, cut: false };
-        for cell in self.cells.iter_mut() {
-            rest.take(cell.split(room));
-        }
+        rest.take(self.cells.iter_mut().map(|c| c.split(room)).collect());
         self.height = room;
         (self, rest)
     }
@@ -168,15 +166,13 @@ impl<C: Content> Laid<C> {
     /// For when a page ends between two rows, this one and `below`, with `depth` from the top of this row to that place. What
     /// takes several rows and goes on there is moved to the other row.
     pub fn carry(&mut self, depth: f32, below: &mut Laid<C>) {
-        for cell in self.cells.iter_mut().filter(|c| c.height > depth + 0.01) {
-            below.take(cell.split(depth));
-        }
+        below.take(self.cells.iter_mut().filter(|c| c.height > depth + 0.01).map(|c| c.split(depth)).collect());
     }
 
-    /// Lines are never cut in two, so what is left of a cell can need more than the height that was left, and then the row grows.
-    fn take(&mut self, cell: LaidCell<C>) {
-        let more = needs(&cell.cell) - cell.height;
-        self.cells.push(cell);
+    /// Lines are never cut in two, so what is left of cells can need more than the height that was left, and then the row grows.
+    fn take(&mut self, cells: Vec<LaidCell<C>>) {
+        let more = cells.iter().map(|c| needs(&c.cell) - c.height).fold(0.0, f32::max);
+        self.cells.extend(cells);
         if more > 0.0 {
             self.height += more;
             self.cells.iter_mut().for_each(|c| c.height += more);
@@ -333,6 +329,7 @@ mod tests {
         let (first, second) = laid.split(25.0);
         assert_eq!((first.height, all(&first)), (25.0, vec![2, 1]));
         assert_eq!((second.height, all(&second)), (32.0, vec![3, 0]));
+        assert!(second.cells.iter().all(|c| c.height == 32.0));
         // A cell that takes both rows goes on where the page ends between them.
         let mut laid = rows(&[50.0, 60.0], vec![row(vec![cell(0, 2, 5), cell(1, 1, 1)]), row(vec![cell(1, 1, 2)])]);
         let mut below = laid.remove(1);
