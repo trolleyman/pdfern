@@ -11,15 +11,15 @@ Finished ones are ticked, and removed with the next release.
 
 It has to be safe to rely on:
 
-- [ ] Redaction leaves embedded fonts whole. Some programs, and PDFrond for typed text, number the letters of a font in the order in which they
-  first came, so a font can give hints about a word that was taken out. Letters that are no longer used have to go from the fonts and their
-  tables, at least from `ToUnicode`, on pages that were redacted.
+- [x] Redaction makes the fonts of what it takes out anew, with only the letters that are left and new numbers in the order of the alphabet,
+  as many programs number them in the order in which they first came. The text of all pages in those fonts gets the new numbers. Where that is
+  not possible, mostly for fonts that forms are filled in with, the app names the fonts. Tried on 660 words in the sample files: 12 keep a
+  font, and Apple's reader shows the others as before. Version 0.1.3 still leaves fonts whole.
 - [ ] Windows: printing is written, and GitHub starts the app there with each change. Needs somebody with Windows to try both.
 - [ ] Signing the installers: SignPath for Windows and an Apple developer account, both of which need the owner of the project
 
 To be tried by a person: comments, forms, headers and watermarks in Acrobat, both ways, a few exports in Word, and forms on turned pages in
-Preview. Known limits: Preview does not open files whose password has accented letters, and fonts stay whole after redaction, so they can
-still show which letters a document uses.
+Preview. Known limit: Preview does not open files whose password has accented letters.
 
 Expected, but few would leave over them:
 
@@ -30,7 +30,9 @@ Expected, but few would leave over them:
   characters were wrong, instead of 8.9% before. To be tried with real scans. Cyrillic, Greek and others would need more models.
 - [x] Spelling in text boxes on Windows, with its own checker, and on Linux, with the Hunspell dictionaries that most desktops have. Without
   one for the language, nothing is marked. To be tried by a person. The installer for Linux could bring SCOWL's English ones, 190 KB each.
-- [ ] Spelling on the web, with the `spellbook` crate as on Linux, and a dictionary that is fetched with the first text box
+- [x] Spelling on the web in American and British English, by the language of the browser, with dictionaries of SCOWL that are fetched when
+  somebody first types in a text box. Added words stay in that browser.
+- [x] Text in forms looks the same while typing as once it is filled in
 - [x] Exporting pages as PNG or JPEG images
 - [ ] Text boxes and the like that were added in PDFrond or another program and then saved by Acrobat can not be changed here. **Waiting for
   a sample: ask Callum for a PDF that shows it.** Either Acrobat kept them as annotations, and PDFrond has to recognise them, or they are part
