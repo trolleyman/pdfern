@@ -15,6 +15,8 @@ pub enum Target {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Link {
+    /// Its place in the list of annotations of the page.
+    pub id: usize,
     /// x0, y0, x1, y1 in points from the top-left of the displayed page.
     pub rect: [f32; 4],
     pub target: Target,
@@ -22,6 +24,8 @@ pub struct Link {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Bookmark {
+    /// The number of its object, which stays when it moves or changes.
+    pub id: u32,
     pub title: String,
     /// 0 for the outermost ones. Those inside a bookmark follow it directly.
     pub depth: usize,
@@ -30,8 +34,8 @@ pub struct Bookmark {
     pub target: Option<Target>,
 }
 
-const MAX_BOOKMARKS: usize = 50_000;
-const MAX_DEPTH: usize = 32;
+pub(crate) const MAX_BOOKMARKS: usize = 50_000;
+pub(crate) const MAX_DEPTH: usize = 32;
 
 /// What targets can refer to, collected once.
 #[derive(Default)]
@@ -159,6 +163,37 @@ fn address(bytes: &[u8]) -> Option<String> {
     }
 }
 
+/// What someone typed as the address of a link, in full, or `None` if it is none that links here can have.
+pub fn typed_address(text: &str) -> Option<String> {
+    let text = text.trim();
+    if text.is_empty() || text.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let lower = text.to_ascii_lowercase();
+    let is_mail = |t: &str| t.split_once('@').is_some_and(|(who, at)| !who.is_empty() && !who.contains('/') && at.len() > 2 && !at.contains(['/', '@']));
+    let full = if let Some(mail) = lower.strip_prefix("mailto:") {
+        is_mail(mail.split('?').next()?).then(|| text.to_string())?
+    } else {
+        let given = ["http://", "https://"].iter().find_map(|s| lower.starts_with(s).then_some(s.len()));
+        let rest = &text[given.unwrap_or(0)..];
+        let host = rest.split(['/', '?', '#']).next()?;
+        // What follows a colon has to be a port. Before it could be the name of another kind of address.
+        let (host, port) = host.rsplit_once(':').unwrap_or((host, "0"));
+        let is_port = !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit());
+        if given.is_none() && is_mail(text) && !text.contains(':') {
+            format!("mailto:{text}")
+        } else if host.is_empty() || !is_port || given.is_none() && !host.contains('.') && host != "localhost" {
+            return None;
+        } else if given.is_some() {
+            text.to_string()
+        } else {
+            format!("https://{text}")
+        }
+    };
+    // The file can only have plain characters there. Browsers read these the same.
+    Some(full.chars().map(|c| if c.is_ascii() { c.to_string() } else { c.to_string().bytes().map(|b| format!("%{b:02X}")).collect() }).collect())
+}
+
 /// Decodes a string meant for people: UTF-16 or UTF-8 if marked so, else PDFDocEncoding.
 pub(crate) fn decode_text(bytes: &[u8]) -> String {
     let utf16 = |bytes: &[u8], read: fn([u8; 2]) -> u16| {
@@ -231,7 +266,7 @@ impl Document {
     pub fn links(&self, index: usize) -> Vec<Link> {
         let Some(page) = self.file.pages.get(index) else { return vec![] };
         let annotations = self.file.get(&page.dict, "Annots");
-        let link = |annotation: &Object| {
+        let link = |(id, annotation): (usize, &Object)| {
             let annotation = self.file.resolve(annotation);
             let dict = annotation.dict()?;
             let hidden = self.file.get(dict, "F").int().unwrap_or(0) & 0b10_0010 != 0;
@@ -239,9 +274,9 @@ impl Document {
                 return None;
             }
             let rect = displayed(page, &self.file.numbers(dict.raw("Rect")))?;
-            Some(Link { rect, target: self.targets().of(&self.file, dict, Some(index))? })
+            Some(Link { id, rect, target: self.targets().of(&self.file, dict, Some(index))? })
         };
-        annotations.array().unwrap_or_default().iter().filter_map(link).collect()
+        annotations.array().unwrap_or_default().iter().enumerate().filter_map(link).collect()
     }
 
     pub fn bookmarks(&self) -> Vec<Bookmark> {
@@ -262,6 +297,7 @@ impl Document {
             let item = self.file.object(num);
             let Some(dict) = item.dict() else { return };
             found.push(Bookmark {
+                id: num,
                 title: self.file.get(dict, "Title").str().map(text).unwrap_or_default(),
                 depth,
                 open: self.file.get(dict, "Count").int().unwrap_or(0) > 0,
@@ -300,19 +336,40 @@ trailer <</Root 1 0 R>>";
         let document = Document::open(FILE.into()).unwrap();
         let links = document.links(0);
         assert_eq!(links.len(), 3, "{links:?}");
-        assert_eq!(links[0], Link { rect: [10.0, 80.0, 110.0, 100.0], target: Target::Address("https://example.com/a".into()) });
+        assert_eq!(links[0], Link { id: 0, rect: [10.0, 80.0, 110.0, 100.0], target: Target::Address("https://example.com/a".into()) });
         // Only a height is given, which means nothing on a page turned sideways.
         assert_eq!(links[1].target, Target::Page(1, None));
         assert_eq!(links[2].target, Target::Page(1, None));
-        let mark = |title: &str, depth, open, target| Bookmark { title: title.into(), depth, open, target };
+        let mark = |id, title: &str, depth, open, target| Bookmark { id, title: title.into(), depth, open, target };
         assert_eq!(
             document.bookmarks(),
             [
-                mark("One\u{FB01}", 0, true, Some(Target::Page(0, Some(50.0)))),
-                mark("\u{e9} \u{1F600}", 1, false, Some(Target::Page(1, Some(50.0)))),
-                mark("Loop", 0, false, None),
+                mark(6, "One\u{FB01}", 0, true, Some(Target::Page(0, Some(50.0)))),
+                mark(7, "\u{e9} \u{1F600}", 1, false, Some(Target::Page(1, Some(50.0)))),
+                mark(8, "Loop", 0, false, None),
             ]
         );
+    }
+
+    #[test]
+    fn typed_addresses() {
+        for (typed, full) in [
+            (" example.com/a?b#c ", "https://example.com/a?b#c"),
+            ("http://example.com", "http://example.com"),
+            ("HTTPS://intranet/x:y", "HTTPS://intranet/x:y"),
+            ("example.com:8080/x", "https://example.com:8080/x"),
+            ("localhost:80", "https://localhost:80"),
+            ("anna@example.com", "mailto:anna@example.com"),
+            ("mailto:anna@example.com?subject=a", "mailto:anna@example.com?subject=a"),
+            ("example.com/@anna", "https://example.com/@anna"),
+            ("example.com/\u{e9}", "https://example.com/%C3%A9"),
+        ] {
+            assert_eq!(typed_address(typed).as_deref(), Some(full));
+            assert_eq!(address(full.as_bytes()).as_deref(), Some(full));
+        }
+        for bad in ["", "word", "two words.com", "javascript:alert(1)", "file:///etc/passwd", "ftp://example.com", "https://", "mailto:", "mailto:x", "a:b.c"] {
+            assert_eq!(typed_address(bad), None, "{bad}");
+        }
     }
 
     #[test]
