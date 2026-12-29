@@ -25,6 +25,8 @@ pub struct Look {
     pub underline: bool,
     pub strike: bool,
     pub color: Rgb,
+    /// How opaque the text is, from 0 to 1.
+    pub alpha: f32,
     /// Behind the text.
     pub background: Option<Rgb>,
     /// More space after each character.
@@ -45,6 +47,7 @@ impl Default for Look {
             underline: false,
             strike: false,
             color: [0; 3],
+            alpha: 1.0,
             background: None,
             spacing: 0.0,
             rise: 0.0,
@@ -78,9 +81,9 @@ pub enum Spacing {
 
 /// Text that was broken into lines, ready to be put on a page. Each line can go to another place.
 pub struct Laid {
-    text: String,
+    pub(crate) text: String,
     looks: Vec<Look>,
-    layout: Layout<usize>,
+    pub(crate) layout: Layout<usize>,
     pub lines: Vec<Line>,
 }
 
@@ -109,6 +112,16 @@ fn alike(font: &str) -> &'static [&'static str] {
         "times new roman" | "times" => &["Liberation Serif", "Tinos", "Times", "Times New Roman"],
         "courier new" | "consolas" => &["Liberation Mono", "Cousine", "Menlo", "DejaVu Sans Mono"],
         "segoe ui" | "tahoma" | "verdana" => &["Noto Sans", "DejaVu Sans", "Helvetica Neue"],
+        // Their signs were turned into characters that these have.
+        "wingdings" | "wingdings 2" | "wingdings 3" | "webdings" | "symbol" => &[
+            "Segoe UI Symbol",
+            "Zapf Dingbats",
+            "Apple Symbols",
+            "Arial Unicode MS",
+            "Noto Sans Symbols 2",
+            "Noto Sans Symbols",
+            "DejaVu Sans",
+        ],
         _ => &[],
     }
 }
@@ -135,6 +148,16 @@ impl Writer {
         }
         let fonts = FontContext { collection, source_cache: SourceCache::default() };
         Writer { document: krilla::Document::new(), fonts, layouts: LayoutContext::new(), known: HashMap::new(), pages: 0, extra }
+    }
+
+    /// Whether there is a font of this name, or one with the same widths.
+    pub fn has_font(&mut self, name: &str) -> bool {
+        let same = match name.to_ascii_lowercase().as_str() {
+            "calibri" => "Carlito",
+            "cambria" => "Caladea",
+            _ => name,
+        };
+        self.fonts.collection.family_id(name).is_some() || self.fonts.collection.family_id(same).is_some()
     }
 
     /// Breaks a paragraph into lines. Without a `width`, only where the text has line breaks.
@@ -277,9 +300,7 @@ impl Page<'_> {
         let baseline = top + size.baseline;
         let mut x = x + line.metrics().offset;
         for run in line.runs() {
-            let font = run.font().clone();
-            let (data, id) = font.data.into_raw_parts();
-            let font = self.known.entry((id, font.index)).or_insert_with(|| Font::new(data.into(), font.index)).clone();
+            let font = self.font(run.font());
             let size = run.font_size();
             let (ascent, descent) = (run.font_metrics().ascent, run.font_metrics().descent);
             // Parts that look the same: where each starts, its look and its glyphs.
@@ -307,25 +328,45 @@ impl Page<'_> {
             for ((start, look, glyphs), end) in parts.into_iter().zip(ends) {
                 let look = &laid.looks[look];
                 let base = baseline - look.rise;
-                if let Some(color) = look.background {
-                    self.rect(start, base - ascent, end - start, ascent + descent, color);
-                }
-                if let Some(font) = &font {
-                    self.surface.set_stroke(None);
-                    self.surface.set_fill(Some(fill(look.color, 1.0)));
-                    self.surface.draw_glyphs(Point::from_xy(start, base), &glyphs, font.clone(), &laid.text, size, false);
-                }
-                let thick = (size / 18.0).max(0.4);
-                if look.underline {
-                    self.rect(start, base + size * 0.1, end - start, thick, look.color);
-                }
-                if look.strike {
-                    self.rect(start, base - size * 0.28, end - start, thick, look.color);
-                }
-                if let (Some(address), Some(area)) = (&look.link, Rect::from_xywh(start, base - ascent, end - start, ascent + descent)) {
-                    self.links.push((area, address.clone()));
-                }
+                self.part(&laid.text, look, font.as_ref(), size, &glyphs, [start, base - ascent, end, base + descent], base);
             }
+        }
+    }
+
+    /// The font that parley found, as the PDF needs it.
+    pub(crate) fn font(&mut self, font: &parley::FontData) -> Option<Font> {
+        let (data, id) = font.data.clone().into_raw_parts();
+        self.known.entry((id, font.index)).or_insert_with(|| Font::new(data.into(), font.index)).clone()
+    }
+
+    /// Makes an area lead to an address: its left, top, right and bottom, as the surface is now.
+    pub fn link(&mut self, [left, top, right, bottom]: [f32; 4], address: &str) {
+        // Links know nothing of how the surface is moved or turned.
+        let area = Rect::from_ltrb(left, top, right, bottom).and_then(|area| area.transform(self.surface.ctm()));
+        self.links.extend(area.map(|area| (area, address.to_string())));
+    }
+
+    /// Glyphs that look the same, with everything that belongs to them. `area` has the left, top, right and bottom.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn part(&mut self, text: &str, look: &Look, font: Option<&Font>, size: f32, glyphs: &[KrillaGlyph], area: [f32; 4], base: f32) {
+        let [start, top, end, bottom] = area;
+        if let Some(color) = look.background {
+            self.rect(start, top, end - start, bottom - top, color);
+        }
+        if let Some(font) = font.filter(|_| !glyphs.is_empty()) {
+            self.surface.set_stroke(None);
+            self.surface.set_fill(Some(fill(look.color, look.alpha)));
+            self.surface.draw_glyphs(Point::from_xy(start, base), glyphs, font.clone(), text, size, false);
+        }
+        let thick = (size / 18.0).max(0.4);
+        if look.underline {
+            self.rect(start, base + size * 0.1, end - start, thick, look.color);
+        }
+        if look.strike {
+            self.rect(start, base - size * 0.28, end - start, thick, look.color);
+        }
+        if let Some(address) = &look.link {
+            self.link([start, top, end, bottom], address);
         }
     }
 }

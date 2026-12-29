@@ -1,7 +1,12 @@
 //! Turns Word and PowerPoint files into PDFs.
+mod chart;
 mod docx;
+mod drawing;
+mod lines;
+mod numbering;
 mod package;
 mod pptx;
+mod table;
 mod text;
 mod theme;
 
