@@ -109,8 +109,16 @@ impl Viewer {
 
     /// Follows what is chosen. Called before each frame.
     pub(super) fn update_float(&mut self, window: &mut Window) {
-        let scale = self.zoom * self.pixels;
-        let wanted = self.to_float().filter(|(page, _, a, _)| {
+        let mut scale = self.zoom * self.pixels;
+        let wanted = self.to_float();
+        if self.markup.is_typing_form()
+            && let Some((_, _, a, _)) = &wanted
+        {
+            // Rather a little blurred than not at all, since the text shows nowhere else.
+            let (w, h) = ((a.rect[2] - a.rect[0]).max(1.0), (a.rect[3] - a.rect[1]).max(1.0));
+            scale = scale.min((LARGEST * 0.9 / (w * h)).sqrt()).min(7900.0 / w.max(h));
+        }
+        let wanted = wanted.filter(|(page, _, a, _)| {
             let [w, h] = [a.rect[2] - a.rect[0], a.rect[3] - a.rect[1]].map(|v| v * scale);
             w * h < LARGEST && w.max(h) < 8000.0 && self.visible().contains(page)
         });

@@ -41,7 +41,7 @@ pub use crop::Margins;
 pub use content::{Item, ItemKind, Items, Rework};
 pub use fields::{FieldChange, FieldKind, FieldSetup};
 pub use edit_text::{Looks, Passage, PassageRow, Restyle};
-pub use forms::{Fill, FormField, Input};
+pub use forms::{Fill, FormField, Input, Typed, TypedRow};
 pub use font::{Script, SystemFont, Wanted, plain_name, set_named_fonts, set_system_fonts};
 pub use layer::Word;
 pub use links::{Bookmark, Link, Target, typed_address};

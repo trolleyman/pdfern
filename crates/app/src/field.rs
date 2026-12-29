@@ -51,8 +51,6 @@ pub struct Field {
     pub multiline: bool,
     /// The most characters it takes.
     pub longest: Option<usize>,
-    /// How high it can be. More text than fits scrolls.
-    pub tallest: Option<Pixels>,
     /// Where text on a single line goes: 0 for left, 1 for right.
     pub align: f32,
     /// Where characters are if something else draws the text, the selection and the cursor. The field then only takes keys.
@@ -252,7 +250,6 @@ impl Field {
             masked: false,
             multiline: false,
             longest: None,
-            tallest: None,
             align: 0.0,
             guide: None,
             scroll: Point::default(),
@@ -586,6 +583,11 @@ impl Field {
         }
     }
 
+    /// Where the cursor is, as a byte of the text.
+    pub fn cursor(&self) -> usize {
+        self.cursor_offset()
+    }
+
     /// The cursor and what is selected, from the top left of the text that a guide is for.
     pub fn marks(&self) -> (Option<Bounds<Pixels>>, Vec<Bounds<Pixels>>) {
         let Some(guide) = &self.guide else { return Default::default() };
@@ -848,13 +850,13 @@ impl Element for TextElement {
             let input = self.input.clone();
             // Measuring happens later, without the style of what is around it.
             let (looks, (text, runs)) = (Looks::of(window), input.read(cx).runs(window));
-            let measure = move |known: Size<Option<Pixels>>, space: Size<AvailableSpace>, window: &mut Window, cx: &mut App| {
+            let measure = move |known: Size<Option<Pixels>>, space: Size<AvailableSpace>, window: &mut Window, _: &mut App| {
                 let width = known.width.or(match space.width {
                     AvailableSpace::Definite(w) => Some(w),
                     _ => None,
                 });
                 let height = Layout::new(text.clone(), &runs, width, looks, window).height();
-                size(width.unwrap_or_default(), input.read(cx).tallest.map_or(height, |t| height.min(t)))
+                size(width.unwrap_or_default(), height)
             };
             return (window.request_measured_layout(style, measure), ());
         }

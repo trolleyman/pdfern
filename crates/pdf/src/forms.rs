@@ -1,6 +1,6 @@
 //! Filling in forms. A field has a value and one or more places on pages that show it, called widgets.
 use crate::annotate::{
-    LINE, Rgb, Run, compressed, dict, draw_outline, fraction, is_right_to_left, lay_out, name, numbers, string,
+    LINE, Rgb, Run, Shape, TextRow, compressed, dict, draw_outline, fraction, is_right_to_left, lay_out, name, numbers, string,
 };
 use crate::document::Page;
 use crate::links::{decode_text, displayed};
@@ -45,6 +45,46 @@ pub enum Fill<'a> {
     On(bool),
     /// By their places among the options.
     Choose(&'a [usize]),
+}
+
+/// A field of a form while something is typed in it.
+pub struct Typed {
+    /// A version of the document in which the field shows it. Its value there is still the old one.
+    pub document: Document,
+    pub shape: Shape,
+    pub color: Rgb,
+    pub rows: Vec<TypedRow>,
+    /// How far the text is moved to the left and up, to have the cursor in sight.
+    pub scroll: (f32, f32),
+}
+
+/// A row of text in a field, from the top left of the field before it is turned.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TypedRow {
+    pub top: f32,
+    pub height: f32,
+    /// Where characters start, as bytes of the text, and how far from the left. The last place is the end of the row.
+    pub places: Vec<(usize, f32)>,
+}
+
+/// What only matters for text that is still being typed.
+#[derive(Default)]
+struct Typing {
+    cursor: usize,
+    scroll: (f32, f32),
+    rows: Vec<TypedRow>,
+}
+
+impl Typing {
+    /// Moves the text no further than needed to have the cursor in sight. `whole` is the size of all of it.
+    fn follow(&mut self, whole: (f32, f32), room: (f32, f32)) {
+        let row = self.rows.iter().rfind(|r| r.places.first().is_some_and(|p| p.0 <= self.cursor));
+        let Some(row) = row.or(self.rows.first()) else { return };
+        let x = row.places.iter().rfind(|p| p.0 <= self.cursor).map_or(0.0, |p| p.1);
+        let fit = |now: f32, from: f32, to: f32, whole: f32, room: f32| now.min(from).max(to - room).min(whole - room).max(0.0);
+        self.scroll.0 = fit(self.scroll.0, x, x, whole.0, room.0);
+        self.scroll.1 = fit(self.scroll.1, row.top, row.top + row.height, whole.1, room.1);
+    }
 }
 
 pub(crate) const READ_ONLY: i64 = 1;
@@ -596,7 +636,35 @@ impl Document {
         widget.0.insert("AP".into(), Object::Dict(Arc::new(dict([("N", states)]))));
     }
 
+    /// How a field looks with this text, while it is being typed with the cursor before the byte `cursor`.
+    /// It looks the same once it is filled in, unless the form wants it formatted. `scroll` is from the last time.
+    pub fn typed(&self, index: usize, id: usize, text: &str, cursor: usize, scroll: (f32, f32)) -> Option<Typed> {
+        let page = self.file.pages.get(index)?;
+        let mut list = self.file.get(&page.dict, "Annots").array()?.to_vec();
+        let mut widget = self.file.resolve(list.get(id)?).dict()?.clone();
+        let rect = displayed(page, &self.file.numbers(widget.raw("Rect")))?;
+        let (w, h, _) = self.widget_box(&widget);
+        let angle = (page.rotate as i64 - self.widget_turn(&widget)).rem_euclid(360) as f32;
+        let shape = Shape { size: (w, h), angle, ..Shape::new(rect) };
+
+        let mut changes = BTreeMap::new();
+        let mut typing = Typing { cursor, scroll, rows: vec![] };
+        self.draw_text(&mut widget, text, &[], Some(&mut typing), &mut changes);
+        let color = self.form_style(&widget).color;
+        let new = self.file.fresh_number();
+        changes.insert(new, Object::Dict(widget.into()));
+        list[id] = Object::Ref(new, 0);
+        let mut dict = (*page.dict).clone();
+        dict.0.insert("Annots".into(), Object::Array(list.into()));
+        changes.insert(page.num?, Object::Dict(dict.into()));
+        Some(Typed { document: self.with(changes), shape, color, rows: typing.rows, scroll: typing.scroll })
+    }
+
     pub(crate) fn text_appearance(&self, widget: &mut Dict, text: &str, picked: &[usize], changes: &mut BTreeMap<u32, Object>) {
+        self.draw_text(widget, text, picked, None, changes);
+    }
+
+    fn draw_text(&self, widget: &mut Dict, text: &str, picked: &[usize], mut typing: Option<&mut Typing>, changes: &mut BTreeMap<u32, Object>) {
         let (w, h, _) = self.widget_box(widget);
         if w <= 0.0 || h <= 0.0 {
             return;
@@ -604,7 +672,7 @@ impl Document {
         let flags = self.inherited(widget, "Ff").int().unwrap_or(0);
         let kind = field_type(self, widget);
         let is_text = kind.as_deref() == Some("Tx");
-        let formatted = if is_text { self.formatted(widget, text) } else { text.into() };
+        let formatted = if is_text && typing.is_none() { self.formatted(widget, text) } else { text.into() };
         let text = formatted.as_str();
         let list = kind.as_deref() == Some("Ch") && flags & COMBO == 0;
         let multiline = is_text && flags & MULTILINE != 0;
@@ -616,6 +684,7 @@ impl Document {
             style.align = 1.0;
         }
         let hidden = "*".repeat(text.chars().count());
+        let typed = text;
         let text = if is_text && flags & PASSWORD != 0 { &hidden } else { text };
 
         let margin = border + 2.0;
@@ -654,6 +723,13 @@ impl Document {
                 }
                 out.push_str("S Q\n");
             }
+            if let Some(typing) = &mut typing {
+                let ends = typed.char_indices().map(|c| c.0).chain([typed.len()]);
+                let places = ends.enumerate().map(|(i, at)| (at, (first + i as f32) * cell)).collect();
+                // From the same line as below.
+                typing.rows = vec![TypedRow { top: (h + size) / 2.0 - size * 1.15, height: size * LINE, places }];
+                typing.scroll = (0.0, 0.0);
+            }
             for (i, c) in text.chars().enumerate() {
                 let line = lay_out(self, &style.font, &c.to_string(), size, f32::MAX).remove(0);
                 let x = (first + i as f32 + 0.5) * cell - long(&line) / 2.0;
@@ -687,6 +763,28 @@ impl Document {
             let x = margin + (room - long(&line)).max(0.0) * style.align;
             // The middle of capital letters is in the middle of the box.
             lines.push((line, x, (h - size * 0.72) / 2.0));
+        }
+        if let Some(typing) = typing.filter(|_| comb.is_none() && !list) {
+            let rows = self.plain_rows(&style.font, text, size, if multiline { room } else { f32::MAX }, room, style.align);
+            let top = if multiline { margin } else { (h + size * 0.72) / 2.0 - size * 0.93 };
+            // From the places among asterisks to those in what they stand for.
+            let ends: Vec<usize> = typed.char_indices().map(|c| c.0).chain([typed.len()]).collect();
+            let real = |at: usize| if text.len() == typed.len() { at } else { ends.get(at).copied().unwrap_or(typed.len()) };
+            let row = |(i, r): (usize, TextRow)| TypedRow {
+                top: i as f32 * size * LINE,
+                height: size * LINE,
+                places: r.places.into_iter().map(|(at, x)| (real(at), x)).collect(),
+            };
+            typing.rows = rows.into_iter().enumerate().map(row).collect();
+            let widest = typing.rows.iter().flat_map(|r| &r.places).map(|p| p.1).fold(0.0, f32::max);
+            let high = typing.rows.len() as f32 * size * LINE;
+            typing.follow((widest, high), (room, if multiline { h - 2.0 * margin } else { high }));
+            let (dx, dy) = typing.scroll;
+            for row in &mut typing.rows {
+                row.top += top - dy;
+                row.places.iter_mut().for_each(|p| p.1 += margin - dx);
+            }
+            lines.iter_mut().for_each(|l| (l.1, l.2) = (l.1 - dx, l.2 + dy));
         }
         let _ = writeln!(out, "{r:.3} {g:.3} {b:.3} rg");
         for (line, mut x, base) in lines {
@@ -800,6 +898,66 @@ mod tests {
         }
         assert!(!filled.same_page(&form, 0) && !filled.same_page(&form, 1));
         assert_eq!(find(&form, 0, 30.0)[0].text, "old");
+    }
+
+    /// Fields of a fixed size: a plain one, one with a cell for each character, one of several lines, a password, and one
+    /// that lies on its side and is written on the right.
+    fn sized() -> Document {
+        let field = |num: usize, rest: &str| format!("{num} 0 obj <</Type/Annot/Subtype/Widget/FT/Tx/T(f{num})/DA(/Cour 10 Tf 0 g){rest}>> endobj\n");
+        let fields = [
+            field(5, "/Rect[10 170 110 190]"),
+            field(6, "/Rect[10 140 110 160]/Ff 16777216/MaxLen 8"),
+            field(7, "/Rect[10 80 110 130]/Ff 4096"),
+            field(8, "/Rect[10 50 110 70]/Ff 8192"),
+            field(9, "/Rect[150 50 170 150]/MK<</R 90>>/Q 2"),
+        ];
+        let file = format!(
+            "%PDF-1.7\n1 0 obj <</Type/Catalog/Pages 2 0 R/AcroForm<</Fields[5 0 R 6 0 R 7 0 R 8 0 R 9 0 R]>>>> endobj\n\
+            2 0 obj <</Type/Pages/Count 1/Kids[3 0 R]>> endobj\n\
+            3 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Annots[5 0 R 6 0 R 7 0 R 8 0 R 9 0 R]>> endobj\n{}\
+            trailer <</Root 1 0 R/Size 10>>",
+            fields.concat()
+        );
+        Document::open(file.into_bytes()).unwrap()
+    }
+
+    /// What is typed looks the same as once it is filled in, and the cursor is where the text ends.
+    #[test]
+    fn typing_looks_like_filled_in() {
+        let form = sized();
+        let picture = |d: &Document| d.render(0, 2.0).unwrap().rgba;
+        let empty = picture(&form);
+        let fields = form.form_fields(0);
+        assert_eq!(fields.len(), 5);
+        for field in fields {
+            for text in ["Ab 1", "\u{e9}\u{142}x", ""] {
+                let filled = form.fill_in(0, field.id, Fill::Text(text), false).unwrap();
+                let typed = form.typed(0, field.id, text, text.len(), (0.0, 0.0)).unwrap();
+                assert!(picture(&typed.document) == picture(&filled), "{text:?} in field {}", field.id);
+                assert_eq!(picture(&filled) == empty, text.is_empty());
+                let places = &typed.rows.last().unwrap().places;
+                assert_eq!(places.last().unwrap().0, text.len());
+                assert!(places.windows(2).all(|p| p[0].1 < p[1].1 && text.is_char_boundary(p[0].0)));
+                let (w, h) = typed.shape.size;
+                assert!(typed.rows.iter().all(|r| r.top > -2.0 && r.top + r.height < h + 2.0) && places.iter().all(|p| p.1 >= 0.0 && p.1 <= w));
+                assert_eq!((w, typed.shape.angle), (100.0, if field.id == 4 { 270.0 } else { 0.0 }));
+            }
+        }
+    }
+
+    #[test]
+    fn long_text_follows_the_cursor() {
+        let form = sized();
+        let text = "word ".repeat(80);
+        for (id, down) in [(0, false), (2, true)] {
+            let end = form.typed(0, id, &text, text.len(), (0.0, 0.0)).unwrap();
+            assert_eq!((end.scroll.0 > 0.0, end.scroll.1 > 0.0), (!down, down));
+            let row = end.rows.last().unwrap();
+            let last = row.places.last().unwrap().1;
+            assert!(last > 0.0 && last <= end.shape.size.0 && row.top > 0.0 && row.top + row.height <= end.shape.size.1, "{row:?}");
+            let start = form.typed(0, id, &text, 0, end.scroll).unwrap();
+            assert_eq!(start.scroll, (0.0, 0.0));
+        }
     }
 
     #[test]

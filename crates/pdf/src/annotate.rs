@@ -1087,6 +1087,38 @@ fn line_starts(chars: impl ExactSizeIterator<Item = (char, f32)> + Clone, width:
     starts
 }
 
+/// Where characters are. `measure` tells how wide the character at a byte of the text is.
+fn place_rows(text: &str, measure: &dyn Fn(usize, char) -> f32, wrap: f32, room: f32, align: f32) -> Vec<TextRow> {
+    let mut rows = vec![];
+    let mut from = 0;
+    for paragraph in text.split('\n') {
+        let chars: Vec<(usize, char, f32)> = paragraph
+            .char_indices()
+            .map(|(i, c)| (from + i, if c == '\t' { ' ' } else { c }))
+            .filter(|(_, c)| !c.is_control())
+            .map(|(i, c)| (i, c, measure(i, c)))
+            .collect();
+        let end = from + paragraph.len();
+        let backwards = is_right_to_left(paragraph);
+        for pair in line_starts(chars.iter().map(|c| (c.1, c.2)), wrap).windows(2) {
+            let line = &chars[pair[0]..pair[1]];
+            let long: f32 = line.iter().map(|c| c.2).sum::<f32>() - line.last().filter(|c| c.1 == ' ').map_or(0.0, |c| c.2);
+            let left = (room - long).max(0.0) * align;
+            let place = |used: f32| if backwards { left + long - used } else { left + used };
+            let mut used = 0.0;
+            let mut places = vec![];
+            for (i, _, w) in line {
+                places.push((*i, place(used)));
+                used += w;
+            }
+            places.push((chars.get(pair[1]).map_or(end, |c| c.0), place(used)));
+            rows.push(TextRow { places });
+        }
+        from = end + 1;
+    }
+    rows
+}
+
 /// Breaks text into lines that fit the width.
 pub(crate) fn lay_out(document: &Document, font: &Dict, text: &str, size: f32, width: f32) -> Vec<Vec<Run>> {
     break_lines(&[Font::new(&document.file, font)], &|_| 0, text, size, width)
@@ -1360,34 +1392,13 @@ impl Document {
         };
         let Some((size, width, align, faces)) = find() else { return vec![] };
         let fonts = face_fonts(self);
-        let mut rows = vec![];
-        let mut from = 0;
-        for paragraph in text.split('\n') {
-            let chars: Vec<(usize, char, f32)> = paragraph
-                .char_indices()
-                .map(|(i, c)| (from + i, if c == '\t' { ' ' } else { c }))
-                .filter(|(_, c)| !c.is_control())
-                .map(|(i, c)| (i, c, measured(&fonts[Face::at(&faces, i).number()], c, size).1))
-                .collect();
-            let end = from + paragraph.len();
-            let backwards = is_right_to_left(paragraph);
-            for pair in line_starts(chars.iter().map(|c| (c.1, c.2)), width).windows(2) {
-                let line = &chars[pair[0]..pair[1]];
-                let long: f32 = line.iter().map(|c| c.2).sum::<f32>() - line.last().filter(|c| c.1 == ' ').map_or(0.0, |c| c.2);
-                let left = (width - long).max(0.0) * align;
-                let place = |used: f32| if backwards { left + long - used } else { left + used };
-                let mut used = 0.0;
-                let mut places = vec![];
-                for (i, _, w) in line {
-                    places.push((*i, place(used)));
-                    used += w;
-                }
-                places.push((chars.get(pair[1]).map_or(end, |c| c.0), place(used)));
-                rows.push(TextRow { places });
-            }
-            from = end + 1;
-        }
-        rows
+        place_rows(text, &|i, c| measured(&fonts[Face::at(&faces, i).number()], c, size).1, width, width, align)
+    }
+
+    /// The same for text in one font. It is broken to fit `wrap`, and aligned in `room`.
+    pub(crate) fn plain_rows(&self, font: &Dict, text: &str, size: f32, wrap: f32, room: f32, align: f32) -> Vec<TextRow> {
+        let font = Font::new(&self.file, font);
+        place_rows(text, &|_, c| measured(&font, c, size).1, wrap, room, align)
     }
 
     /// The faces of a text box. None if another program changed what it says since.

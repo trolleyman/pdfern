@@ -1,7 +1,7 @@
 //! Marking up pages: the tools, and choosing, moving, resizing, turning and cropping what is on a page.
 use super::*;
 use std::time::Duration;
-use pdfrond_pdf::{Annotation, Change, Face, Family, Figure, Kind, LINE, Mark, New, PADDING, Picture, Rgb, Shape, Stack, TextRow};
+use pdfrond_pdf::{Annotation, Change, Face, Family, Figure, Kind, LINE, Mark, New, PADDING, Picture, Rgb, Shape, Stack, TextRow, Typed, TypedRow};
 
 /// Colours to choose from, in the order of the rainbow. As many of each kind, so that the bar keeps its width.
 type Palette = [Rgb; 8];
@@ -11,14 +11,6 @@ const LIGHT: Palette =
 /// For text and lines: black, white, red, orange, yellow, green, blue and purple.
 pub(super) const STRONG: Palette =
     [[26, 26, 26], [255, 255, 255], [211, 48, 47], [232, 116, 20], [240, 190, 0], [46, 125, 79], [31, 95, 191], [122, 63, 160]];
-/// Looks like the Helvetica that text boxes are saved with, and has the same widths.
-const TEXT_FONT: &str = if cfg!(target_os = "macos") {
-    "Helvetica"
-} else if cfg!(target_os = "windows") {
-    "Arial"
-} else {
-    "Liberation Sans"
-};
 /// How close the mouse has to be to a handle, and how far the one for turning is from the frame, in window pixels.
 const REACH: f32 = 9.0;
 const KNOB: f32 = 24.0;
@@ -72,9 +64,9 @@ enum Action {
 
 #[derive(Clone, PartialEq)]
 pub(super) enum Editing {
-    /// What a field of a form says.
+    /// What a field of a form says. The rest is in `Markup::form`.
     Form(usize, usize),
-    /// The rest is in `Markup::draft`.
+    /// The rest of the next two is in `Markup::draft`.
     NewText(usize),
     Text(usize, usize),
     NewComment(usize, Spot),
@@ -170,6 +162,19 @@ impl Draft {
     }
 }
 
+/// A field of a form that is being typed in. The document does not have it like this yet.
+struct TypedForm {
+    page: usize,
+    id: usize,
+    shape: Shape,
+    color: Rgb,
+    rows: Vec<TypedRow>,
+    scroll: Spot,
+    /// Where the cursor was when it was drawn.
+    cursor: usize,
+    version: Arc<Document>,
+}
+
 /// Makes something that was just added see-through.
 fn see_through((document, id): (Document, usize), page: usize, opacity: f32) -> Result<(Document, usize), pdfrond_pdf::Error> {
     if opacity >= 1.0 { Ok((document, id)) } else { Ok((document.change_annotation(page, id, Change::Opacity(opacity))?, id)) }
@@ -256,22 +261,11 @@ struct CardPlace {
     zoom: f32,
 }
 
-/// How text that is typed in a field of a form looks, in points from the top left of the page.
-pub(super) struct TextLook {
-    at: Spot,
-    wide: f32,
-    high: f32,
-    size: f32,
-    multiline: bool,
-    align: f32,
-}
-
 /// What was just added to a page, which does not show it yet.
 pub(super) enum Kept {
     Strokes(Vec<Vec<Spot>>, Ink),
     /// Lines of text that were marked, and which way they run.
     Marks(Mark, Vec<[f32; 4]>, u8, Ink),
-    Text(TextLook, String),
     Float(float::Float),
     /// Part of the page, in pixels at a scale.
     Part(Arc<RenderImage>, [u32; 4], f32),
@@ -317,6 +311,7 @@ pub(super) struct Markup {
     pub(super) kept: Vec<(usize, u64, u8, Kept)>,
     editing: Option<Editing>,
     /// Goes with editing a text box.
+    form: Option<TypedForm>,
     draft: Option<Draft>,
     /// The open list of sizes, and whether it is for what is chosen.
     sizes: Option<(Measure, bool)>,
@@ -373,6 +368,7 @@ impl Markup {
             kept: vec![],
             editing: None,
             draft: None,
+            form: None,
             sizes: None,
             over_sizes: false,
             card: None,
@@ -435,6 +431,7 @@ impl Markup {
     pub(super) fn stop_typing(&mut self) {
         self.editing = None;
         self.draft = None;
+        self.form = None;
     }
 
     /// Whether something chosen is being moved, turned or resized.
@@ -448,6 +445,10 @@ impl Markup {
     }
 
     /// Whether it is a text box that says nothing yet.
+    pub(super) fn is_typing_form(&self) -> bool {
+        self.form.is_some()
+    }
+
     pub(super) fn is_blank(&self) -> bool {
         self.draft.as_ref().is_some_and(|d| d.blank)
     }
@@ -510,6 +511,7 @@ impl Viewer {
             kept: vec![],
             editing: None,
             draft: None,
+            form: None,
             sizes: None,
             card: None,
             marked_word: None,
@@ -528,11 +530,19 @@ impl Viewer {
     }
 
     pub(super) fn has_annotation(&mut self, page: usize, id: usize) -> bool {
-        self.has_field(page, id) || self.annotation((page, id)).is_some()
+        self.has_field(page, id) || self.form_field(page, id).is_some() || self.annotation((page, id)).is_some()
     }
 
     /// What floats above its page: which one the page has to leave out, how it is now, and a version that has it like that.
     pub(super) fn to_float(&mut self) -> Option<(usize, Option<usize>, Annotation, Arc<Document>)> {
+        if let Some(f) = &self.markup.form {
+            let [a, b, c, d] = f.shape.corners();
+            let (x, y) = ([a.0, b.0, c.0, d.0], [a.1, b.1, c.1, d.1]);
+            let least = |v: [f32; 4]| v.into_iter().fold(f32::MAX, f32::min);
+            let most = |v: [f32; 4]| v.into_iter().fold(f32::MIN, f32::max);
+            let now = super::form_maker::as_annotation(f.id, [least(x), least(y), most(x), most(y)], false);
+            return Some((f.page, Some(f.id), now, f.version.clone()));
+        }
         if let Some(d) = &self.markup.draft {
             return Some((d.page, d.old.as_ref().map(|a| a.id), d.now.clone(), d.version.clone()?));
         }
@@ -912,7 +922,7 @@ impl Viewer {
         self.markup.was = text.clone();
         self.markup.field.update(cx, |f, cx| {
             (f.multiline, f.masked) = (true, false);
-            (f.longest, f.tallest, f.align, f.guide) = (None, None, 0.0, None);
+            (f.longest, f.align, f.guide) = (None, 0.0, None);
             f.set_text("", cx);
             f.take_focus(window, cx);
             f.set_text(text, cx);
@@ -936,6 +946,44 @@ impl Viewer {
             (f.multiline, f.masked) = (multiline, masked);
             (f.longest, f.align) = (longest, align);
         });
+        self.markup.form = None;
+        self.type_form(cx);
+        if self.markup.form.is_none() {
+            self.markup.stop_typing();
+            self.say("Could not fill this in: this page is stored in a way that can't be edited", cx);
+            self.focus.focus(window, cx);
+        }
+    }
+
+    /// Works out how the field that is being typed in looks now.
+    fn type_form(&mut self, cx: &mut Context<Self>) {
+        let (Some(Editing::Form(page, id)), Some(document)) = (self.markup.editing.clone(), &self.document) else { return };
+        let field = self.markup.field.read(cx);
+        let cursor = field.cursor();
+        let scroll = self.markup.form.as_ref().map_or((0.0, 0.0), |f| f.scroll);
+        let typed = document.typed(page, id, field.text(), cursor, scroll);
+        self.markup.form = typed.map(|Typed { document, shape, color, rows, scroll }| {
+            TypedForm { page, id, shape, color, rows, scroll, cursor, version: document.into() }
+        });
+        self.guide_typing(cx);
+        cx.notify();
+    }
+
+    /// Starts typing where a field of a form was pressed.
+    pub(super) fn type_at_mouse(&mut self, page: usize, field: &pdfrond_pdf::FormField, clicks: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.type_in(page, field, window, cx);
+        // Long text shows from its start, as it did when it was pressed.
+        self.markup.field.update(cx, |f, cx| f.select(0..0, cx));
+        self.type_form(cx);
+        self.press_form(false, clicks, window, cx);
+    }
+
+    fn press_form(&mut self, shift: bool, clicks: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(at) = self.mouse_in_text() {
+            self.markup.field.update(cx, |f, cx| f.press(at, shift, clicks, window, cx));
+            self.markup.action = Some(Action::Select);
+            self.drag = Some(Drag::Markup);
+        }
     }
 
     /// Starts typing in a text box: one that is there, or a new one.
@@ -960,6 +1008,7 @@ impl Viewer {
 
     /// Works out how the text box that is being typed in looks now.
     fn redraft(&mut self, cx: &mut Context<Self>) {
+        self.type_form(cx);
         let (Some(draft), Some(document)) = (&mut self.markup.draft, &self.document) else { return };
         let field = self.markup.field.read(cx);
         let text = field.text().to_string();
@@ -984,10 +1033,17 @@ impl Viewer {
 
     /// Tells the field where the text is.
     fn guide_typing(&mut self, cx: &mut Context<Self>) {
-        let Some(draft) = &self.markup.draft else { return };
         let zoom = self.zoom;
-        let rows = draft.rows.iter().map(|r| r.places.iter().map(|(i, x)| (*i, px(x * zoom))).collect()).collect();
-        let guide = Some(Arc::new(Placed { rows, row: px(draft.size * LINE * zoom), tops: vec![] }));
+        let row = |places: &[(usize, f32)]| places.iter().map(|(i, x)| (*i, px(x * zoom))).collect();
+        let guide = if let Some(form) = &self.markup.form {
+            let tops = form.rows.iter().map(|r| (px(r.top * zoom), px(r.height * zoom))).collect();
+            Placed { rows: form.rows.iter().map(|r| row(&r.places)).collect(), row: px(12.0), tops }
+        } else if let Some(draft) = &self.markup.draft {
+            Placed { rows: draft.rows.iter().map(|r| row(&r.places)).collect(), row: px(draft.size * LINE * zoom), tops: vec![] }
+        } else {
+            return;
+        };
+        let guide = Some(Arc::new(guide));
         self.markup.field.update(cx, |f, _| {
             if f.guide != guide {
                 f.guide = guide;
@@ -997,9 +1053,10 @@ impl Viewer {
 
     /// Where the mouse is in the text that is being typed, from its top left in window pixels.
     pub(super) fn mouse_in_text(&self) -> Option<Point<Pixels>> {
-        let d = self.markup.draft.as_ref()?;
-        let (shape, (x, y)) = (d.now.shape, d.now.shape.to_local(self.mouse_on(d.page)));
-        Some(point(px((x + shape.size.0 / 2.0 - PADDING) * self.zoom), px((y + shape.size.1 / 2.0 - PADDING) * self.zoom)))
+        let form = self.markup.form.as_ref().map(|f| (f.page, f.shape, 0.0));
+        let (page, shape, padding) = form.or_else(|| self.markup.draft.as_ref().map(|d| (d.page, d.now.shape, PADDING)))?;
+        let (x, y) = shape.to_local(self.mouse_on(page));
+        Some(point(px((x + shape.size.0 / 2.0 - padding) * self.zoom), px((y + shape.size.1 / 2.0 - padding) * self.zoom)))
     }
 
     /// Whether the mouse is on the text box being typed in: on its text, or else on its edge.
@@ -1038,20 +1095,15 @@ impl Viewer {
 
     /// Returns what the text belongs to now, if it is still there.
     pub(super) fn finish_editing(&mut self, cx: &mut Context<Self>) -> Option<Editing> {
-        let look = self.typing_look();
-        let field = self.markup.field.read(cx);
-        let shown = if field.masked { "*".repeat(field.text().chars().count()) } else { field.text().to_string() };
         let result = self.write_typed(cx);
         self.finish_answer(cx);
-        if let Some((page, look)) = look.filter(|_| !shown.trim().is_empty() && result.is_some()) {
-            self.keep_until_drawn(page, Kept::Text(look, shown));
-        }
         result
     }
 
     fn write_typed(&mut self, cx: &mut Context<Self>) -> Option<Editing> {
         let editing = self.markup.editing.take()?;
         let draft = self.markup.draft.take();
+        self.markup.form = None;
         let text = self.markup.field.read(cx).text().to_string();
         let blank = text.trim().is_empty();
         cx.notify();
@@ -1417,6 +1469,12 @@ impl Viewer {
                 self.refocus(window, cx);
                 return true;
             }
+        }
+        if let Some(form) = &self.markup.form
+            && form.shape.contains(self.mouse_on(form.page))
+        {
+            self.press_form(e.modifiers.shift, e.click_count, window, cx);
+            return true;
         }
         if let Some(on_text) = self.on_draft()
             && let Some((page, a)) = self.chosen()
@@ -1834,6 +1892,7 @@ impl Viewer {
                     self.markup.field.update(cx, |f, cx| f.press(at, false, 1, window, cx));
                 }
             }
+            Some(Action::Select) => {}
             Some(_) if self.markup.draft.is_some() => {}
             Some(Action::Draw) => {
                 // Added once there is a pause, so that a word or signature is one drawing.
@@ -2037,50 +2096,35 @@ impl Viewer {
             let area = div().absolute().left(px(left)).top(px(top)).w(px(w * zoom)).h(px(h * zoom));
             return Some(area.child(field).child(areas(selected, rgba(0x2a7fff50).into())).children(waves).children(cursor));
         }
-        let (page, look) = self.typing_look()?;
-        self.markup.field.update(cx, |f, _| f.tallest = Some(px((look.high * self.zoom).max(1.0))));
-        let (left, top) = self.on_view(page, look.at);
-        let frame = div().absolute().inset_0().border_1().border_color(t.accent);
-        let field = self.draw_look(&look, self.markup.field.clone().into_any_element());
-        Some(field.left(px(left)).top(px(top)).occlude().cursor(CursorStyle::IBeam).child(frame))
-    }
-
-    /// How the text that is being typed in a form looks, and on which page.
-    fn typing_look(&mut self) -> Option<(usize, TextLook)> {
-        let Editing::Form(page, id) = self.markup.editing.clone()? else { return None };
-        let form = self.form_field(page, id)?;
-        let (mut w, mut h) = (form.rect[2] - form.rect[0], form.rect[3] - form.rect[1]);
-        if form.on_side {
-            // Upright while typing, as long as the field is.
-            (w, h) = (h, w);
+        let cursor = self.markup.field.read(cx).cursor();
+        if self.markup.form.as_ref()?.cursor != cursor {
+            // It may be out of sight.
+            self.type_form(cx);
         }
-        let multiline = matches!(form.input, pdfrond_pdf::Input::Text { multiline: true, .. });
-        let size = match form.text_size {
-            s if s > 0.0 && s < h * 1.2 => s,
-            _ if multiline => 12.0_f32.min(h * 0.7),
-            _ => (h * 0.7).clamp(4.0, 144.0),
+        self.guide_typing(cx);
+        let form = self.markup.form.as_ref()?;
+        let (zoom, shape, page) = (self.zoom, form.shape, form.page);
+        let (w, h) = (shape.size.0 * zoom, shape.size.1 * zoom);
+        // From the top left of the field before it is turned.
+        let at = move |x: f32, y: f32| {
+            let (x, y) = shape.to_page((x.clamp(0.0, w) / zoom - shape.size.0 / 2.0, y.clamp(0.0, h) / zoom - shape.size.1 / 2.0));
+            (x * zoom, y * zoom)
         };
-        let at = (form.rect[0], form.rect[1]);
-        Some((page, TextLook { at, wide: w, high: h, size, multiline, align: form.align }))
-    }
-
-    /// Text in a field of a form, for a while drawn by the app itself.
-    fn draw_look(&self, look: &TextLook, text: AnyElement) -> Div {
-        let zoom = self.zoom;
-        div()
-            .absolute()
-            .w(px(look.wide * zoom))
-            .h(px(look.high * zoom))
-            .px(px(2.0 * zoom))
-            .flex()
-            .when(!look.multiline, |d| d.items_center())
-            .overflow_hidden()
-            .bg(white())
-            .font_family(TEXT_FONT)
-            .text_color(black())
-            .text_size(px(look.size * zoom))
-            .line_height(px(look.size * LINE * zoom))
-            .child(div().w_full().child(text))
+        let corners = |b: &Bounds<Pixels>| [b.origin, b.top_right(), b.bottom_right(), b.bottom_left()].map(|p| at(f32::from(p.x), f32::from(p.y)));
+        let (cursor, selected) = self.markup.field.read(cx).marks();
+        let selected: Vec<_> = selected.iter().map(corners).collect();
+        let cursor = cursor.map(|c| {
+            let [from, _, _, to] = corners(&c);
+            lines(move |view| vec![vec![view(from), view(to)]], 1.5, color(form.color))
+        });
+        let frame = lines(move |view| vec![[(0.0, 0.0), (w, 0.0), (w, h), (0.0, h), (0.0, 0.0)].map(|p| view(at(p.0, p.1))).to_vec()], 1.0, t.accent);
+        let (left, top) = self.place(page);
+        let (x, y) = (shape.center.0 * zoom - w / 2.0, shape.center.1 * zoom - h / 2.0);
+        // It draws nothing itself, and only takes keys.
+        let field = div().absolute().left(px(x)).top(px(y)).w(px(w)).child(self.markup.field.clone());
+        let (wide, high) = self.sizes[page];
+        let area = div().absolute().left(px(left)).top(px(top)).w(px(wide * zoom)).h(px(high * zoom));
+        Some(area.child(field).child(areas(selected, rgba(0x2a7fff50).into())).child(frame).children(cursor))
     }
 
     // From the app to the page
@@ -2139,16 +2183,6 @@ impl Viewer {
             }
             Kept::Part(image, area, scale) => self.draw_part(image, *area, *scale),
             Kept::Float(float) => div().absolute().size_full().overflow_hidden().children(float.draw(zoom, self.pixels)).children(float.draw_above(zoom, self.pixels)).into_any_element(),
-            Kept::Text(look, text) => {
-                let line = div().w_full().map(|d| match look.align {
-                    a if a > 0.9 => d.text_right(),
-                    a if a > 0.1 => d.text_center(),
-                    _ => d,
-                });
-                let line = if look.multiline { line } else { line.whitespace_nowrap() };
-                let text = self.draw_look(look, line.child(text.clone()).into_any_element());
-                text.left(px(look.at.0 * zoom)).top(px(look.at.1 * zoom)).into_any_element()
-            }
         };
         self.markup.kept.iter().filter(|k| k.0 == page).map(|k| draw(&k.3)).collect()
     }

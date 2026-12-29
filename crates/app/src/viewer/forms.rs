@@ -44,10 +44,10 @@ impl Viewer {
             // One that is on goes off by choosing another.
             Input::Check { radio: true, on: true } => {}
             Input::Check { on, .. } => self.fill(page, field.id, Fill::On(!on), cx),
-            Input::Text { .. } => self.type_in(page, &field, window, cx),
+            Input::Text { .. } => self.type_at_mouse(page, &field, clicks, window, cx),
             Input::Choice { editable, .. } => {
                 if *editable {
-                    self.type_in(page, &field, window, cx);
+                    self.type_at_mouse(page, &field, clicks, window, cx);
                 }
                 self.form_menu = Some((page, field.id));
                 cx.notify();
