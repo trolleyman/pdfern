@@ -148,7 +148,8 @@ mod tests {
                 // Both lines change, and nothing else.
                 let changed = one.change_link(0, links[1].id, &Target::Page(2, None)).unwrap();
                 let changed = one.reopen(changed.save()).unwrap().links(0);
-                assert_eq!([0, 1, 2].map(|i| changed[i].target.clone()), [Target::Page(2, Some(0.0)), Target::Page(2, Some(0.0)), links[2].target.clone()]);
+                assert!(changed[..2].iter().all(|l| l.target == Target::Page(2, Some(0.0))));
+                assert_eq!(changed[2], links[2]);
                 let less = one.remove_link(0, links[0].id).unwrap().links(0);
                 assert_eq!(less.len(), 1);
                 assert_eq!(less[0].target, links[2].target);
@@ -167,9 +168,11 @@ mod tests {
     #[test]
     fn lines_of_a_link_by_others() {
         let link = |rect: &str, to: &str| format!("<</Subtype/Link/Rect[{rect}]/C[1 0 0]/A<</S/URI/URI(https://{to}.com)>>>>");
-        let list = [link("200 700 300 712", "a"), link("50 686 120 698", "a"), link("50 600 90 612", "b"), link("50 586 90 598", "b")].concat();
+        let places = [("200 700 300 712", "a"), ("50 686 120 698", "a"), ("50 600 90 612", "b"), ("50 586 90 598", "b")];
+        let list = places.map(|(rect, to)| link(rect, to)).concat();
         let file = format!(
-            "%PDF-1.4\n1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj\n2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 400 800]>> endobj\n\
+            "%PDF-1.4\n1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj\n\
+             2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 400 800]>> endobj\n\
              3 0 obj <</Type/Page/Parent 2 0 R/Annots[{list}]>> endobj\ntrailer <</Root 1 0 R>>"
         );
         let document = Document::open(file.into()).unwrap();

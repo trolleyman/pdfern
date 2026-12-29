@@ -243,7 +243,9 @@ fn bookmarks_and_links_everywhere() {
         let (from, parts) = document.whole_link(page, own).map_err(e)?;
         let is_part = |l: &Link| l.target == from && parts.contains(&l.rect);
         let added = document.change_link(page, own, &to).map_err(e)?.add_link(page, &[[10.0, 10.0, 60.0, 20.0]], &Target::Page(0, None)).map_err(e)?;
-        let new = document.reopen(added.save()).map_err(e)?.links(page);
+        let data = added.save();
+        keep(&format!("{name} link"), &data);
+        let new = document.reopen(data).map_err(e)?.links(page);
         if new.len() != old.len() + 1 || new.last().unwrap().target != Target::Page(0, Some(0.0)) {
             return Err(format!("{} links, and now {}", old.len(), new.len()));
         }
