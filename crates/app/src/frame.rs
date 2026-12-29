@@ -161,17 +161,20 @@ pub fn buttons(
     (!buttons.is_empty()).then(|| if left { row.pr_2() } else { row.pl_2() }.children(buttons))
 }
 
-/// Makes a toolbar work as a title bar: double click to maximise, right click for the window menu.
-/// The viewer starts moving the window, on the first movement so that double clicks still arrive.
-pub fn title_bar(bar: Div, window: &Window) -> Stateful<Div> {
-    let bar = bar.id("title-bar");
-    if tiling(window).is_none() {
-        return bar;
+/// The same buttons on Windows, where the system does what they say when they are under the mouse, and shows ways to tile the window.
+pub fn caption_buttons(wide: f32, window: &Window, t: Theme) -> Option<Div> {
+    if !cfg!(windows) || window.is_fullscreen() {
+        return None;
     }
-    bar.on_mouse_down(MouseButton::Right, |e, window, _| window.show_window_menu(e.position))
-        .on_click(|e, window, _| {
-            if e.click_count() == 2 {
-                window.zoom_window();
-            }
-        })
+    let button = |icon: &'static str, area: WindowControlArea| {
+        let close = matches!(area, WindowControlArea::Close);
+        let button = div().id(icon).w(px(wide)).h_full().flex().items_center().justify_center().occlude().window_control_area(area);
+        button
+            .hover(|s| s.bg(if close { rgb(0xc42b1c).into() } else { t.hover }))
+            .child(svg().path(icon).size(px(18.0)).text_color(t.text))
+    };
+    let most = if window.is_maximized() { "restore" } else { "maximize" };
+    let all = div().flex_none().h_full().flex().when(!window.is_window_active(), |d| d.opacity(0.55));
+    let all = all.child(button("minimize", WindowControlArea::Min)).child(button(most, WindowControlArea::Max));
+    Some(all.child(button("close", WindowControlArea::Close)))
 }

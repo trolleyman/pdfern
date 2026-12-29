@@ -24,14 +24,14 @@ pub(super) struct Versions {
 }
 
 /// What to do once changes are saved or given up.
-pub(super) enum After {
+pub enum After {
     Close,
     Open(Chosen),
     /// Shows a file that is already open.
     Show(Box<Opened>),
 }
 
-pub(super) struct Opened {
+pub struct Opened {
     pub(super) file: Chosen,
     pub(super) document: Document,
     pub(super) bookmarks: Vec<Bookmark>,
@@ -72,6 +72,10 @@ fn changed_pages(new: &Document, old: &Document) -> Vec<usize> {
 }
 
 impl Viewer {
+    pub(super) fn is_saving(&self) -> bool {
+        self.versions.saving
+    }
+
     pub(super) fn is_modified(&self, cx: &App) -> bool {
         // What is still being typed or drawn would be lost as well.
         self.has_unfinished(cx) || match (self.versions.before.as_ref().or(self.document.as_ref()), &self.versions.saved) {
@@ -430,14 +434,13 @@ impl Viewer {
                         this.check_again(document, cx);
                         this.versions.picture = None;
                         this.message = None;
-                        this.retitle(window);
                         if let Some(after) = waiting.or_else(|| this.versions.asking.take()) {
                             this.unless_modified(after, window, cx);
                         }
                     }
-                    Ok(None) => this.stay_open(waiting.is_some()),
+                    Ok(None) => this.stay_open(waiting.is_some(), cx),
                     Err(e) => {
-                        this.stay_open(waiting.is_some());
+                        this.stay_open(waiting.is_some(), cx);
                         this.say(e, cx);
                     }
                 }
@@ -449,15 +452,12 @@ impl Viewer {
     }
 
     /// The document was not saved, so whatever waited for that does not happen, such as quitting.
-    fn stay_open(&self, _waited: bool) {
-        #[cfg(target_os = "macos")]
-        if _waited {
+    fn stay_open(&self, waited: bool, cx: &mut Context<Self>) {
+        if waited {
+            cx.emit(TabEvent::Stay);
+            #[cfg(target_os = "macos")]
             crate::macos::set_quitting(false);
         }
-    }
-
-    pub(super) fn retitle(&self, window: &mut Window) {
-        window.set_window_title(&format!("{} - PDFrond", self.name));
     }
 
     // Not losing changes
@@ -485,7 +485,7 @@ impl Viewer {
                 crate::macos::set_unsaved(cx.entity_id().as_u64(), false);
                 #[cfg(not(target_family = "wasm"))]
                 self.keeper.forget();
-                window.remove_window()
+                cx.emit(TabEvent::Close)
             }
             After::Open(file) => {
                 let instead_of = self.document.clone();
@@ -493,31 +493,6 @@ impl Viewer {
             }
             After::Show(opened) => self.show(*opened, window, cx),
         }
-    }
-
-    /// For quitting: asks what to do with changes, and leaves a window without any alone.
-    #[cfg(target_os = "macos")]
-    pub fn close_if_unsaved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_modified(cx) {
-            window.activate_window();
-            self.unless_modified(After::Close, window, cx);
-        }
-    }
-
-    /// Closes the window, or first asks what to do with changes.
-    #[cfg(not(target_os = "macos"))]
-    pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.unless_modified(After::Close, window, cx);
-    }
-
-    /// Whether the window can close at once. If not, this asks.
-    pub(super) fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.finish_markup(cx);
-        let wait = self.is_modified(cx) || (self.versions.saving && self.versions.waiting.is_none());
-        if wait {
-            self.unless_modified(After::Close, window, cx);
-        }
-        !wait
     }
 
     pub(super) fn answer_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -540,6 +515,7 @@ impl Viewer {
 
     pub(super) fn answer_cancel(&mut self, cx: &mut Context<Self>) {
         self.versions.asking = None;
+        cx.emit(TabEvent::Stay);
         // Nor does the app quit any more, if it was to.
         #[cfg(target_os = "macos")]
         crate::macos::set_quitting(false);

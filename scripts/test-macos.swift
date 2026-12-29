@@ -56,14 +56,16 @@ func app() -> NSRunningApplication? {
     NSRunningApplication.runningApplications(withBundleIdentifier: name).first { !$0.isTerminated }
 }
 
-func hasWindow() -> Bool {
-    guard let app = app() else { return false }
+func windows() -> Int {
+    guard let app = app() else { return 0 }
     let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
-    return windows.contains { $0[kCGWindowOwnerPID as String] as? pid_t == app.processIdentifier && $0[kCGWindowLayer as String] as? Int == 0 }
+    return windows.filter { $0[kCGWindowOwnerPID as String] as? pid_t == app.processIdentifier && $0[kCGWindowLayer as String] as? Int == 0 }.count
 }
 
+func hasWindow() -> Bool { windows() > 0 }
+
 // By their place on a US keyboard.
-let codes: [String: CGKeyCode] = ["a": 0, "s": 1, "h": 4, "z": 6, "c": 8, "q": 12, "]": 30, "return": 36, "escape": 53]
+let codes: [String: CGKeyCode] = ["a": 0, "s": 1, "h": 4, "z": 6, "c": 8, "q": 12, "w": 13, "]": 30, "return": 36, "escape": 53]
 func key(_ key: String, _ flags: CGEventFlags = .maskCommand) {
     for down in [true, false] {
         let event = CGEvent(keyboardEventSource: nil, virtualKey: codes[key]!, keyDown: down)
@@ -136,6 +138,13 @@ _ = wait(30, for: hasWindow)
 pause(2)
 app()?.activate(options: .activateIgnoringOtherApps)
 pause(1)
+let second = home.appendingPathComponent("Another paper.pdf")
+try? files.copyItem(at: paper, to: second)
+open(second)
+pause(3)
+check("opens a second file in a tab", windows() == 1)
+key("w")
+check("closing a tab keeps the window", hasWindow())
 key("q")
 check("Cmd Q quits", wait { app() == nil })
 

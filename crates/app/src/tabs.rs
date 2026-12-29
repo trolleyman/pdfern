@@ -1,0 +1,832 @@
+//! A window: its tabs in the title bar, and the document in front below them.
+use crate::frame;
+use crate::platform::Chosen;
+use crate::style::{Look, Theme, icon_button, text_button, tip};
+#[cfg(not(target_family = "wasm"))]
+use crate::viewer::Moved;
+use crate::viewer::{CloseWindow, NewTab, NextTab, PreviousTab, ReopenTab, TabEvent, Viewer};
+use gpui::{prelude::FluentBuilder, *};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// The height of the bar.
+pub const BAR: f32 = 38.0;
+const WIDEST: f32 = 220.0;
+const NARROWEST: f32 = 120.0;
+/// Without this much room, there is only the name of the file and a list.
+const SMALL: f32 = 640.0;
+/// The room for the buttons of the window on macOS, and for those that the app draws on Windows.
+const MAC_BUTTONS: f32 = 78.0;
+const CAPTION_BUTTON: f32 = 46.0;
+/// How far a tab has to be dragged up or down to leave the bar.
+const PULL: f32 = 30.0;
+/// How long a tab that is not in front keeps the pictures of its pages.
+const REST: Duration = Duration::from_secs(60);
+/// How many closed files can be opened again.
+const CLOSED: usize = 20;
+
+/// A tab that is held with the mouse.
+struct Held {
+    tab: EntityId,
+    /// Where it was grabbed, from its left edge, and where the mouse was then.
+    grab: f32,
+    from: Point<Pixels>,
+    at: Point<Pixels>,
+    /// Whether it moved enough to be more than a click.
+    moves: bool,
+}
+
+struct Tab {
+    view: Entity<Viewer>,
+    _subscriptions: [Subscription; 2],
+}
+
+pub struct Tabs {
+    all: Vec<Tab>,
+    front: usize,
+    /// The window closes with the last tab that has something to ask.
+    closing: bool,
+    /// And all of them are saved without asking for each.
+    save_all: bool,
+    /// Whether it is being asked what to do with several files that have changes.
+    asking: bool,
+    /// For that question, so that no keys go to the document meanwhile.
+    focus: FocusHandle,
+    /// Files whose tabs were closed, the last one at the end.
+    closed: Vec<PathBuf>,
+    held: Option<Held>,
+    /// The bar is held, and moving the mouse moves the window.
+    bar_held: bool,
+    /// Whether the list of all tabs is open.
+    listed: bool,
+    /// The tab whose menu is open, and where.
+    menu: Option<(EntityId, Point<Pixels>)>,
+    scroll: ScrollHandle,
+    /// What the window was last told.
+    title: String,
+    edited: bool,
+}
+
+/// Whether there is a bar with tabs. A browser has its own, and only shows ours to try them.
+pub fn are_shown() -> bool {
+    #[cfg(target_family = "wasm")]
+    return web_sys::window().and_then(|w| w.location().search().ok()).is_some_and(|s| s.contains("tabs"));
+    #[cfg(not(target_family = "wasm"))]
+    true
+}
+
+/// A name with its middle left out, so that both its start and its end can be read.
+fn shortened(name: &str, most: usize) -> String {
+    let count = name.chars().count();
+    if count <= most {
+        return name.into();
+    }
+    let kept = most.saturating_sub(3).max(2);
+    let end = kept / 2;
+    let start: String = name.chars().take(kept - end).collect();
+    let end: String = name.chars().skip(count - end).collect();
+    format!("{}...{}", start.trim_end(), end.trim_start())
+}
+
+/// The names for tabs, with their folder where two are the same.
+fn told_apart(files: &[(String, Option<PathBuf>)]) -> Vec<String> {
+    let same = |name: &str| files.iter().filter(|f| f.0 == name).count() > 1;
+    let folder = |path: &Option<PathBuf>| Some(path.as_ref()?.parent()?.file_name()?.to_string_lossy().into_owned());
+    let named = |(name, path): &(String, Option<PathBuf>)| match folder(path).filter(|_| same(name)) {
+        Some(folder) => format!("{name} - {folder}"),
+        None => name.clone(),
+    };
+    files.iter().map(named).collect()
+}
+
+fn is_same_file(a: &Path, b: &Path) -> bool {
+    let whole = |p: &Path| p.canonicalize().unwrap_or(p.into());
+    a == b || whole(a) == whole(b)
+}
+
+impl Tabs {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Tabs {
+        let this = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            this.update(cx, |this, cx| {
+                this.close_window(window, cx);
+                // The window goes by itself once nothing is left to ask.
+                false
+            })
+            .unwrap_or(true)
+        });
+        let mut tabs = Tabs {
+            all: vec![],
+            front: 0,
+            closing: false,
+            save_all: false,
+            asking: false,
+            focus: cx.focus_handle(),
+            closed: vec![],
+            held: None,
+            bar_held: false,
+            listed: false,
+            menu: None,
+            scroll: ScrollHandle::new(),
+            title: String::new(),
+            edited: false,
+        };
+        tabs.add(0, window, cx);
+        tabs
+    }
+
+    pub fn viewer(&self) -> &Entity<Viewer> {
+        &self.all[self.front].view
+    }
+
+    /// An empty tab at a place, which comes to the front.
+    fn add(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) -> Entity<Viewer> {
+        let view = cx.new(|cx| {
+            let mut viewer = Viewer::new(window, cx);
+            viewer.tab_bar = are_shown().then_some(BAR);
+            viewer
+        });
+        let subscriptions = [cx.subscribe_in(&view, window, Self::asked), cx.observe(&view, |_, _, cx| cx.notify())];
+        self.all.insert(at, Tab { view: view.clone(), _subscriptions: subscriptions });
+        if self.all.len() > 1 {
+            if at <= self.front {
+                self.front += 1;
+            }
+            self.activate(at, window, cx);
+        }
+        view
+    }
+
+    /// An empty tab after the one in front, or that one if it is empty.
+    fn empty_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<Viewer> {
+        if self.viewer().read(cx).is_empty() {
+            return self.viewer().clone();
+        }
+        self.add(self.front + 1, window, cx)
+    }
+
+    pub fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.add(self.front + 1, window, cx);
+    }
+
+    fn activate(&mut self, tab: usize, window: &mut Window, cx: &mut Context<Self>) {
+        (self.listed, self.menu) = (false, None);
+        cx.notify();
+        if tab == self.front || tab >= self.all.len() {
+            return;
+        }
+        let old = self.viewer().clone();
+        old.update(cx, |v, cx| v.leave_front(window, cx));
+        self.front = tab;
+        self.scroll.scroll_to_item(tab);
+        self.viewer().clone().update(cx, |v, cx| v.focus_pages(window, cx));
+        // Its pictures go if it does not come back soon.
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(REST).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if *this.viewer() != old && this.all.iter().any(|t| t.view == old) {
+                    old.update(cx, |v, _| v.rest(window));
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn step(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let to = (self.front as isize + by).rem_euclid(self.all.len() as isize);
+        self.activate(to as usize, window, cx);
+    }
+
+    fn place(&self, tab: EntityId) -> Option<usize> {
+        self.all.iter().position(|t| t.view.entity_id() == tab)
+    }
+
+    /// Brings a file to the front if it is open here. Whether it is.
+    fn show_file(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let is_it = |t: &Tab| t.view.read(cx).path().is_some_and(|p| is_same_file(p, path));
+        let Some(tab) = self.all.iter().position(is_it) else { return false };
+        self.activate(tab, window, cx);
+        true
+    }
+
+    /// Opens a file in a tab, or goes to it if it is open already, in whatever window.
+    pub fn open(&mut self, file: Chosen, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(path) = file.path.clone() {
+            if self.show_file(&path, window, cx) {
+                return;
+            }
+            let others = cx.windows().into_iter().filter_map(|w| w.downcast::<Tabs>());
+            for other in others.filter(|w| w.window_id() != window.window_handle().window_id()).collect::<Vec<_>>() {
+                let found = other.update(cx, |tabs, window, cx| {
+                    let found = tabs.show_file(&path, window, cx);
+                    if found {
+                        window.activate_window();
+                    }
+                    found
+                });
+                if found.unwrap_or(false) {
+                    return;
+                }
+            }
+        }
+        self.empty_tab(window, cx).update(cx, |v, cx| v.load(file, window, cx));
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn say(&mut self, message: SharedString, cx: &mut Context<Self>) {
+        self.viewer().clone().update(cx, |v, cx| v.say(message, cx));
+    }
+
+    fn asked(&mut self, tab: &Entity<Viewer>, event: &TabEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            TabEvent::Close => self.remove(tab.entity_id(), window, cx),
+            TabEvent::Stay => (self.closing, self.save_all) = (false, false),
+            TabEvent::Open(file) => {
+                if let Some(file) = file.take() {
+                    self.open(file, window, cx);
+                }
+            }
+            TabEvent::Show(opened) => {
+                if let Some(opened) = opened.take() {
+                    self.empty_tab(window, cx).update(cx, |v, cx| v.open_new(opened, window, cx));
+                }
+            }
+            #[cfg(not(target_family = "wasm"))]
+            TabEvent::Recover(left) => {
+                let left = left.clone();
+                self.empty_tab(window, cx).update(cx, |v, cx| v.recover(left, window, cx));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Takes a tab away. The window goes with the last one.
+    fn remove(&mut self, tab: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self.place(tab) else { return };
+        if let Some(path) = self.all[at].view.read(cx).path() {
+            self.closed.push(path.into());
+            let more = self.closed.len().saturating_sub(CLOSED);
+            self.closed.drain(..more);
+        }
+        self.take(at, window, cx);
+        if self.closing && !self.all.is_empty() {
+            self.close_next(window, cx);
+        }
+    }
+
+    fn take(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let gone = self.all.remove(at);
+        gone.view.update(cx, |v, _| v.rest(window));
+        if self.all.is_empty() {
+            return window.remove_window();
+        }
+        // The next one comes to the front, or the last.
+        let was_front = at == self.front;
+        if at < self.front {
+            self.front -= 1;
+        }
+        self.front = self.front.min(self.all.len() - 1);
+        if was_front {
+            self.viewer().clone().update(cx, |v, cx| v.focus_pages(window, cx));
+        }
+        (self.listed, self.menu) = (false, None);
+        cx.notify();
+    }
+
+    fn close_tab(&mut self, tab: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self.place(tab) else { return };
+        let view = self.all[at].view.clone();
+        if view.read(cx).has_changes(cx) {
+            // It has something to ask.
+            self.activate(at, window, cx);
+        }
+        view.update(cx, |v, cx| v.close_tab(window, cx));
+    }
+
+    fn close_all(&mut self, tabs: Vec<EntityId>, window: &mut Window, cx: &mut Context<Self>) {
+        // Those without changes first, as the others stay until there is an answer.
+        for tab in tabs {
+            let changed = self.place(tab).is_some_and(|at| self.all[at].view.read(cx).has_changes(cx));
+            self.close_tab(tab, window, cx);
+            if changed {
+                break;
+            }
+        }
+    }
+
+    /// Files have no path on the web, so none is there to open again.
+    #[cfg(target_family = "wasm")]
+    fn reopen(&mut self, _: &mut Window, _: &mut Context<Self>) {}
+
+    #[cfg(not(target_family = "wasm"))]
+    fn reopen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.closed.pop() else { return };
+        let from = path.clone();
+        let read = cx.background_executor().spawn(async move { crate::platform::read(&from) });
+        cx.spawn_in(window, async move |this, cx| {
+            let read = read.await;
+            let _ = this.update_in(cx, |this, window, cx| match read {
+                Ok(file) => this.open(file, window, cx),
+                Err(e) => this.viewer().clone().update(cx, |v, cx| v.say(e, cx)),
+            });
+        })
+        .detach();
+    }
+
+    // Closing the window
+
+    fn changed(&self, cx: &App) -> Vec<Entity<Viewer>> {
+        self.all.iter().map(|t| &t.view).filter(|v| v.read(cx).has_changes(cx)).cloned().collect()
+    }
+
+    /// Closes the window, or first asks what to do with changes: once, however many files have some.
+    pub fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.viewer().clone().update(cx, |v, cx| v.leave_front(window, cx));
+        cx.notify();
+        if self.changed(cx).len() > 1 {
+            self.asking = true;
+            return self.focus.focus(window, cx);
+        }
+        self.closing = true;
+        self.close_next(window, cx);
+    }
+
+    /// Asks about the next tab with changes. Without any left, the window closes.
+    fn close_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(next) = self.changed(cx).first().cloned() else { return window.remove_window() };
+        if let Some(at) = self.place(next.entity_id()) {
+            self.activate(at, window, cx);
+        }
+        let save = self.save_all;
+        next.update(cx, |v, cx| if save { v.save_and_close(window, cx) } else { v.close_tab(window, cx) });
+    }
+
+    fn answer(&mut self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.asking = false;
+        if save {
+            (self.closing, self.save_all) = (true, true);
+            return self.close_next(window, cx);
+        }
+        for view in self.changed(cx) {
+            #[cfg(target_os = "macos")]
+            crate::macos::set_unsaved(view.entity_id().as_u64(), false);
+            view.update(cx, |v, _| v.discard());
+        }
+        window.remove_window();
+    }
+
+    /// For quitting: asks what to do with changes, and leaves a window without any alone.
+    #[cfg(target_os = "macos")]
+    pub fn close_if_unsaved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.changed(cx).is_empty() {
+            window.activate_window();
+            self.close_window(window, cx);
+        }
+    }
+
+    // Dragging tabs
+
+    fn follow(&mut self, at: Point<Pixels>, slots: (f32, f32), cx: &mut Context<Self>) {
+        let (left, wide) = slots;
+        let Some(held) = &mut self.held else { return };
+        held.at = at;
+        held.moves |= f32::from(at.x - held.from.x).abs() > 4.0 || f32::from(at.y - held.from.y).abs() > 8.0;
+        if !held.moves {
+            return;
+        }
+        let (tab, start) = (held.tab, f32::from(at.x) - held.grab - left);
+        let Some(now) = self.place(tab) else { return };
+        // To the place that its middle is over.
+        let to = (((start + wide / 2.0) / wide).max(0.0) as usize).min(self.all.len() - 1);
+        if to != now {
+            let moved = self.all.remove(now);
+            self.all.insert(to, moved);
+            // The one that is held is in front.
+            self.front = to;
+        }
+        cx.notify();
+    }
+
+    fn let_go(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.notify();
+        let Some(held) = self.held.take().filter(|h| h.moves) else { return };
+        let size = window.viewport_size();
+        let (x, y) = (f32::from(held.at.x), f32::from(held.at.y));
+        let top = f32::from(frame::content(window).origin.y);
+        let is_out = y < top - PULL || y > top + BAR + PULL || x < -PULL || x > f32::from(size.width) + PULL;
+        let Some(at) = self.place(held.tab).filter(|_| is_out && cfg!(not(target_family = "wasm"))) else { return };
+        #[cfg(not(target_family = "wasm"))]
+        self.move_tab(at, held.at, held.grab, window, cx);
+        #[cfg(target_family = "wasm")]
+        let _ = at;
+    }
+
+    /// Moves a tab to the window whose bar is at a point, or else to a new one there.
+    #[cfg(not(target_family = "wasm"))]
+    fn move_tab(&mut self, tab: usize, at: Point<Pixels>, grab: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let view = self.all[tab].view.clone();
+        if view.read(cx).is_busy() {
+            return;
+        }
+        // Wayland tells nobody where windows are.
+        let known = !cfg!(target_os = "linux") || std::env::var_os("WAYLAND_DISPLAY").is_none();
+        let there = window.bounds().origin + at;
+        let own = window.window_handle().window_id();
+        let mut target = None;
+        for other in cx.windows().into_iter().filter_map(|w| w.downcast::<Tabs>()).filter(|w| known && w.window_id() != own) {
+            let hit = other.update(cx, |_, window, _| {
+                let bounds = window.bounds();
+                let below = f32::from(there.y - bounds.origin.y);
+                bounds.contains(&there) && below < BAR + PULL
+            });
+            if hit.unwrap_or(false) {
+                target = Some(other);
+            }
+        }
+        // The only tab in a new window would be the same as before.
+        if target.is_none() && self.all.len() == 1 {
+            return;
+        }
+        let moved = view.update(cx, |v, cx| v.move_out(window, cx));
+        self.take(tab, window, cx);
+        cx.defer(move |cx| match target {
+            Some(target) => {
+                let _ = target.update(cx, |tabs, window, cx| {
+                    tabs.take_in(moved, window, cx);
+                    window.activate_window();
+                });
+            }
+            None => {
+                let corner = known.then(|| there - point(px(grab + MAC_BUTTONS), px(BAR / 2.0)));
+                crate::open_moved(moved, corner, cx);
+            }
+        });
+    }
+
+    /// Goes on with a document from another window.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn take_in(&mut self, moved: Moved, window: &mut Window, cx: &mut Context<Self>) {
+        self.empty_tab(window, cx).update(cx, |v, cx| v.move_in(moved, cx));
+    }
+
+    // What is shown
+
+    fn draw_tab(&self, i: usize, name: &str, wide: f32, shift: f32, t: Theme, cx: &mut Context<Self>) -> AnyElement {
+        let view = &self.all[i].view;
+        let (id, viewer) = (view.entity_id(), view.read(cx));
+        let (front, changed) = (i == self.front, viewer.has_changes(cx));
+        let full = viewer.path().map(|p| std::path::absolute(p).unwrap_or(p.into()).to_string_lossy().into_owned());
+        let letters = ((wide - 50.0) / 6.6).max(4.0) as usize;
+        let close = div()
+            .id("close")
+            .flex_none()
+            .size(px(20.0))
+            .rounded(px(5.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .hover(|s| s.bg(t.pressed))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, window, cx| this.close_tab(id, window, cx)));
+        // A dot says that it has changes, and is a cross while the mouse is over the tab.
+        let cross = |d: Div| d.child(svg().path("close").size(px(14.0)).text_color(t.faint));
+        let close = if changed {
+            close
+                .child(div().size(px(8.0)).rounded_full().bg(t.faint).group_hover("tab", |s| s.invisible()))
+                .child(cross(div().absolute().invisible().group_hover("tab", |s| s.visible())))
+        } else {
+            close.child(cross(div()))
+        };
+        div()
+            .id(("tab", id))
+            .group("tab")
+            .relative()
+            .left(px(shift))
+            .flex_none()
+            .w(px(wide))
+            .h_full()
+            .pt(px(5.0))
+            .child(
+                div()
+                    .size_full()
+                    .pl_3()
+                    .pr(px(7.0))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .rounded_t(px(8.0))
+                    .when(front, |d| d.bg(t.panel).border_t_1().border_l_1().border_r_1().border_color(t.line))
+                    .when(!front, |d| d.text_color(t.faint).hover(|s| s.bg(t.hover)))
+                    .child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().child(shortened(name, letters)))
+                    .child(close),
+            )
+            .occlude()
+            .when_some(full, |d, full| d.tooltip(tip(full)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    let left = f32::from(this.scroll.bounds().left() + this.scroll.offset().x) + wide * i as f32;
+                    this.held = Some(Held { tab: id, grab: f32::from(e.position.x) - left, from: e.position, at: e.position, moves: false });
+                    this.activate(i, window, cx);
+                }),
+            )
+            .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| this.close_tab(id, window, cx)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.menu = Some((id, e.position));
+                    cx.notify();
+                }),
+            )
+            .into_any_element()
+    }
+
+    fn draw_bar(&mut self, room: f32, window: &mut Window, t: Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+        let files: Vec<_> = self.all.iter().map(|tab| tab.view.read(cx)).map(|v| (v.name().to_string(), v.path().map(PathBuf::from))).collect();
+        let names = told_apart(&files);
+        let small = room < SMALL;
+        let this = cx.weak_entity();
+        let close = move |window: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| this.close_window(window, cx));
+        };
+        let mac = cfg!(target_os = "macos") && !window.is_fullscreen();
+        let buttons = if mac { MAC_BUTTONS } else if cfg!(windows) { 3.0 * CAPTION_BUTTON } else { 120.0 };
+        // Besides the tabs there are a plus, the list and something to hold the window by.
+        let free = (room - buttons - 130.0).max(NARROWEST);
+        let wide = (free / self.all.len() as f32).clamp(NARROWEST, WIDEST);
+        let is_long = wide * self.all.len() as f32 > free + 1.0;
+        let left = f32::from(self.scroll.bounds().left() + self.scroll.offset().x);
+        let tabs: Vec<AnyElement> = if small {
+            vec![]
+        } else {
+            (0..self.all.len())
+                .map(|i| {
+                    let held = self.held.as_ref().filter(|h| h.moves && h.tab == self.all[i].view.entity_id());
+                    let shift = held.map_or(0.0, |h| f32::from(h.at.x) - h.grab - left - wide * i as f32);
+                    let tab = self.draw_tab(i, &names[i], wide, shift, t, cx);
+                    // The one that is held is on top of the others.
+                    if held.is_some() { deferred(tab).into_any_element() } else { tab }
+                })
+                .collect()
+        };
+        let list = (small && self.all.len() > 1 || is_long).then(|| {
+            icon_button("down", "All tabs", if self.listed { Look::On } else { Look::Normal }, t).on_click(cx.listener(|this, _, _, cx| {
+                this.listed = !this.listed;
+                cx.notify();
+            }))
+        });
+        let plus = icon_button("plus", "New tab (Ctrl+T)", Look::Normal, t).on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx)));
+        let row = div().id("tabs").h_full().flex().overflow_x_scroll().track_scroll(&self.scroll).max_w(px(free)).flex_none().children(tabs);
+        let name = small.then(|| div().px_2().min_w_0().truncate().child(names[self.front].clone()));
+        // Moving starts with the first movement rather than the click, so that double clicks still arrive.
+        let grip = div()
+            .id("grip")
+            .flex_1()
+            .min_w(px(30.0))
+            .h_full()
+            .window_control_area(WindowControlArea::Drag)
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, _| this.bar_held = true))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.bar_held = false))
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, window, _| {
+                if std::mem::take(&mut this.bar_held) && e.pressed_button == Some(MouseButton::Left) {
+                    window.start_window_move();
+                }
+            }))
+            .on_click(|e, window, _| {
+                if e.click_count() == 2 {
+                    if cfg!(target_os = "macos") { window.titlebar_double_click() } else { window.zoom_window() }
+                }
+            })
+            .when(cfg!(target_os = "linux"), |d| d.on_mouse_down(MouseButton::Right, |e, window, _| window.show_window_menu(e.position)));
+        let bar = div()
+            .id("tab-bar")
+            .flex_none()
+            .h(px(BAR))
+            .w_full()
+            .pl(px(if mac { MAC_BUTTONS } else { 8.0 }))
+            .pr(px(if cfg!(windows) { 0.0 } else { 7.0 }))
+            .flex()
+            .items_center()
+            .gap_1()
+            .bg(t.desk)
+            .children(frame::buttons(true, window, t, cx, close.clone()))
+            .children(name)
+            .when(!small, |d| d.child(row))
+            .child(plus)
+            .children(list)
+            .child(grip)
+            .children(frame::buttons(false, window, t, cx, close))
+            .children(frame::caption_buttons(CAPTION_BUTTON, window, t));
+        // The whole bar follows a tab that is held, also outside of the window.
+        bar.when(self.held.is_some(), |d| {
+            let this = cx.entity();
+            let slots = (left, wide);
+            let paint = move |_: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
+                let moved = this.clone();
+                window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        moved.update(cx, |this, cx| this.follow(e.position, slots, cx));
+                    }
+                });
+                window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture && e.button == MouseButton::Left {
+                        this.update(cx, |this, cx| this.let_go(window, cx));
+                    }
+                });
+            };
+            d.child(canvas(|_, _, _| (), paint).absolute())
+        })
+    }
+
+    fn popup(at: Point<Pixels>, wide: f32, t: Theme) -> Stateful<Div> {
+        let card = div().id("tab-popup").absolute().left(at.x).top(at.y).w(px(wide)).max_h(px(420.0)).overflow_y_scroll().p_1();
+        card.rounded(px(8.0)).bg(t.panel).border_1().border_color(t.line).shadow_lg().occlude()
+    }
+
+    /// The list of all tabs, or the menu of one.
+    fn draw_popup(&self, window: &Window, t: Theme, cx: &mut Context<Self>) -> Option<Div> {
+        let content = frame::content(window);
+        let row = |id: ElementId, text: String, able: bool| {
+            let row = div().id(id).px_2().py(px(5.0)).rounded(px(5.0)).truncate().child(text);
+            if able { row.hover(|s| s.bg(t.hover)) } else { row.text_color(t.faint) }
+        };
+        let card = if self.listed {
+            let wide = 300.0;
+            let right = f32::from(content.size.width) - wide - 8.0;
+            let card = Self::popup(point(px(right.max(8.0)), px(BAR + 2.0)), wide, t);
+            card.children(self.all.iter().enumerate().map(|(i, tab)| {
+                let viewer = tab.view.read(cx);
+                let text = shortened(&viewer.name(), 42);
+                row(("listed", i).into(), text, true)
+                    .when(i == self.front, |d| d.bg(t.pressed))
+                    .on_click(cx.listener(move |this, _, window, cx| this.activate(i, window, cx)))
+            }))
+        } else {
+            let (tab, at) = self.menu?;
+            let place = self.place(tab)?;
+            let ids: Vec<EntityId> = self.all.iter().map(|t| t.view.entity_id()).collect();
+            let others: Vec<EntityId> = ids.iter().copied().filter(|i| *i != tab).collect();
+            let right = ids[place + 1..].to_vec();
+            let path = self.all[place].view.read(cx).path().map(|p| std::path::absolute(p).unwrap_or(p.into()));
+            let (copied, shown) = (path.clone(), path.clone());
+            let at = at - content.origin;
+            let at = point(at.x.min(content.size.width - px(228.0)).max(px(4.0)), at.y);
+            let line = || div().h(px(1.0)).my_1().mx_2().bg(t.line);
+            let entry = |id: &'static str, text: &str, able: bool| row(id.into(), text.into(), able);
+            let (has_others, has_right) = (!others.is_empty(), !right.is_empty());
+            Self::popup(at, 220.0, t)
+                .child(entry("tab-close", "Close", true).on_click(cx.listener(move |this, _, window, cx| {
+                    this.menu = None;
+                    this.close_tab(tab, window, cx);
+                })))
+                .child(entry("tab-others", "Close others", has_others).on_click(cx.listener(move |this, _, window, cx| {
+                    this.menu = None;
+                    this.close_all(others.clone(), window, cx);
+                })))
+                .child(entry("tab-right", "Close to the right", has_right).on_click(cx.listener(move |this, _, window, cx| {
+                    this.menu = None;
+                    this.close_all(right.clone(), window, cx);
+                })))
+                .child(line())
+                .child(entry("tab-copy", "Copy path", path.is_some()).on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(path) = &copied {
+                        cx.write_to_clipboard(ClipboardItem::new_string(path.to_string_lossy().into_owned()));
+                    }
+                    this.menu = None;
+                    cx.notify();
+                })))
+                .child(entry("tab-show", "Show in folder", path.is_some()).on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(path) = &shown {
+                        cx.reveal_path(path);
+                    }
+                    this.menu = None;
+                    cx.notify();
+                })))
+                .when(cfg!(not(target_family = "wasm")), |d| {
+                    d.child(line()).child(entry("tab-move", "Move to new window", has_others).on_click(cx.listener(move |this, _, _window, cx| {
+                        this.menu = None;
+                        #[cfg(not(target_family = "wasm"))]
+                        if let Some(at) = this.place(tab).filter(|_| this.all.len() > 1) {
+                            // Below the bar, where no other window's can be.
+                            let below = point(px(120.0), px(BAR + 120.0));
+                            this.move_tab(at, below, 0.0, _window, cx);
+                        }
+                        cx.notify();
+                    })))
+                })
+        };
+        let close = cx.listener(|this, _: &MouseDownEvent, _, cx| {
+            cx.stop_propagation();
+            (this.listed, this.menu) = (false, None);
+            cx.notify();
+        });
+        Some(div().absolute().top_0().left_0().size_full().child(div().absolute().size_full().occlude().on_mouse_down(MouseButton::Left, close)).child(card))
+    }
+
+    fn draw_question(&self, t: Theme, cx: &mut Context<Self>) -> Option<Div> {
+        let changed = self.changed(cx);
+        if !self.asking || changed.is_empty() {
+            return None;
+        }
+        let names = changed.iter().map(|v| div().truncate().child(v.read(cx).name()));
+        let discard = text_button("discard-all", "Discard all", false, t).on_click(cx.listener(|this, _, window, cx| this.answer(false, window, cx)));
+        let cancel = text_button("cancel-close", "Cancel", false, t).on_click(cx.listener(|this, _, window, cx| this.stay(window, cx)));
+        let save = text_button("save-all", "Save all", true, t).on_click(cx.listener(|this, _, window, cx| this.answer(true, window, cx)));
+        let panel = div()
+            .w(px(380.0))
+            .max_w_full()
+            .p_5()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .rounded(px(10.0))
+            .bg(t.panel)
+            .shadow_xl()
+            .child(div().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).child(format!("Save changes to {} files?", changed.len())))
+            .child(div().id("changed").max_h(px(220.0)).overflow_y_scroll().flex().flex_col().gap_1().text_color(t.faint).children(names))
+            .child(div().pt_1().flex().gap_2().child(discard).child(div().flex_1()).child(cancel).child(save));
+        let behind = div().absolute().top_0().left_0().size_full().px_2().occlude().bg(rgba(0x00000060));
+        let behind = behind.track_focus(&self.focus).on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| match e.keystroke.key.as_str() {
+            "enter" => this.answer(true, window, cx),
+            "escape" => this.stay(window, cx),
+            _ => {}
+        }));
+        Some(behind.flex().items_center().justify_center().child(panel))
+    }
+
+    /// Nothing closes after all.
+    fn stay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        (self.asking, self.closing, self.save_all) = (false, false, false);
+        #[cfg(target_os = "macos")]
+        crate::macos::set_quitting(false);
+        self.viewer().clone().update(cx, |v, cx| v.focus_pages(window, cx));
+        cx.notify();
+    }
+}
+
+impl Render for Tabs {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = Theme::of(window, cx);
+        for tab in &self.all {
+            tab.view.clone().update(cx, |v, cx| v.keep_up(cx));
+        }
+        let front = self.viewer().clone();
+        let name = front.read(cx).name();
+        let title = if front.read(cx).is_empty() { "PDFrond".to_string() } else { format!("{name} - PDFrond") };
+        if self.title != title {
+            window.set_window_title(&title);
+            self.title = title;
+        }
+        let edited = !self.changed(cx).is_empty();
+        if self.edited != edited {
+            self.edited = edited;
+            window.set_window_edited(edited);
+            crate::platform::set_unsaved(edited);
+        }
+        let room = f32::from(frame::content(window).size.width);
+        let bar = are_shown().then(|| self.draw_bar(room, window, t, cx)).map(|b| frame::round_top(b, window));
+        let content = div()
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .text_size(px(13.0))
+            .line_height(px(20.0))
+            .text_color(t.text)
+            .when(are_shown() && !self.asking, |d| {
+                d.on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(window, cx)))
+                    .on_action(cx.listener(|this, _: &NextTab, window, cx| this.step(1, window, cx)))
+                    .on_action(cx.listener(|this, _: &PreviousTab, window, cx| this.step(-1, window, cx)))
+                    .on_action(cx.listener(|this, _: &ReopenTab, window, cx| this.reopen(window, cx)))
+            })
+            .on_action(cx.listener(|this, _: &CloseWindow, window, cx| this.close_window(window, cx)))
+            .children(bar)
+            .child(div().flex_1().min_h_0().w_full().child(front))
+            .children(self.draw_popup(window, t, cx))
+            .children(self.draw_question(t, cx));
+        frame::around(content, window, t)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{shortened, told_apart};
+    use std::path::PathBuf;
+
+    #[test]
+    fn names_keep_both_ends() {
+        assert_eq!(shortened("short.pdf", 12), "short.pdf");
+        assert_eq!(shortened("A long report about ferns v2.pdf", 20), "A long re...s v2.pdf");
+        assert_ne!(shortened("A long report about ferns v2.pdf", 20), shortened("A long report about ferns v3.pdf", 20));
+        assert_eq!(shortened("\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}", 5), "\u{e9}...\u{e9}");
+    }
+
+    #[test]
+    fn the_same_name_shows_its_folder() {
+        let file = |name: &str, path: &str| (name.to_string(), Some(PathBuf::from(path)));
+        let all = [file("a.pdf", "/x/one/a.pdf"), file("a.pdf", "/x/two/a.pdf"), file("b.pdf", "/b.pdf"), ("New.pdf".into(), None)];
+        assert_eq!(told_apart(&all), ["a.pdf - one", "a.pdf - two", "b.pdf", "New.pdf"]);
+    }
+}

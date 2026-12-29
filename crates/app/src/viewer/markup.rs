@@ -2826,7 +2826,7 @@ impl Viewer {
             .child(tool("strike", "Strikethrough", Tool::Mark(Mark::StrikeOut), cx))
             .child(line())
             .child(tool("comment", "Add comment", Tool::Comment, cx))
-            .child(tool("text", if cfg!(target_family = "wasm") { "Add text box" } else { "Add text box (Ctrl+T)" }, Tool::Text, cx))
+            .child(tool("text", "Add text box (T)", Tool::Text, cx))
             .child(tool("pen", "Draw", Tool::Draw, cx))
             .child(tool("shapes", "Add shape", Tool::Figure(self.markup.figure), cx))
             .child(

@@ -156,7 +156,7 @@ impl Viewer {
         let file = Chosen { name, path: None, data: vec![], stamp: None };
         let (bookmarks, signed) = (document.bookmarks(), certificate::describe(&document));
         let opened = edit::Opened { file, document, bookmarks, picture: true, signed };
-        self.unless_modified(edit::After::Show(Box::new(opened)), window, cx);
+        self.show_opened(opened, window, cx);
         true
     }
 }

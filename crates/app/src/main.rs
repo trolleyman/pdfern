@@ -19,6 +19,7 @@ mod recovery;
 mod settings;
 mod spelling;
 mod style;
+mod tabs;
 mod touch;
 mod viewer;
 #[cfg(any(windows, test))]
@@ -26,9 +27,9 @@ mod windows_print;
 
 use gpui::*;
 use platform::Chosen;
-use viewer::Viewer;
+use tabs::Tabs;
 
-fn start_app(file: Option<Result<Chosen, SharedString>>, bench: bool, cx: &mut App) -> Task<Result<WindowHandle<Viewer>>> {
+fn start_app(file: Option<Result<Chosen, SharedString>>, bench: bool, cx: &mut App) -> Task<Result<WindowHandle<Tabs>>> {
     settings::Settings::load(cx);
     cx.bind_keys(viewer::keys(cx));
     cx.bind_keys(field::keys(cx));
@@ -72,9 +73,9 @@ fn start_app(file: Option<Result<Chosen, SharedString>>, bench: bool, cx: &mut A
         cx.quit();
         // Elsewhere each window asks by itself, and the app ends with the last one.
         #[cfg(not(target_os = "macos"))]
-        for window in cx.windows().into_iter().filter_map(|w| w.downcast::<Viewer>()) {
+        for window in cx.windows().into_iter().filter_map(|w| w.downcast::<Tabs>()) {
             cx.defer(move |cx| {
-                let _ = window.update(cx, |viewer, window, cx| viewer.close(window, cx));
+                let _ = window.update(cx, |tabs, window, cx| tabs.close_window(window, cx));
             });
         }
     });
@@ -82,33 +83,27 @@ fn start_app(file: Option<Result<Chosen, SharedString>>, bench: bool, cx: &mut A
     window
 }
 
-fn open_window(file: Option<Result<Chosen, SharedString>>, bench: bool, cx: &mut App) -> Task<Result<WindowHandle<Viewer>>> {
+fn open_window(file: Option<Result<Chosen, SharedString>>, bench: bool, cx: &mut App) -> Task<Result<WindowHandle<Tabs>>> {
     let mut bounds = Bounds::centered(None, size(px(1400.0), px(900.0)), cx);
     // Not exactly over another one.
     let step = px(28.0 * (cx.windows().len() % 8) as f32);
     bounds.origin = bounds.origin + point(step, step);
-    let mut options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        window_min_size: Some(size(px(360.0), px(400.0))),
-        titlebar: Some(TitlebarOptions { title: Some("PDFrond".into()), ..Default::default() }),
-        app_id: Some("pdfrond".into()),
-        // Used where the system can draw the title bar. GNOME on Wayland can not, and `frame` does it instead.
-        window_decorations: Some(WindowDecorations::Server),
-        ..Default::default()
-    };
+    let mut options = window_options(bounds);
     if bench {
         // GPUI limits windows without focus to 30 frames per second, and off screen there is no focus.
         options.inactive_frame_interval = None;
     }
     cx.open_window(options, move |window, cx| {
         cx.new(|cx| {
-            let mut viewer = Viewer::new(window, cx);
-            viewer.bench = bench.then(bench::Bench::new);
-            match file {
-                Some(Ok(file)) => viewer.load(file, window, cx),
-                Some(Err(e)) => viewer.say(e, cx),
-                None => {}
-            }
+            let tabs = Tabs::new(window, cx);
+            tabs.viewer().clone().update(cx, |viewer, cx| {
+                viewer.bench = bench.then(bench::Bench::new);
+                match file {
+                    Some(Ok(file)) => viewer.load(file, window, cx),
+                    Some(Err(e)) => viewer.say(e, cx),
+                    None => {}
+                }
+            });
             #[cfg(target_family = "wasm")]
             {
                 let (this, window) = (cx.entity(), window.to_async(cx));
@@ -117,7 +112,8 @@ fn open_window(file: Option<Result<Chosen, SharedString>>, bench: bool, cx: &mut
                     move |x, y, dx, dy, larger| {
                         let this = this.clone();
                         let _ = window.clone().update(|_, cx| {
-                            this.update(cx, |v, cx| v.two_fingers(point(px(x), px(y)), point(px(dx), px(dy)), larger, cx))
+                            let viewer = this.read(cx).viewer().clone();
+                            viewer.update(cx, |v, cx| v.two_fingers(point(px(x), px(y)), point(px(dx), px(dy)), larger, cx))
                         });
                     }
                 });
@@ -125,28 +121,57 @@ fn open_window(file: Option<Result<Chosen, SharedString>>, bench: bool, cx: &mut
                     let (this, window) = (this.clone(), window.clone());
                     move |text, picture| {
                         let this = this.clone();
-                        let _ = window.clone().update(|window, cx| this.update(cx, |v, cx| v.pasted_on_page(text, picture, window, cx)));
+                        let _ = window.clone().update(|window, cx| {
+                            let viewer = this.read(cx).viewer().clone();
+                            viewer.update(cx, |v, cx| v.pasted_on_page(text, picture, window, cx))
+                        });
                     }
                 });
                 platform::on_drop(move |x, y, files| {
                     let this = this.clone();
                     let _ = window.clone().update(|window, cx| {
-                        this.update(cx, |v, cx| v.dropped_at(point(px(x), px(y)), files, window, cx))
+                        let viewer = this.read(cx).viewer().clone();
+                        viewer.update(cx, |v, cx| v.dropped_at(point(px(x), px(y)), files, window, cx))
                     });
                 });
             }
-            viewer
+            tabs
         })
     })
 }
 
-/// Opens a copy that a crash left behind in a window of its own.
+fn window_options(bounds: Bounds<Pixels>) -> WindowOptions {
+    // The tabs are in the title bar. On X11 the system keeps its own, as not every desktop there leaves it to the app.
+    let own = !cfg!(target_os = "linux") || std::env::var_os("WAYLAND_DISPLAY").is_some_and(|d| !d.is_empty());
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(size(px(360.0), px(400.0))),
+        titlebar: Some(TitlebarOptions {
+            title: Some("PDFrond".into()),
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(13.0), px(12.0))),
+        }),
+        app_owns_titlebar_drag: true,
+        app_id: Some("pdfrond".into()),
+        window_decorations: Some(if own { WindowDecorations::Client } else { WindowDecorations::Server }),
+        ..Default::default()
+    }
+}
+
+/// Opens a window for a tab that was dragged out of another, with its corner at a point.
 #[cfg(not(target_family = "wasm"))]
-fn open_recovered(left: recovery::Left, cx: &mut App) {
-    let window = open_window(None, false, cx);
-    cx.spawn(async move |cx| {
-        let window = window.await?;
-        cx.update(|cx| window.update(cx, |viewer, window, cx| viewer.recover(left, window, cx)))
+fn open_moved(moved: viewer::Moved, corner: Option<Point<Pixels>>, cx: &mut App) {
+    let mut bounds = Bounds::centered(None, size(px(1400.0), px(900.0)), cx);
+    if let Some(front) = cx.active_window().and_then(|w| w.update(cx, |_, window, _| window.bounds()).ok()) {
+        bounds.size = front.size;
+    }
+    bounds.origin = corner.unwrap_or(bounds.origin);
+    cx.open_window(window_options(bounds), move |window, cx| {
+        cx.new(|cx| {
+            let mut tabs = Tabs::new(window, cx);
+            tabs.take_in(moved, window, cx);
+            tabs
+        })
     })
     .detach_and_log_err(cx);
 }
@@ -154,7 +179,7 @@ fn open_recovered(left: recovery::Left, cx: &mut App) {
 /// Does what the system asks for: opening files from the Finder, and asking before quitting.
 #[cfg(target_os = "macos")]
 fn follow_system(
-    window: Task<Result<WindowHandle<Viewer>>>,
+    window: Task<Result<WindowHandle<Tabs>>>,
     mut asked: futures_channel::mpsc::UnboundedReceiver<macos::Asked>,
     cx: &mut App,
 ) {
@@ -171,20 +196,20 @@ fn follow_system(
                 macos::Asked::Open(path) => {
                     let file = cx.background_executor().spawn(async move { platform::read(&path) }).await;
                     cx.update(|cx| {
-                        let front = cx.active_window().and_then(|w| w.downcast::<Viewer>());
-                        let window = front.or_else(|| cx.windows().into_iter().find_map(|w| w.downcast::<Viewer>()));
+                        let front = cx.active_window().and_then(|w| w.downcast::<Tabs>());
+                        let window = front.or_else(|| cx.windows().into_iter().find_map(|w| w.downcast::<Tabs>()));
                         let Some(window) = window else { return };
-                        let _ = window.update(cx, |viewer, window, cx| match file {
-                            Ok(file) => viewer.load(file, window, cx),
-                            Err(e) => viewer.say(e, cx),
+                        let _ = window.update(cx, |tabs, window, cx| match file {
+                            Ok(file) => tabs.open(file, window, cx),
+                            Err(e) => tabs.say(e, cx),
                         });
                         cx.activate(true);
                     });
                 }
                 // Those with changes ask, and the last answer quits.
                 macos::Asked::Quit => cx.update(|cx| {
-                    for window in cx.windows().into_iter().filter_map(|w| w.downcast::<Viewer>()) {
-                        let _ = window.update(cx, |viewer, window, cx| viewer.close_if_unsaved(window, cx));
+                    for window in cx.windows().into_iter().filter_map(|w| w.downcast::<Tabs>()) {
+                        let _ = window.update(cx, |tabs, window, cx| tabs.close_if_unsaved(window, cx));
                     }
                     cx.activate(true);
                 }),

@@ -49,6 +49,10 @@ fn menus() -> Menus {
         e("compress", "Compress...", Document, super::Compress),
         e("print", "Print...", Document, Print),
     ];
+    if !cfg!(target_family = "wasm") {
+        file.insert(1, e("page-add", "New tab", Nothing, NewTab));
+        file.insert(4, e("open", "Reopen closed tab", Nothing, ReopenTab));
+    }
     let mut edit = vec![
         e("undo", "Undo", Undo, super::Undo),
         e("redo", "Redo", Redo, super::Redo),
@@ -94,7 +98,8 @@ fn menus() -> Menus {
     let tools = vec![
         e("highlight", "Highlight", Document, Highlight),
         e("underline", "Underline", Document, Underline),
-        e("text", "Add text box", Document, TextBox),
+        // On macOS, a key without Cmd in the menu bar would be taken from whoever types it.
+        if cfg!(target_os = "macos") { e("text", "Add text box", Document, AddTextBox) } else { e("text", "Add text box", Document, TextBox) },
         e("sign", "Add signature...", Document, AddSignature),
         e("certificate", "Sign with certificate...", Document, SignWithCertificate),
         None,
@@ -153,6 +158,9 @@ pub fn menu_bar(columns: usize, recent: &[std::path::PathBuf]) -> Vec<Menu> {
         MenuItem::action("Minimise", Minimize),
         MenuItem::action("Zoom", ZoomWindow),
         MenuItem::action("Full screen", FullScreen),
+        MenuItem::separator(),
+        MenuItem::action("Next tab", NextTab),
+        MenuItem::action("Previous tab", PreviousTab),
     ]);
     let others = menus().into_iter().map(|(name, entries)| Menu::new(name).items(entries.into_iter().map(item)));
     let mut all: Vec<Menu> = std::iter::once(app).chain(others).collect();

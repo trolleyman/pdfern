@@ -119,7 +119,7 @@ impl Viewer {
             self.recover(first, window, cx);
         }
         for left in found {
-            cx.defer(move |cx| crate::open_recovered(left, cx));
+            cx.emit(TabEvent::Recover(left));
         }
         cx.notify();
     }

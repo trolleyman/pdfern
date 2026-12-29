@@ -27,11 +27,15 @@ mod recovery;
 mod password;
 mod running;
 mod signature;
+mod tab;
 mod spelling;
 mod word;
 
 use crate::bench::Bench;
 pub use recent::OpenRecent;
+#[cfg(not(target_family = "wasm"))]
+pub use tab::Moved;
+pub use tab::TabEvent;
 use comments::{Scrolled, Side};
 use crate::field::{Field, FieldEvent, Placed};
 use crate::frame;
@@ -59,7 +63,7 @@ actions!(
         LineUp, LineDown, ScrollLeft, ScrollRight, PageUp, PageDown, FirstPage, LastPage, Dismiss, Close, Back, Forward, Home, End, ToPage, DeleteAnnotations, ShowSettings,
         Highlight, Underline, TextBox, Markup, PastePicture, Remove, Save, SaveAs, SaveClean, SaveWord, SetPassword, Compress, Undo, Redo, RotateRight, RotateLeft, Confirm,
         ShowAbout, ShowLicences, ShowSource, ShowDocument, Recognize, Redact, AddSignature, SignWithCertificate, AddPageNumbers, EditHeaderFooter, EditWatermark, CropPages,
-        Bold, Italic, Hide, HideOthers, ShowAll, Minimize, ZoomWindow, FullScreen
+        Bold, Italic, Hide, HideOthers, ShowAll, Minimize, ZoomWindow, FullScreen, NewTab, NextTab, PreviousTab, ReopenTab, CloseWindow, AddTextBox
     ]
 );
 
@@ -75,14 +79,19 @@ pub fn keys(cx: &App) -> Vec<KeyBinding> {
         "secondary-s" Save, "secondary-shift-s" SaveAs, "secondary-]" RotateRight, "secondary-[" RotateLeft,
         "secondary-alt-g" ToPage, "secondary-b" Bold, "secondary-i" Italic,
     ];
-    #[cfg(not(target_family = "wasm"))]
-    keys.extend(bind![None, "secondary-q" Quit, "secondary-shift-n" NewWindow, "secondary-w" Close, "secondary-t" TextBox, "secondary-n" NewDocument]);
+    // Browsers have these keys for their own tabs and windows.
+    if crate::tabs::are_shown() {
+        keys.extend(bind![None, "secondary-q" Quit, "secondary-shift-n" NewWindow, "secondary-w" Close, "secondary-shift-w" CloseWindow, "secondary-n" NewDocument,
+            "secondary-t" NewTab, "secondary-shift-t" ReopenTab, "ctrl-tab" NextTab, "ctrl-shift-tab" PreviousTab]);
+    }
+    #[cfg(target_os = "macos")]
+    keys.extend(bind![None, "cmd-shift-]" NextTab, "cmd-shift-[" PreviousTab]);
     keys.extend(bind![
         Some("Pages"), "secondary-c" CopyText, "secondary-a" SelectAll, "up" LineUp, "down" LineDown,
         "left" ScrollLeft, "right" ScrollRight, "pageup" PageUp, "pagedown" PageDown, "shift-space" PageUp,
         "space" PageDown, "home" Home, "end" End, "secondary-home" FirstPage, "secondary-end" LastPage,
         "escape" Dismiss, "alt-left" Back, "alt-right" Forward, "secondary-z" Undo, "secondary-shift-z" Redo, "secondary-y" Redo, "enter" Confirm,
-        "secondary-u" Underline, "delete" Remove, "backspace" Remove,
+        "secondary-u" Underline, "t" TextBox, "delete" Remove, "backspace" Remove,
     ]);
     // A browser asks before it shows the clipboard, unless it does the pasting itself. See `platform::on_paste`.
     #[cfg(not(target_family = "wasm"))]
@@ -300,8 +309,6 @@ pub struct Viewer {
     size_field: Entity<Field>,
     /// The shape of the mouse over something that can be changed.
     cursor: Option<CursorStyle>,
-    /// What the browser was last told about unsaved changes.
-    unsaved: bool,
     name: SharedString,
     path: Option<PathBuf>,
     message: Option<SharedString>,
@@ -343,8 +350,6 @@ pub struct Viewer {
     content: (f32, f32),
     settings_open: bool,
     signing: Option<signature::Signing>,
-    /// The toolbar is held, and moving the mouse moves the window.
-    title_held: bool,
     /// The size of the page area, as of the last frame.
     view: (f32, f32),
     pixels: f32,
@@ -449,6 +454,8 @@ pub struct Viewer {
     /// When the view last scrolled because of a selection past its edge.
     autoscrolled: Option<Instant>,
     pub bench: Option<Bench>,
+    /// How high the bar with the tabs above this is, if there is one.
+    pub tab_bar: Option<f32>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -472,10 +479,6 @@ impl Viewer {
         });
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        let this = cx.weak_entity();
-        window.on_window_should_close(cx, move |window, cx| {
-            this.update(cx, |this, cx| this.may_close(window, cx)).unwrap_or(true)
-        });
         let markup = markup::Markup::new(cx);
         let comments = comments::Comments::new(cx);
         let [answer_field, name_field] = comments.fields();
@@ -497,7 +500,6 @@ impl Viewer {
             focus,
             document: None,
             versions: Default::default(),
-            unsaved: false,
             name: "".into(),
             path: None,
             message: None,
@@ -527,7 +529,6 @@ impl Viewer {
             scroll: (0.0, 0.0),
             corner: (0.0, 0.0),
             content: (0.0, 0.0),
-            title_held: false,
             view: (0.0, 0.0),
             pixels: 1.0,
             edits: 0,
@@ -605,6 +606,7 @@ impl Viewer {
             dropping: vec![],
             autoscrolled: None,
             bench: None,
+            tab_bar: None,
             _subscriptions: subscriptions,
         }
     }
@@ -646,6 +648,9 @@ impl Viewer {
     }
 
     pub fn load(&mut self, file: Chosen, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab_bar.is_some() && !self.is_empty() {
+            return cx.emit(TabEvent::Open(Cell::new(Some(file))));
+        }
         self.unless_modified(edit::After::Open(file), window, cx);
     }
 
@@ -733,7 +738,6 @@ impl Viewer {
         self.message = None;
         // It was for the other document.
         self.titling = false;
-        self.retitle(window);
         self.generation += 1;
         self.lay_out(&document);
         self.document = Some(Arc::new(document));
@@ -1704,7 +1708,7 @@ impl Viewer {
         if files.is_empty() {
             return;
         }
-        // One window has one document, so the others get their own. A browser would not allow that.
+        // The others get tabs of their own, which a browser would not allow.
         let more = files.split_off(1);
         for file in files {
             self.dropped(file, window, cx);
@@ -1715,7 +1719,7 @@ impl Viewer {
         }
         #[cfg(not(target_family = "wasm"))]
         for file in more {
-            cx.defer(move |cx| crate::open_window(Some(Ok(file)), false, cx).detach_and_log_err(cx));
+            cx.emit(TabEvent::Open(Cell::new(Some(file))));
         }
     }
 
@@ -2564,7 +2568,8 @@ impl Viewer {
     /// The title after the name of the file. A click makes it a field.
     fn document_title(&self, t: Theme, cx: &mut Context<Self>) -> Option<Div> {
         let title = self.document.as_ref()?.title().filter(|t| !t.trim().is_empty());
-        let row = div().flex().items_center().min_w_0().child(div().px_1().text_color(t.faint).child("\u{b7}"));
+        let dot = self.tab_bar.is_none().then(|| div().px_1().text_color(t.faint).child("\u{b7}"));
+        let row = div().flex().items_center().min_w_0().children(dot);
         if self.titling {
             // In place, as wide as what is typed, which the hidden text sees to.
             let text = SharedString::from(self.title_field.read(cx).text().to_string());
@@ -2612,7 +2617,7 @@ impl Viewer {
         widest * digits as f32 + px(16.0 + 2.0 + 3.0)
     }
 
-    fn toolbar(&mut self, window: &Window, t: Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn toolbar(&mut self, window: &Window, t: Theme, cx: &mut Context<Self>) -> Div {
         let open = self.document.is_some();
         let group = || div().flex().items_center().gap_1();
         let look = |on: bool| match (open, on) {
@@ -2622,10 +2627,6 @@ impl Viewer {
         };
         let between = || div().w(px(1.0)).h(px(18.0)).mx(px(3.0)).bg(t.line);
         let able = |on: bool| if on { Look::Normal } else { Look::Disabled };
-        let this = cx.weak_entity();
-        let close = move |window: &mut Window, cx: &mut App| {
-            let _ = this.update(cx, |this, cx| this.unless_modified(edit::After::Close, window, cx));
-        };
         // What the menus have too goes first.
         let (wide, small) = (self.content.0 >= NARROW, self.is_small());
         let bar = div()
@@ -2643,7 +2644,6 @@ impl Viewer {
                     // The middle is that of the pages, not of the window.
                     .flex_basis(px(self.sidebar_width()))
                     .min_w_0()
-                    .children(frame::buttons(true, window, t, cx, close.clone()))
                     // macOS has them in its menu bar.
                     .when(!cfg!(target_os = "macos"), |d| d.child(self.menu_button(t, cx)))
                     .when(wide && Settings::of(cx).history == History::Shown, |d| d
@@ -2667,7 +2667,7 @@ impl Viewer {
                         icon_button("save", "Save (Ctrl+S)", able(self.can_save(cx)), t)
                             .on_click(cx.listener(|this, _, window, cx| this.save(false, None, window, cx))),
                     )
-                    .when(!small, |d| d.child(self.file_name(!wide || self.document.is_none())))
+                    .when(!small && self.tab_bar.is_none(), |d| d.child(self.file_name(!wide || self.document.is_none())))
                     .children(self.document_title(t, cx).filter(|_| wide))
                     .when(wide && self.is_modified(cx), |d| d.child(
                         div().flex().flex_none().text_color(t.faint).child(div().px_1().child("\u{b7}")).child(div().px_1().child("Edited")),
@@ -2730,17 +2730,9 @@ impl Viewer {
                     .when(!small, |d| d.child(between()).child(
                         icon_button("settings", "Settings (Ctrl+,)", if self.settings_open { Look::On } else { Look::Normal }, t)
                             .on_click(cx.listener(|this, _, window, cx| this.toggle_settings(window, cx))),
-                    )))
-                    .children(frame::buttons(false, window, t, cx, close)),
+                    ))),
             );
-        // Moving starts with the first movement rather than the click, so that double clicks still arrive.
-        frame::title_bar(frame::round_top(bar, window), window)
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, _| this.title_held = true))
-            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, window, _| {
-                if std::mem::take(&mut this.title_held) && e.pressed_button == Some(MouseButton::Left) {
-                    window.start_window_move();
-                }
-            }))
+        bar
     }
 
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
@@ -2809,7 +2801,7 @@ impl Viewer {
                 let file = Chosen { name: "New.pdf".into(), path: None, data: vec![], stamp: None };
                 // Like a picture, it is in no PDF file yet.
                 let opened = edit::Opened { file, document, bookmarks: vec![], picture: true, signed: vec![] };
-                self.unless_modified(edit::After::Show(Box::new(opened)), window, cx);
+                self.show_opened(opened, window, cx);
             }
             Err(e) => self.say(e.0, cx),
         }
@@ -3175,8 +3167,9 @@ impl Render for Viewer {
         }
         self.pixels = window.scale_factor();
         let content = frame::content(window);
-        self.corner = (content.origin.x.into(), content.origin.y.into());
-        let size = content.size;
+        let bar = self.tab_bar.unwrap_or(0.0);
+        self.corner = (content.origin.x.into(), f32::from(content.origin.y) + bar);
+        let size = size(content.size.width, content.size.height - px(bar));
         let old = self.view;
         self.content = (size.width.into(), size.height.into());
         let sidebar = self.shows_sidebar();
@@ -3275,19 +3268,10 @@ impl Render for Viewer {
         let compressing = self.compressing_panel(t, cx);
         let redacting = self.redact_panel(t, cx);
         let asking = self.versions.asking.is_some().then(|| self.save_panel(t, cx));
-        #[cfg(target_os = "macos")]
-        crate::macos::set_unsaved(cx.entity_id().as_u64(), self.is_modified(cx));
-        #[cfg(not(target_family = "wasm"))]
-        self.keep_copy(cx);
         #[cfg(not(target_family = "wasm"))]
         let found = self.found_panel(t, cx);
         #[cfg(target_family = "wasm")]
         let found: Option<Div> = None;
-        if self.unsaved != self.is_modified(cx) {
-            self.unsaved = !self.unsaved;
-            window.set_window_edited(self.unsaved);
-            platform::set_unsaved(self.unsaved);
-        }
 
         let signing = self.signature_panel(t, cx).filter(|_| password.is_none());
         let settings = (self.settings_open && password.is_none()).then(|| self.settings_panel(t, cx));
@@ -3317,6 +3301,7 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &Markup, _, cx| this.toggle_markup(cx)))
             .on_action(cx.listener(|this, _: &Highlight, _, cx| this.pick(Some(markup::Tool::Mark(pdfrond_pdf::Mark::Highlight)), cx)))
             .on_action(cx.listener(|this, _: &TextBox, _, cx| this.pick(Some(markup::Tool::Text), cx)))
+            .on_action(cx.listener(|this, _: &AddTextBox, _, cx| this.pick(Some(markup::Tool::Text), cx)))
             .on_action(cx.listener(|this, _: &Underline, _, cx| this.pick(Some(markup::Tool::Mark(pdfrond_pdf::Mark::Underline)), cx)))
             .on_action(cx.listener(|this, _: &Bold, _, cx| this.toggle_face(None, true, cx)))
             .on_action(cx.listener(|this, _: &Italic, _, cx| this.toggle_face(None, false, cx)))
@@ -3439,7 +3424,6 @@ impl Render for Viewer {
                 }
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, window, cx| {
-                this.title_held = false;
                 // The two halves of a tap come without a frame between them, in which `follow_drag` would have been added.
                 if this.drag.is_some() {
                     this.end_drag(window, cx);
@@ -3495,7 +3479,7 @@ impl Render for Viewer {
             }))
             .when(self.drag.is_some(), |d| d.child(Self::follow_drag(cx)))
             .when(cx.has_active_drag(), |d| d.child(Self::catch_drop(cx)));
-        frame::around(content, window, t)
+        content
     }
 }
 

@@ -20,7 +20,9 @@ still show which letters a document uses.
 
 Expected, but few would leave over them:
 
-- [ ] Tabs in the title bar. The design is agreed, see [below](#plan-tabs).
+- [ ] Tabs in the title bar, see [below](#plan-tabs). Done: tabs, their order, menu and list, closing with several changed files, and moving
+  a tab to another window. Missing: dropping pages on a tab, and on Windows and Linux, files opened from the system going to the window that
+  is there. Moving between windows and the title bars of Windows and GNOME were not tried by a person.
 - [ ] Adding, changing and removing bookmarks and links
 - [ ] Recognising text in more languages than English
 - [ ] Spelling in text boxes outside of macOS. Linux and the web: the `spellbook` crate with SCOWL's dictionaries for British and American

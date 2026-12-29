@@ -12,7 +12,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 APP = os.path.join(os.environ.get("CARGO_TARGET_DIR", ROOT + "/target"), "release/pdfrond")
 ORIGINAL = ROOT + "/corpus/pdfjs/tracemonkey.pdf"
 FORM = ROOT + "/corpus/pdfjs/annotation-text-widget.pdf"
-TOOLBAR = 22  # The middle of it.
+TABS = 38  # The height of the bar with the tabs, which moves the window.
 
 
 def isolated():
@@ -65,8 +65,9 @@ def main():
             d.shot(f"{shots}/{name.replace(' ', '-')}.png")
 
     def at(x, y):
+        """A place in the window, from the top left below the tabs."""
         w = d.window()
-        return w["x"] + x, w["y"] + y
+        return w["x"] + x, w["y"] + TABS + y
 
     def select(times, a, b):
         """Presses `times` times on one point, drags to another, and copies."""
@@ -97,13 +98,13 @@ def main():
         time.sleep(1)
 
         before = place()
-        bar = at(500, TOOLBAR)
+        bar = at(700, -TABS / 2)
         d.drag(bar, (bar[0] + 30, bar[1] + 25))
         check("the title bar moves the window", place(), lambda p: p[0] > before[0] and p[1] > before[1])
-        d.click(*at(500, TOOLBAR), 2)
+        d.click(*at(700, -TABS / 2), 2)
         time.sleep(0.6)
         check("a double click maximises", d.window()["max"], bool)
-        d.click(*at(500, TOOLBAR), 2)
+        d.click(*at(700, -TABS / 2), 2)
         time.sleep(0.6)
         check("another restores", d.window()["max"], lambda m: not m)
 
@@ -118,7 +119,7 @@ def main():
         d.key("ctrl-,")
         w = d.window()
         # The options are 270 wide and start 70 to the left of the middle.
-        left, middle = w["x"] + w["w"] / 2 - 70, w["y"] + 44 + (w["h"] - 44) / 2
+        left, middle = w["x"] + w["w"] / 2 - 70, w["y"] + TABS + 44 + (w["h"] - TABS - 44) / 2
         d.click(left + 270 * 5 / 6, middle - 90)
         check("choose dark mode", open(settings).read() if os.path.exists(settings) else "", lambda t: "appearance=dark" in t)
         d.key("escape")
@@ -144,7 +145,7 @@ def main():
         d.key("ctrl-h")
         w = d.window()
         # The bar with the tools is in the middle of the space beside the sidebar.
-        d.click(*at((200 + w["w"]) / 2 - 32, w["h"] - 35))
+        d.click(*at((200 + w["w"]) / 2 - 32, w["h"] - TABS - 35))
         d.click(*at(420, 300))
         d.type("needs a source")
         d.key("escape")
@@ -192,7 +193,7 @@ def main():
         time.sleep(1.5)
         d.move(*at(600, 500))
         time.sleep(1)
-        d.key("ctrl-t")
+        d.key("t")
         d.click(*at(700, 450))
         d.type("turned")
         d.drag(at(833, 414), at(960, 440))
@@ -214,7 +215,7 @@ def main():
         time.sleep(1.5)
         d.move(*at(600, 500))
         time.sleep(1)
-        d.key("ctrl-t")
+        d.key("t")
         d.click(*at(700, 450))
         d.type("before")
         d.key("escape")
@@ -250,7 +251,7 @@ def main():
         d.move(*at(600, 500))
         time.sleep(1)
         w = d.window()
-        d.click(*at((200 + w["w"]) / 2 + 139, w["h"] - 35))
+        d.click(*at((200 + w["w"]) / 2 + 139, w["h"] - TABS - 35))
         middle = (200 + w["w"]) / 2
         d.drag(at(middle, 165), at(middle, 473))
         d.key("ctrl-s")
