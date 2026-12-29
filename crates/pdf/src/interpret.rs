@@ -1,5 +1,6 @@
 //! Runs content streams, painting to a pixmap and optionally collecting text.
 use crate::TextChar;
+use crate::collect::{self, Record};
 use crate::color::{Function, Space};
 use crate::document::{File, Page, next_operator};
 use crate::font::Font;
@@ -198,6 +199,8 @@ pub struct Interpreter<'a> {
     cache: &'a Cache,
     pub canvas: Option<Pixmap>,
     pub text: Option<Vec<TextChar>>,
+    /// Everything drawn, with how it looks, if it is wanted.
+    pub record: Option<Box<Record>>,
     /// The operators of the page itself, if they are wanted.
     pub steps: Option<Vec<Step>>,
     traced_points: usize,
@@ -285,7 +288,7 @@ fn is_rect(path: &Path) -> bool {
 const MOST_POINTS: usize = 400_000;
 
 /// The lines of a path after a transform, with curves as short ones.
-fn flat(path: &Path, t: Transform) -> Vec<Vec<(f32, f32)>> {
+pub(crate) fn flat(path: &Path, t: Transform) -> Vec<Vec<(f32, f32)>> {
     let mut all: Vec<Vec<(f32, f32)>> = vec![];
     let at = |p: Point| map(t, p.x, p.y);
     for segment in path.segments() {
@@ -370,6 +373,7 @@ impl<'a> Interpreter<'a> {
             cache,
             canvas: None,
             text: None,
+            record: None,
             steps: None,
             traced_points: 0,
             show: crate::Show::All,
@@ -473,6 +477,9 @@ impl<'a> Interpreter<'a> {
                 self.state.ctm = self.state.ctm.pre_concat(Transform::from_rotate_at(page.rotate as f32, rect[0], rect[3]));
             }
             self.state.ctm = self.state.ctm.pre_concat(fit);
+            if let Some(record) = &mut self.record {
+                record.annotation = Some(id);
+            }
             self.form(form, &Dict::default());
             self.state = saved;
         }
@@ -808,6 +815,9 @@ impl<'a> Interpreter<'a> {
     }
 
     fn draw_image(&mut self, object: &Object, id: Option<u32>, resources: &Dict) {
+        if self.record.is_some() {
+            self.record_image(object, id, resources);
+        }
         let (Some(stream), true) = (object.stream(), self.canvas.is_some()) else { return };
         let ctm = self.state.ctm;
         let area = bounds(ctm, [0.0, 0.0, 1.0, 1.0]);
@@ -958,6 +968,9 @@ impl<'a> Interpreter<'a> {
             && let Some(path) = rect_path([a as f32, b as f32, c as f32, d as f32])
         {
             self.clip_to(&path, FillRule::Winding, self.state.ctm);
+            if let Some(record) = self.record.as_mut().filter(|_| form.dict.has("PTEX.FileName")) {
+                record.figures.push(self.state.clip.rect);
+            }
         }
         let base = std::mem::replace(&mut self.base, self.state.ctm);
         let data = self.file.decode(form);
@@ -1089,7 +1102,10 @@ impl<'a> Interpreter<'a> {
                     out.push(TextChar { text, x: b[0], y: b[1], width: b[2] - b[0], height: b[3] - b[1], turn });
                 }
             }
-            if hidden {
+            if self.record.is_some() && !hidden {
+                self.record_letter(&font, &glyph, em);
+            }
+            if hidden || self.record.is_some() {
                 // Nothing to see.
             } else if let Some(type3) = &font.type3 {
                 if let (Some(Some(proc)), true) = (type3.procs.get(glyph.id as usize), mode != 3 && self.depth < 8) {
@@ -1185,6 +1201,7 @@ impl<'a> Interpreter<'a> {
         // Marked content nesting, with whether each level is hidden.
         let mut marks: Vec<bool> = Vec::new();
         let floor = self.stack.len();
+        let marked = self.record.as_ref().map_or(0, |r| r.marks.len());
         let named = |kind: &str, operands: &[Object]| -> Object {
             let name = operands.last().and_then(Object::name);
             let dict = file.get(resources, kind);
@@ -1293,6 +1310,9 @@ impl<'a> Interpreter<'a> {
                     let finished = std::mem::take(&mut path).finish();
                     started = false;
                     let ctm = self.state.ctm;
+                    if let (Some(path), false, true) = (&finished, hidden, self.record.is_some()) {
+                        self.record_path(path, op);
+                    }
                     if let (Some(path), false) = (&finished, hidden) {
                         let rule = if op.ends_with(b"*") { FillRule::EvenOdd } else { FillRule::Winding };
                         if matches!(op[0], b'f' | b'F' | b'B' | b'b') {
@@ -1332,6 +1352,10 @@ impl<'a> Interpreter<'a> {
                 }
                 b"sc" | b"scn" => self.set_color(false, self.state.fill_space.clone(), &operands, resources),
                 b"SC" | b"SCN" => self.set_color(true, self.state.stroke_space.clone(), &operands, resources),
+                b"sh" if !hidden && self.record.is_some() => {
+                    let area = self.state.clip.rect;
+                    self.record.iter_mut().for_each(|r| r.shaded.push(area));
+                }
                 b"sh" if !hidden && self.canvas.is_some() => {
                     let shading = file.resolve(&named("Shading", &operands));
                     let area = self.state.clip.rect;
@@ -1448,18 +1472,116 @@ impl<'a> Interpreter<'a> {
                     }
                 }
 
-                b"BMC" => marks.push(false),
+                b"BMC" => {
+                    marks.push(false);
+                    self.record_mark(&operands, &Object::Null);
+                }
                 b"BDC" => {
+                    if self.record.is_some() {
+                        self.record_mark(&operands, &named("Properties", &operands));
+                    }
                     let is_oc = operands.first().and_then(Object::name) == Some("OC");
                     marks.push(is_oc && self.is_hidden(&named("Properties", &operands)));
                 }
                 b"EMC" => {
                     marks.pop();
+                    if let Some(record) = self.record.as_mut().filter(|r| r.marks.len() > marked) {
+                        record.marks.pop();
+                    }
                 }
                 _ => {}
             }
         }
         self.stack.truncate(floor);
+        if let Some(record) = &mut self.record {
+            record.marks.truncate(marked);
+        }
+    }
+
+    // Keeping what is drawn, with how it looks
+
+    fn record_letter(&mut self, font: &Arc<Font>, glyph: &crate::font::Glyph, em: Transform) {
+        let s = &self.state;
+        let vertical = font.is_vertical();
+        let ink = if matches!(s.mode, 1 | 5) { &s.stroke } else { &s.fill };
+        let color = if let Ink::Solid(c) = ink { *c } else { [0.0; 3] };
+        let angle = em.ky.atan2(em.sx) / std::f32::consts::FRAC_PI_2;
+        let width = if vertical { 1000.0 } else { glyph.advance };
+        let rect = bounds(em, [0.0, -200.0, width, 800.0]);
+        let (from, to) = if vertical { (map(em, 500.0, 800.0), map(em, 500.0, -200.0)) } else { (map(em, 0.0, 0.0), map(em, width, 0.0)) };
+        // How far the top of a letter is to the right of its foot.
+        let across = em.sx.hypot(em.ky).max(1e-9);
+        let lean = (em.sx * em.kx + em.ky * em.sy) / across;
+        let tall = (em.sx * em.sy - em.kx * em.ky).abs() / across;
+        let c = s.clip.rect;
+        let middle = ((rect[0] + rect[2]) / 2.0, (rect[1] + rect[3]) / 2.0);
+        let inside = middle.0 >= c[0] - 1.0 && middle.0 <= c[2] + 1.0 && middle.1 >= c[1] - 1.0 && middle.1 <= c[3] + 1.0;
+        let alpha = if matches!(s.mode, 1 | 5) { s.stroke_alpha } else { s.fill_alpha };
+        let letter = collect::Letter {
+            text: font.unicode(glyph).unwrap_or_else(|| "\u{FFFD}".into()),
+            rect,
+            from,
+            to,
+            size: tall * 1000.0,
+            font: 0,
+            color: collect::bytes(color),
+            turn: if vertical { 1 } else { angle.round().rem_euclid(4.0) as u8 },
+            askew: (angle - angle.round()).abs() > 0.04,
+            vertical,
+            heavy: matches!(s.mode, 2 | 6) && s.width > 0.0,
+            leaning: lean > 0.12 * tall && lean < tall,
+            seen: !matches!(s.mode, 3 | 7) && alpha > 0.02,
+            tag: None,
+            artifact: false,
+            annotation: None,
+        };
+        if let Some(record) = self.record.as_mut().filter(|_| inside) {
+            let font = record.font(font);
+            record.letter(collect::Letter { font, ..letter });
+        }
+    }
+
+    fn record_path(&mut self, path: &Path, op: &[u8]) {
+        let s = &self.state;
+        let of = |ink: &Ink| if let Ink::Solid(c) = ink { collect::bytes(*c) } else { [200; 3] };
+        let filled = matches!(op[0], b'f' | b'F' | b'B' | b'b') && s.fill_alpha > 0.02;
+        let drawn = matches!(op[0], b'S' | b's' | b'B' | b'b') && s.stroke_alpha > 0.02;
+        let scale = (s.ctm.sx * s.ctm.sy - s.ctm.kx * s.ctm.ky).abs().sqrt();
+        let (fill, stroke) = (filled.then(|| of(&s.fill)), drawn.then(|| (of(&s.stroke), s.width * scale)));
+        let (ctm, clip) = (s.ctm, s.clip.rect);
+        if let Some(record) = self.record.as_mut().filter(|_| filled || drawn) {
+            record.path(path, ctm, clip, fill, stroke);
+        }
+    }
+
+    fn record_image(&mut self, object: &Object, id: Option<u32>, resources: &Dict) {
+        let s = &self.state;
+        let color = if let Ink::Solid(c) = s.fill { c } else { [0.0; 3] };
+        let image = collect::Image {
+            object: object.clone(),
+            id,
+            resources: resources.clone(),
+            ctm: s.ctm,
+            clip: s.clip.rect,
+            color,
+            annotation: None,
+        };
+        if let Some(record) = self.record.as_mut().filter(|_| s.fill_alpha > 0.02) {
+            record.image(image);
+        }
+    }
+
+    fn record_mark(&mut self, operands: &[Object], named: &Object) {
+        // The numbers in forms are not those of the page.
+        let own = self.depth == 0;
+        let file = self.file;
+        let Some(record) = &mut self.record else { return };
+        let dict = operands.last().filter(|o| o.dict().is_some()).cloned().unwrap_or_else(|| file.resolve(named));
+        let number = dict.dict().and_then(|d| file.get(d, "MCID").int()).filter(|_| own);
+        let artifact = operands.first().and_then(Object::name) == Some("Artifact");
+        if record.marks.len() < 1000 {
+            record.marks.push((number, artifact));
+        }
     }
 
     /// Remembers what the last operator draws.

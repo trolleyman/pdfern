@@ -1,6 +1,7 @@
 //! PDFrond's own PDF library: parsing, rendering and text extraction.
 
 mod annotate;
+mod collect;
 mod color;
 mod content;
 mod crypt;
@@ -11,6 +12,7 @@ mod forms;
 mod image;
 mod interpret;
 mod layer;
+pub mod layout;
 mod links;
 mod page_size;
 mod pages;

@@ -13,9 +13,7 @@ sha1 = "0.10"
 sha2 = "0.10"
 krilla = "0.8"
 parley = "0.14"
+pdfrond-pdf = { path = "../pdf" }
 roxmltree = "0.21"
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 flate2 = "1"
-
-[dev-dependencies]
-pdfrond-pdf = { path = "../pdf" }
