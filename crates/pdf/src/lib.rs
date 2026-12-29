@@ -21,7 +21,7 @@ mod sign;
 mod tables;
 mod words;
 
-pub use annotate::{Annotation, Change, Face, Family, Kind, LINE, Mark, New, PADDING, Picture, Rgb, Shape, Stack, TextRow};
+pub use annotate::{Annotation, Change, Face, Family, Figure, Kind, LINE, Mark, New, PADDING, Picture, Rgb, Shape, Stack, TextRow};
 pub use content::{Item, ItemKind, Items, Rework};
 pub use forms::{Fill, FormField, Input};
 pub use font::{Script, SystemFont, Wanted, set_system_fonts};

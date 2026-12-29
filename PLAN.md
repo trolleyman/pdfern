@@ -67,7 +67,8 @@ Asked for on 28 December 2026. Finished ones are ticked.
 - [x] The order of what lies on top of each other: to the front, forward, backward and to the back, in the bar beside what is chosen. Text and
   pictures that are part of the page always stay below what was added.
 - [x] A bar beside what is chosen with the tool for moving, at least to delete it
-- [ ] Shapes: rectangles, also with round corners, ovals and maybe more, with a colour and width for the line and a colour for the inside
+- [x] Shapes: boxes, also with round corners, and ovals, with a colour and width for the line and a colour for the inside. Lines and arrows
+  could come later.
 - [ ] PowerPoint and Word files: open them as a PDF, drop them in as pages, and add them to the end of one, all as with pictures. By far
   the largest of these, as nothing here can lay out such files yet.
 

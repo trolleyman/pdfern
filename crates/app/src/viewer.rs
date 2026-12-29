@@ -2164,7 +2164,9 @@ impl Viewer {
                     ))
                     .when(!small, |d| d.child(self.file_name(!wide || self.document.is_none())))
                     .children(self.document_title(t, cx).filter(|_| wide))
-                    .when(wide && self.is_modified(cx), |d| d.child(div().pl_1().flex_none().text_color(t.faint).child("Edited"))),
+                    .when(wide && self.is_modified(cx), |d| d.child(
+                        div().flex().flex_none().text_color(t.faint).child(div().px_1().child("\u{b7}")).child(div().px_1().child("Edited")),
+                    )),
             )
             // Without a document there are no pages to count or to zoom.
             .when(open, |d| d.child(

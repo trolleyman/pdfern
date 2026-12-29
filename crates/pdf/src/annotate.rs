@@ -27,8 +27,15 @@ pub enum Kind {
     Text,
     Drawing,
     Picture,
-    /// Made by other programs: shapes, lines, attached files.
+    Figure(Figure),
+    /// Made by other programs: lines, attached files.
     Other,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Figure {
+    Box,
+    Oval,
 }
 
 /// Where something is that can be turned.
@@ -108,6 +115,10 @@ pub struct Annotation {
     pub width: f32,
     /// From 0 for invisible to 1.
     pub opacity: f32,
+    /// Inside of a figure.
+    pub fill: Option<Rgb>,
+    /// The radius of the corners of a box.
+    pub round: f32,
     /// The file asks not to change it.
     pub locked: bool,
     /// The file asks not to change what it says.
@@ -120,6 +131,17 @@ impl Annotation {
         match self.kind {
             Kind::Mark(_) if !self.parts.is_empty() => self.parts.iter().any(inside),
             Kind::Text | Kind::Picture => self.shape.contains((x, y)),
+            Kind::Figure(figure) => {
+                let (px, py) = self.shape.to_local((x, y));
+                let (w, h) = (self.shape.size.0 / 2.0, self.shape.size.1 / 2.0);
+                // How far inside of the edge, about.
+                let deep = match figure {
+                    Figure::Box => (w - px.abs()).min(h - py.abs()),
+                    Figure::Oval => (1.0 - (px / w.max(0.01)).hypot(py / h.max(0.01))) * w.min(h),
+                };
+                // Without a filling, what is inside of it can be reached.
+                deep >= -3.0 && (self.fill.is_some() || deep <= self.width + 3.0)
+            }
             _ => inside(&self.rect),
         }
     }
@@ -218,6 +240,8 @@ pub enum New<'a> {
     /// The same, but what is below shows through as with a highlight.
     Marker { strokes: &'a [Vec<(f32, f32)>], width: f32, color: Rgb },
     Picture { shape: Shape, picture: &'a Picture },
+    /// Without a line if that has no width.
+    Figure { figure: Figure, shape: Shape, width: f32, color: Rgb, fill: Option<Rgb>, round: f32 },
 }
 
 pub enum Change<'a> {
@@ -226,8 +250,12 @@ pub enum Change<'a> {
     /// What a text box says, and where each face begins.
     Styled(&'a str, &'a [(usize, Face)]),
     TextSize(f32),
-    /// Of the lines of a drawing.
+    /// Of the lines of a drawing or figure.
     Width(f32),
+    /// Inside of a figure.
+    Fill(Option<Rgb>),
+    /// The radius of the corners of a box.
+    Round(f32),
     Color(Rgb),
     /// From 0 for invisible to 1.
     Opacity(f32),
@@ -786,6 +814,52 @@ impl<'a> Edit<'a> {
         self.draw_box(annotation, &content, dict([("Font", fonts)]), &shape, vec![]);
     }
 
+    fn figure(&mut self, annotation: &mut Dict, figure: Figure, shape: Shape, look: FigureLook) {
+        let FigureLook { width, color, fill, round } = look;
+        let (w, h) = shape.size;
+        // The line is inside of the shape, so that the shape is all there is of it.
+        let path = |inset: f32| {
+            let (w, h) = ((w - 2.0 * inset).max(0.0), (h - 2.0 * inset).max(0.0));
+            let (rx, ry) = match figure {
+                Figure::Oval => (w / 2.0, h / 2.0),
+                Figure::Box => [(round - inset).max(0.0).min(w / 2.0).min(h / 2.0); 2].into(),
+            };
+            let (l, b, r, t) = (inset, inset, inset + w, inset + h);
+            if rx <= 0.0 || ry <= 0.0 {
+                return format!("{l:.3} {b:.3} {w:.3} {h:.3} re ");
+            }
+            let (kx, ky) = (rx * 0.4477, ry * 0.4477);
+            let mut out = format!("{:.3} {b:.3} m {:.3} {b:.3} l ", l + rx, r - rx);
+            let _ = write!(out, "{:.3} {b:.3} {r:.3} {:.3} {r:.3} {:.3} c {r:.3} {:.3} l ", r - kx, b + ky, b + ry, t - ry);
+            let _ = write!(out, "{r:.3} {:.3} {:.3} {t:.3} {:.3} {t:.3} c {:.3} {t:.3} l ", t - ky, r - kx, r - rx, l + rx);
+            let _ = write!(out, "{:.3} {t:.3} {l:.3} {:.3} {l:.3} {:.3} c {l:.3} {:.3} l ", l + kx, t - ky, t - ry, b + ry);
+            let _ = write!(out, "{l:.3} {:.3} {:.3} {b:.3} {:.3} {b:.3} c h ", b + ky, l + kx, l + rx);
+            out
+        };
+        let width = width.min(w.min(h) / 2.0);
+        let mut content = String::new();
+        let see_through = self.document.file.get(annotation, "CA").num().is_some_and(|v| v < 1.0);
+        if let Some([r, g, b]) = fill.map(fraction) {
+            // Up to the middle of the line, or to its edge where both would show.
+            let _ = writeln!(content, "{r:.3} {g:.3} {b:.3} rg {}f", path(if see_through { width } else { width / 2.0 }));
+        }
+        if width > 0.0 {
+            let [r, g, b] = fraction(color);
+            let _ = writeln!(content, "{r:.3} {g:.3} {b:.3} RG {width:.3} w {}S", path(width / 2.0));
+        }
+        annotation.0.insert("C".into(), numbers(fraction(color)));
+        match fill {
+            Some(fill) => annotation.0.insert("IC".into(), numbers(fraction(fill))),
+            None => annotation.0.remove("IC"),
+        };
+        annotation.0.insert("BS".into(), Object::Dict(Arc::new(dict([("W", Object::Real(width as f64))]))));
+        annotation.0.insert("PdfrondRound".into(), Object::Real(round as f64));
+        for key in ["RD", "BE", "Border"] {
+            annotation.0.remove(key);
+        }
+        self.draw_box(annotation, &content, Dict::default(), &shape, vec![]);
+    }
+
     /// Shows an image or form in a box. `unit` is its extent in its own coordinates.
     fn boxed(&mut self, annotation: &mut Dict, inner: Object, unit: [f32; 4], shape: &Shape) {
         let [l, t, r, b] = shape.crop;
@@ -797,8 +871,30 @@ impl<'a> Edit<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct FigureLook {
+    width: f32,
+    color: Rgb,
+    fill: Option<Rgb>,
+    round: f32,
+}
+
+impl Annotation {
+    fn figure_look(&self) -> FigureLook {
+        FigureLook { width: self.width, color: self.color, fill: self.fill, round: self.round }
+    }
+}
+
 /// The side of the icon of a comment.
 const ICON: f32 = 20.0;
+fn set_opacity(annotation: &mut Dict, v: f32) {
+    if v < 1.0 {
+        annotation.0.insert("CA".into(), Object::Real((v.max(0.0) as f64 * 1000.0).round() / 1000.0));
+    } else {
+        annotation.0.remove("CA");
+    }
+}
+
 /// Around the text of a text box, and between its lines, in multiples of the text size.
 pub const PADDING: f32 = 3.0;
 pub const LINE: f32 = 1.2;
@@ -1215,6 +1311,8 @@ impl Document {
             "FreeText" => Kind::Text,
             "Ink" => Kind::Drawing,
             "Stamp" if form.is_some() => Kind::Picture,
+            "Square" => Kind::Figure(Figure::Box),
+            "Circle" => Kind::Figure(Figure::Oval),
             _ => Kind::Other,
         };
         let mut rect = displayed(page, &self.file.numbers(a.raw("Rect")))?;
@@ -1249,7 +1347,12 @@ impl Document {
             author: text("T"),
             color,
             text_size,
-            width: if kind == Kind::Drawing { self.strokes(page, a).1 } else { 0.0 },
+            width: if matches!(kind, Kind::Drawing | Kind::Figure(_)) { self.strokes(page, a).1 } else { 0.0 },
+            fill: match &self.file.numbers(a.raw("IC"))[..] {
+                [r, g, b] if matches!(kind, Kind::Figure(_)) => Some([r, g, b].map(|v| (v * 255.0).round() as u8)),
+                _ => None,
+            },
+            round: self.file.get(a, "PdfrondRound").num().unwrap_or(0.0) as f32,
             opacity: self.file.get(a, "CA").num().map_or(1.0, |v| v.clamp(0.0, 1.0)) as f32,
             locked: flags & 0b1100_0000 != 0,
             fixed_text: flags & 0b10_0100_0000 != 0,
@@ -1349,6 +1452,14 @@ impl Document {
                 edit.drawing(&mut a, strokes, width, color);
                 a
             }
+            New::Figure { figure, shape, width, color, fill, round } => {
+                if !shape.is_valid() || !(0.0..1000.0).contains(&width) || !(0.0..1e5).contains(&round) {
+                    return Err(invalid());
+                }
+                let mut a = edit.base(if figure == Figure::Box { "Square" } else { "Circle" }, color);
+                edit.figure(&mut a, figure, shape, FigureLook { width, color, fill, round });
+                a
+            }
             New::Picture { shape, picture } => {
                 if !shape.is_valid() {
                     return Err(invalid());
@@ -1409,14 +1520,25 @@ impl Document {
                 }
                 edit.drawing(&mut a, &strokes, width, now.color);
             }
+            Change::Width(_) | Change::Fill(_) | Change::Round(_) | Change::Color(_) | Change::Opacity(_) | Change::Shape(_)
+                if let Kind::Figure(figure) = now.kind =>
+            {
+                let (mut look, mut shape) = (now.figure_look(), now.shape);
+                match change {
+                    Change::Width(v) if (0.0..1000.0).contains(&v) => look.width = v,
+                    Change::Fill(fill) => look.fill = fill,
+                    Change::Round(v) if (0.0..1e5).contains(&v) => look.round = v,
+                    Change::Color(color) => look.color = color,
+                    Change::Opacity(v) => set_opacity(&mut a, v),
+                    Change::Shape(new) if new.is_valid() => shape = new,
+                    _ => return Err(Error("it has no size".into())),
+                }
+                edit.figure(&mut a, figure, shape, look);
+            }
             Change::Color(_) | Change::Opacity(_) => {
                 let color = if let Change::Color(color) = change { color } else { now.color };
                 if let Change::Opacity(v) = change {
-                    if v < 1.0 {
-                        a.0.insert("CA".into(), numbers([v.max(0.0)]).array().map_or(Object::Null, |v| v[0].clone()));
-                    } else {
-                        a.0.remove("CA");
-                    }
+                    set_opacity(&mut a, v);
                 } else if now.kind != Kind::Text {
                     a.0.insert("C".into(), numbers(fraction(color)));
                 }
@@ -1624,7 +1746,7 @@ impl Document {
         let now_there = there.annotations(to).into_iter().find(|a| a.id == id).ok_or_else(missing)?;
         let change = match now.kind {
             // These know how they are turned, also if the pages are not turned alike.
-            Kind::Text | Kind::Picture => Change::Shape(Shape { center: middle, ..now.shape }),
+            Kind::Text | Kind::Picture | Kind::Figure(_) => Change::Shape(Shape { center: middle, ..now.shape }),
             _ => {
                 let r = now_there.rect;
                 Change::Move(middle.0 - (r[0] + r[2]) / 2.0, middle.1 - (r[1] + r[3]) / 2.0)
@@ -1845,6 +1967,32 @@ mod tests {
         let page = page.change_annotation(0, id, Change::TextSize(12.0)).unwrap();
         let page = Document::open(page.save()).unwrap();
         assert_eq!(page.annotations(0)[id].faces, faces);
+    }
+
+    #[test]
+    fn figures() {
+        let (blue, white) = ([0, 0, 255], [255; 3]);
+        let shape = Shape { center: (100.0, 50.0), size: (80.0, 40.0), ..Shape::new([0.0; 4]) };
+        for figure in [Figure::Box, Figure::Oval] {
+            let new = New::Figure { figure, shape, width: 4.0, color: RED, fill: Some(blue), round: 10.0 };
+            let (page, id) = blank(0).annotate(0, new).unwrap();
+            // The line, the inside and a corner, which is round in both.
+            let at = |p: &Document| [(61.0, 50.0), (100.0, 50.0), (61.0, 31.0)].map(|(x, y)| pixel(p, x, y));
+            assert_eq!(at(&page), [RED, blue, white], "{figure:?}");
+            let page = Document::open(page.save()).unwrap();
+            let a = page.annotations(0).remove(id);
+            assert_eq!((a.kind, a.fill, a.width, a.round, a.color), (Kind::Figure(figure), Some(blue), 4.0, 10.0, RED));
+            assert!(a.contains((100.0, 50.0)) && !a.contains((100.0, 90.0)));
+            let empty = page.change_annotation(0, id, Change::Fill(None)).unwrap();
+            assert_eq!(at(&empty), [RED, white, white]);
+            // What is inside can be reached now.
+            let a = empty.annotations(0).remove(id);
+            assert!(!a.contains((100.0, 50.0)) && a.contains((61.0, 50.0)));
+            let turned = page.change_annotation(0, id, Change::Shape(Shape { angle: 90.0, ..shape })).unwrap();
+            assert_eq!([pixel(&turned, 100.0, 12.0), pixel(&turned, 61.0, 50.0)], [RED, white]);
+            let plain = page.change_annotation(0, id, Change::Width(0.0)).unwrap();
+            assert_eq!(pixel(&plain, 61.5, 50.0), blue);
+        }
     }
 
     #[test]
