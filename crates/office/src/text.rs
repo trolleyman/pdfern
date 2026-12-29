@@ -103,6 +103,17 @@ impl Laid {
     }
 }
 
+/// Fonts that have signs such as boxes to tick, arrows and stars. Parley does not look for one that has them by itself.
+const SIGNS: &[&str] = &[
+    "Segoe UI Symbol",
+    "Zapf Dingbats",
+    "Apple Symbols",
+    "Arial Unicode MS",
+    "Noto Sans Symbols 2",
+    "Noto Sans Symbols",
+    "DejaVu Sans",
+];
+
 /// Fonts with the same widths as those of Microsoft, or at least much like them, for computers that lack those.
 fn alike(font: &str) -> &'static [&'static str] {
     match font.to_ascii_lowercase().as_str() {
@@ -113,15 +124,7 @@ fn alike(font: &str) -> &'static [&'static str] {
         "courier new" | "consolas" => &["Liberation Mono", "Cousine", "Menlo", "DejaVu Sans Mono"],
         "segoe ui" | "tahoma" | "verdana" => &["Noto Sans", "DejaVu Sans", "Helvetica Neue"],
         // Their signs were turned into characters that these have.
-        "wingdings" | "wingdings 2" | "wingdings 3" | "webdings" | "symbol" => &[
-            "Segoe UI Symbol",
-            "Zapf Dingbats",
-            "Apple Symbols",
-            "Arial Unicode MS",
-            "Noto Sans Symbols 2",
-            "Noto Sans Symbols",
-            "DejaVu Sans",
-        ],
+        "wingdings" | "wingdings 2" | "wingdings 3" | "webdings" | "symbol" => SIGNS,
         _ => &[],
     }
 }
@@ -136,6 +139,8 @@ pub struct Writer {
     pages: usize,
     /// The families of the fonts that came along, for when there are no others.
     extra: Vec<String>,
+    /// Where links to names such as `#chapter` lead: the number of the page, counted from 0, and how far down on it.
+    pub places: HashMap<String, (usize, f32)>,
 }
 
 impl Writer {
@@ -147,7 +152,7 @@ impl Writer {
             extra.extend(added.iter().filter_map(|(id, _)| collection.family_name(*id).map(str::to_string)));
         }
         let fonts = FontContext { collection, source_cache: SourceCache::default() };
-        Writer { document: krilla::Document::new(), fonts, layouts: LayoutContext::new(), known: HashMap::new(), pages: 0, extra }
+        Writer { document: krilla::Document::new(), fonts, layouts: LayoutContext::new(), known: HashMap::new(), pages: 0, extra, places: HashMap::new() }
     }
 
     /// Whether there is a font of this name, or one with the same widths.
@@ -182,7 +187,8 @@ impl Writer {
                 .chain(alike(&look.font).iter().copied())
                 .chain(self.extra.iter().map(String::as_str))
                 .map(|f| FontFamilyName::Named(Cow::Owned(f.to_string())))
-                .chain([FontFamilyName::Generic(GenericFamily::SansSerif)]);
+                .chain([FontFamilyName::Generic(GenericFamily::SansSerif)])
+                .chain(SIGNS.iter().map(|f| FontFamilyName::Named(Cow::Borrowed(*f))));
             builder.push(StyleProperty::FontFamily(FontFamily::List(Cow::Owned(families.collect()))), range.clone());
             builder.push(StyleProperty::FontSize(look.size.clamp(0.5, 2000.0)), range.clone());
             builder.push(StyleProperty::FontWeight(if look.bold { FontWeight::BOLD } else { FontWeight::NORMAL }), range.clone());
@@ -228,7 +234,14 @@ impl Writer {
         for (area, address) in links {
             use krilla::action::{Action, LinkAction};
             use krilla::annotation::{LinkAnnotation, Target};
-            let to = Target::Action(Action::Link(LinkAction::new(address)));
+            use krilla::destination::XyzDestination;
+            let to = match address.strip_prefix('#') {
+                Some(name) => match self.places.get(name) {
+                    Some((page, down)) => Target::Destination(XyzDestination::new(*page, Point::from_xy(0.0, *down)).into()),
+                    None => continue,
+                },
+                None => Target::Action(Action::Link(LinkAction::new(address))),
+            };
             page.add_annotation(LinkAnnotation::new(area, to).into());
         }
         page.finish();
