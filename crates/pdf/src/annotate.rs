@@ -133,6 +133,8 @@ pub struct Annotation {
     pub author: String,
     pub color: Rgb,
     pub text_size: f32,
+    /// Whether a text box is as wide as its text, up to the edge of the page, rather than of a fixed width.
+    pub grows: bool,
     /// Of a text box: where each face begins, as bytes of the text. Before the first it is the plain one.
     pub faces: Vec<(usize, Face)>,
     /// Of the lines of a drawing.
@@ -267,7 +269,7 @@ pub enum New<'a> {
     Mark { mark: Mark, parts: &'a [[f32; 4]], turn: u8, color: Rgb },
     Comment { at: (f32, f32), text: &'a str, color: Rgb },
     /// The height is what the text needs, whatever the shape says.
-    Text { shape: Shape, text: &'a str, faces: &'a [(usize, Face)], size: f32, color: Rgb },
+    Text { shape: Shape, text: &'a str, faces: &'a [(usize, Face)], size: f32, color: Rgb, grows: bool },
     Drawing { strokes: &'a [Vec<(f32, f32)>], width: f32, color: Rgb },
     /// The same, but what is below shows through as with a highlight.
     Marker { strokes: &'a [Vec<(f32, f32)>], width: f32, color: Rgb },
@@ -282,6 +284,8 @@ pub enum Change<'a> {
     /// What a text box says, and where each face begins.
     Styled(&'a str, &'a [(usize, Face)]),
     TextSize(f32),
+    /// Whether a text box is as wide as its text.
+    Grows(bool),
     /// Of the lines of a drawing or figure.
     Width(f32),
     /// Inside of a figure.
@@ -468,6 +472,8 @@ impl Picture {
 struct Edit<'a> {
     document: &'a Document,
     page: &'a Page,
+    /// As it is displayed.
+    page_size: (f32, f32),
     /// The page's own number.
     num: u32,
     /// From page space to the displayed page.
@@ -485,7 +491,7 @@ impl<'a> Edit<'a> {
             return Err(Error("the file has no numbers left for new objects".into()));
         }
         let annotations = document.file.get(&page.dict, "Annots").array().unwrap_or_default().to_vec();
-        Ok(Edit { document, page, num, shown: page_transform(page, 1.0), annotations, changes: vec![] })
+        Ok(Edit { document, page, page_size: document.page_size(index), num, shown: page_transform(page, 1.0), annotations, changes: vec![] })
     }
 
     fn add(&mut self, object: Object) -> Object {
@@ -752,9 +758,35 @@ impl<'a> Edit<'a> {
         self.draw_flat(annotation, &content, Dict::default(), [a - width, b - width, c + width, d + width]);
     }
 
+    /// The shape for a text box that is as wide as its text. The side where lines begin stays where it is.
+    fn grown(&self, annotation: &Dict, mut shape: Shape, text: &str, faces: &[(usize, Face)], size: f32) -> Shape {
+        let widest = lay_out_faces(self.document, faces, text, size, f32::MAX);
+        let widest = widest.iter().map(|l| l.iter().map(Run::width).sum::<f32>()).fold(0.0, f32::max);
+        // From the left, or from the right for text that is read from there.
+        let way = if self.document.text_align(annotation, text) > 0.9 { -1.0 } else { 1.0 };
+        let side = -way * shape.size.0 / 2.0;
+        let start = shape.to_page((side, 0.0));
+        let ahead = shape.to_page((side + way, 0.0));
+        let (dx, dy) = (ahead.0 - start.0, ahead.1 - start.1);
+        // How far it is from there to the edge of the page.
+        let (w, h) = (self.page_size.0, self.page_size.1);
+        let reach = |from: f32, by: f32, whole: f32| match by {
+            by if by > 1e-3 => (whole - from) / by,
+            by if by < -1e-3 => -from / by,
+            _ => f32::MAX,
+        };
+        let room = reach(start.0, dx, w).min(reach(start.1, dy, h));
+        // A little more, so that rounding does not break the line, and for the cursor.
+        let width = (widest + 2.0 * PADDING + 1.0).min(room).max(2.0 * PADDING + size);
+        shape.center = (start.0 + dx * width / 2.0, start.1 + dy * width / 2.0);
+        shape.size.0 = width;
+        shape
+    }
+
     fn text(&mut self, annotation: &mut Dict, shape: Shape, text: &str, faces: &[(usize, Face)], size: f32, color: Rgb) {
         let faces = Face::tidy(faces, text.len());
         let looks = looks(&faces);
+        let shape = if annotation.has(GROWS) { self.grown(annotation, shape, text, &faces, size) } else { shape };
         let lines = lay_out_faces(self.document, &faces, text, size, shape.size.0 - 2.0 * PADDING);
         // One with a background does not shrink around the text.
         let high = 2.0 * PADDING + lines.len() as f32 * size * LINE;
@@ -959,6 +991,8 @@ impl Annotation {
     }
 }
 
+/// Marks a text box that is as wide as its text.
+const GROWS: &str = "PdfrondGrows";
 /// The side of the icon of a comment.
 const ICON: f32 = 20.0;
 fn set_opacity(annotation: &mut Dict, v: f32) {
@@ -1431,6 +1465,7 @@ impl Document {
             parts: parts.collect(),
             // A drawing only grows and shrinks, and its form says nothing about how it is turned.
             shape: line.or_else(|| form.filter(|_| kind != Kind::Drawing).and_then(|f| self.shape(page, &f.dict, rect))).unwrap_or(Shape::new(rect)),
+            grows: a.has(GROWS),
             faces: if kind == Kind::Text { self.faces(a, &text("Contents")) } else { vec![] },
             text: text("Contents"),
             author: text("T"),
@@ -1520,12 +1555,15 @@ impl Document {
                 edit.comment_icon(&mut a, at, color);
                 a
             }
-            New::Text { shape, text, faces, size, color } => {
+            New::Text { shape, text, faces, size, color, grows } => {
                 let mut a = edit.base("FreeText", color);
                 // That would be its background.
                 a.0.remove("C");
                 if !shape.is_valid() || !(1.0..1000.0).contains(&size) {
                     return Err(invalid());
+                }
+                if grows {
+                    a.0.insert(GROWS.into(), Object::Bool(true));
                 }
                 edit.text(&mut a, shape, text, faces, size, color);
                 a
@@ -1584,6 +1622,9 @@ impl Document {
         // Boxes of other programs can be a little too narrow for this font and margin.
         let roomy = || {
             let mut shape = now.shape;
+            if now.grows {
+                return shape;
+            }
             for _ in 0..20 {
                 let lines = lay_out_faces(self, &now.faces, &now.text, now.text_size, shape.size.0 - 2.0 * PADDING);
                 if lines.len() as f32 * now.text_size <= now.shape.size.1 {
@@ -1604,6 +1645,10 @@ impl Document {
                 a.0.insert("Contents".into(), string(text));
                 // The same with formatting, which would win over the new text.
                 a.0.remove("RC");
+            }
+            Change::Grows(grows) if now.kind == Kind::Text => {
+                if grows { a.0.insert(GROWS.into(), Object::Bool(true)) } else { a.0.remove(GROWS) };
+                edit.text(&mut a, now.shape, &now.text, &now.faces, now.text_size, now.color)
             }
             Change::TextSize(size) if now.kind == Kind::Text && (1.0..1000.0).contains(&size) => {
                 edit.text(&mut a, roomy(), &now.text, &now.faces, size, now.color)
@@ -2094,7 +2139,7 @@ mod tests {
         let shape = Shape { center: (100.0, 50.0), size: (160.0, 10.0), ..Shape::new([0.0; 4]) };
         let text = "Some bold and mono words that need lines";
         let faces = [(5, bold), (9, Face::default()), (14, mono)];
-        let (page, id) = blank(0).annotate(0, New::Text { shape, text, faces: &faces, size: 10.0, color: RED }).unwrap();
+        let (page, id) = blank(0).annotate(0, New::Text { shape, text, faces: &faces, size: 10.0, color: RED, grows: false }).unwrap();
         let added = page.annotations(0).remove(id);
         assert_eq!((added.text.as_str(), added.faces.as_slice()), (text, &faces[..]));
         assert_eq!(page.page_text(0).slice(0..usize::MAX).split_whitespace().collect::<Vec<_>>().join(" "), text);
@@ -2183,7 +2228,7 @@ mod tests {
         for turned in [0, 90] {
             let two = blank(0).insert_pages(&blank(turned), 1).unwrap();
             let shape = Shape { center: (100.0, 50.0), size: (60.0, 20.0), ..Shape::new([0.0; 4]) };
-            let (from, id) = two.annotate(0, New::Text { shape, text: "Moved", faces: &[], size: 10.0, color: RED }).unwrap();
+            let (from, id) = two.annotate(0, New::Text { shape, text: "Moved", faces: &[], size: 10.0, color: RED, grows: false }).unwrap();
             let (there, id) = from.transfer(0, id, 1, (80.0, 60.0)).unwrap();
             let now = there.annotations(1).remove(id);
             assert!(there.annotations(0).is_empty() && now.text == "Moved" && now.shape.angle.abs() < 0.1, "{turned}");
@@ -2223,10 +2268,34 @@ mod tests {
     fn new_documents_can_be_changed() {
         let page = Document::blank(595.28, 841.89).unwrap();
         let shape = Shape { center: (100.0, 50.0), size: (160.0, 10.0), ..Shape::new([0.0; 4]) };
-        let (page, _) = page.annotate(0, New::Text { shape, text: "one", faces: &[], size: 10.0, color: RED }).unwrap();
+        let (page, _) = page.annotate(0, New::Text { shape, text: "one", faces: &[], size: 10.0, color: RED, grows: false }).unwrap();
         let page = Document::open(page.insert_pages(&Document::blank(100.0, 100.0).unwrap(), 1).unwrap().save()).unwrap();
         assert_eq!((page.page_count(), page.annotations(0).len(), page.page_size(1)), (2, 1, (100.0, 100.0)));
         assert!((page.page_size(0).0 - 595.28).abs() < 0.01);
+    }
+
+    #[test]
+    fn text_boxes_grow() {
+        let shape = Shape { center: (45.0, 50.0), size: (10.0, 20.0), ..Shape::new([0.0; 4]) };
+        let new = New::Text { shape, text: "Hi", faces: &[], size: 10.0, color: RED, grows: true };
+        let (page, id) = blank(0).annotate(0, new).unwrap();
+        let at = |p: &Document| p.annotations(0)[id].clone();
+        let left = |a: &Annotation| a.shape.center.0 - a.shape.size.0 / 2.0;
+        let short = at(&page);
+        assert!(short.grows && (left(&short) - 40.0).abs() < 0.01 && short.shape.size.0 < 30.0, "{:?}", short.shape);
+        let page = page.change_annotation(0, id, Change::Styled("Hi there, more", &[])).unwrap();
+        let long = at(&page);
+        assert!((left(&long) - 40.0).abs() < 0.01 && long.shape.size.0 > short.shape.size.0 + 20.0);
+        assert_eq!(page.text_rows(0, id, &long.text).len(), 1);
+        // At the edge of the page it goes on in more lines.
+        let text = "More words than there is room for on this page, so that they need lines";
+        let page = page.change_annotation(0, id, Change::Styled(text, &[])).unwrap();
+        let wide = page.page_size(0).0;
+        assert!((left(&at(&page)) - 40.0).abs() < 0.01 && at(&page).rect[2] <= wide + 0.01 && page.text_rows(0, id, text).len() > 1);
+        // With a fixed width it stays as it is, also after saving.
+        let page = Document::open(page.change_annotation(0, id, Change::Grows(false)).unwrap().save()).unwrap();
+        let fixed = page.change_annotation(0, id, Change::Styled("Hi", &[])).unwrap();
+        assert!(!at(&fixed).grows && (at(&fixed).shape.size.0 - at(&page).shape.size.0).abs() < 0.01);
     }
 
     #[test]
@@ -2234,7 +2303,7 @@ mod tests {
         let shape = Shape { center: (100.0, 50.0), size: (160.0, 10.0), ..Shape::new([0.0; 4]) };
         let two = blank(0).insert_pages(&blank(0), 1).unwrap();
         // The change is not in any file yet.
-        let (two, _) = two.annotate(1, New::Text { shape, text: "copied", faces: &[], size: 10.0, color: RED }).unwrap();
+        let (two, _) = two.annotate(1, New::Text { shape, text: "copied", faces: &[], size: 10.0, color: RED, grows: false }).unwrap();
         let copied = two.delete_pages(&[0]).unwrap();
         for into in [&two, &blank(0)] {
             // Twice, as the same pages can be pasted again.
@@ -2250,7 +2319,7 @@ mod tests {
         let shape = Shape { center: (100.0, 50.0), size: (160.0, 10.0), ..Shape::new([0.0; 4]) };
         let empty = blank(0);
         assert!(empty.remove_annotations().is_err());
-        let (page, _) = empty.annotate(0, New::Text { shape, text: "one", faces: &[], size: 10.0, color: RED }).unwrap();
+        let (page, _) = empty.annotate(0, New::Text { shape, text: "one", faces: &[], size: 10.0, color: RED, grows: false }).unwrap();
         let (page, _) = page.annotate(0, New::Comment { at: (50.0, 60.0), text: "two", color: RED }).unwrap();
         assert_eq!(page.remove_several(0, &[0, 1]).unwrap().annotations(0).len(), 0);
         assert_eq!(page.remove_several(0, &[0]).unwrap().annotations(0)[0].text, "two");
@@ -2376,7 +2445,7 @@ mod tests {
     fn text_boxes_wrap_and_can_change() {
         for rotate in [0, 90] {
             let shape = Shape::new([20.0, 30.0, 100.0, 40.0]);
-            let new = New::Text { shape, text: "Several words that need more lines\nl\u{e9}t \u{20ac}5", faces: &[], size: 10.0, color: RED };
+            let new = New::Text { shape, text: "Several words that need more lines\nl\u{e9}t \u{20ac}5", faces: &[], size: 10.0, color: RED, grows: false };
             let (page, id) = blank(rotate).annotate(0, new).unwrap();
             let page = Document::open(page.save()).unwrap();
             let added = page.annotations(0).remove(id);
@@ -2399,7 +2468,7 @@ mod tests {
     fn knows_where_characters_are() {
         let shape = Shape { angle: 30.0, ..Shape::new([20.0, 30.0, 100.0, 40.0]) };
         let text = "Several words that\n\nl\u{e9}t ";
-        let (page, id) = blank(0).annotate(0, New::Text { shape, text, faces: &[], size: 10.0, color: RED }).unwrap();
+        let (page, id) = blank(0).annotate(0, New::Text { shape, text, faces: &[], size: 10.0, color: RED, grows: false }).unwrap();
         let rows = page.text_rows(0, id, text);
         // As many as there are lines on the page.
         let high = page.annotations(0)[id].shape.size.1;

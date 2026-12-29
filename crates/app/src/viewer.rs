@@ -283,8 +283,8 @@ pub struct Viewer {
     tops: Vec<f32>,
     /// The top of each thumbnail in units of their width, without margins, and the bottom of the last.
     thumb_tops: Vec<f32>,
-    /// The height of the tallest of them, for a width of 1.
-    thumb_tallest: f32,
+    /// With several in a row: the top of each row for thumbnails of width 1, by how many are in a row.
+    thumb_rows: Vec<Vec<f32>>,
     widest: f32,
     /// Logical pixels per point.
     pub zoom: f32,
@@ -456,7 +456,7 @@ impl Viewer {
             sizes: vec![],
             tops: vec![],
             thumb_tops: vec![0.0],
-            thumb_tallest: 1.0,
+            thumb_rows: vec![],
             widest: 0.0,
             zoom: FULL,
             fit: None,
@@ -633,7 +633,13 @@ impl Viewer {
             top += row.iter().map(|s| s.1).fold(0.0, f32::max);
         }
         self.thumb_tops = vec![0.0];
-        self.thumb_tallest = self.sizes.iter().map(|(w, h)| h / w.max(1.0)).fold(0.1, f32::max).min(THUMB_TALLEST);
+        let tall: Vec<f32> = self.sizes.iter().map(|(w, h)| (h / w.max(1.0)).min(THUMB_TALLEST)).collect();
+        // Each row is as high as the tallest page in it.
+        let rows = |count: usize| {
+            let heights = tall.chunks(count.max(1)).map(|row| row.iter().copied().fold(0.0, f32::max));
+            std::iter::once(0.0).chain(heights.scan(0.0, |top, h| { *top += h; Some(*top) })).collect()
+        };
+        self.thumb_rows = (0..=*THUMB_COLUMNS.end()).map(rows).collect();
         for (w, h) in &self.sizes {
             self.thumb_tops.push(self.thumb_tops.last().unwrap_or(&0.0) + (h / w.max(1.0)).min(THUMB_TALLEST));
         }
@@ -904,9 +910,22 @@ impl Viewer {
         (self.thumb_cell() - margin).max(24.0)
     }
 
-    /// How high a row of several thumbnails is.
-    fn thumb_row(&self) -> f32 {
-        self.thumb_tallest * self.thumb_width() + THUMB_MARGIN.1
+    /// The top of a row of several thumbnails, or the bottom of the last one.
+    fn thumb_row_top(&self, row: usize) -> f32 {
+        let tops = self.thumb_rows.get(self.thumbs_in_row()).map(Vec::as_slice).unwrap_or_default();
+        let row = row.min(tops.len().saturating_sub(1));
+        tops.get(row).copied().unwrap_or(0.0) * self.thumb_width() + row as f32 * THUMB_MARGIN.1
+    }
+
+    /// The row of several thumbnails at a height in the list.
+    fn thumb_row_at(&self, y: f32) -> usize {
+        let count = self.sizes.len().div_ceil(self.thumbs_in_row());
+        let (mut low, mut high) = (0, count.max(1));
+        while high - low > 1 {
+            let middle = (low + high) / 2;
+            if self.thumb_row_top(middle) <= y { low = middle } else { high = middle }
+        }
+        low
     }
 
     /// The top of a thumbnail's row in the list. For the number of pages, the bottom of the last.
@@ -914,14 +933,15 @@ impl Viewer {
         let (page, count, columns) = (page.min(self.sizes.len()), self.sizes.len(), self.thumbs_in_row());
         if columns > 1 {
             let row = if page == count { page.div_ceil(columns) } else { page / columns };
-            return row as f32 * self.thumb_row();
+            return self.thumb_row_top(row);
         }
         self.thumb_tops[page] * self.thumb_width() + page as f32 * THUMB_MARGIN.1
     }
 
     /// How high the place of a thumbnail is.
     fn thumb_high(&self, page: usize) -> f32 {
-        if self.thumbs_in_row() > 1 { self.thumb_row() } else { self.thumb_top(page + 1) - self.thumb_top(page) }
+        let row = page / self.thumbs_in_row();
+        if self.thumbs_in_row() > 1 { self.thumb_row_top(row + 1) - self.thumb_row_top(row) } else { self.thumb_top(page + 1) - self.thumb_top(page) }
     }
 
     /// The left and top of the place of a thumbnail.
@@ -1216,8 +1236,10 @@ impl Viewer {
         jobs.extend(next.chain(before).filter(|p| !page_ready(*p)).map(Job::Page));
 
         for job in jobs {
-            if self.pending.len() >= JOBS {
-                break;
+            // What is on the move does not wait for pages that were only scrolled past.
+            let urgent = matches!(job, Job::Page(p) | Job::Detail(p) if self.floats_on(p));
+            if self.pending.len() >= JOBS + urgent as usize {
+                if urgent { continue } else { break }
             }
             if self.failed.contains(&job) || !self.pending.insert(job) {
                 continue;
@@ -1303,7 +1325,9 @@ impl Viewer {
     /// Frees replaced bitmaps, and the least recently used ones past the limits.
     fn evict(&mut self, window: &mut Window) {
         let visible = self.visible();
-        let gone: Vec<usize> = self.details.keys().filter(|p| !visible.contains(p)).copied().collect();
+        // After zooming out the page itself is sharp enough. An old part would only hide what changes on it.
+        let needless = |p: &usize| !visible.contains(p) || self.detail_area(*p).is_none() && self.is_ready(*p);
+        let gone: Vec<usize> = self.details.keys().copied().filter(needless).collect();
         self.retired.extend(gone.iter().filter_map(|p| self.details.remove(p)).map(|b| b.image));
         for (map, keep, limit) in
             [(&mut self.pages, &visible, PAGE_CACHE), (&mut self.thumbs, &self.thumb_range, THUMB_CACHE)]

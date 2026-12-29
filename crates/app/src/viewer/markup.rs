@@ -83,6 +83,8 @@ struct Draft {
     old: Option<Annotation>,
     /// Where it was put, if it was moved. Its height follows from its text.
     place: Option<Shape>,
+    /// Whether its width does too.
+    grows: bool,
     size: f32,
     color: Rgb,
     opacity: f32,
@@ -107,7 +109,7 @@ impl Draft {
         let (page, size, color) = (self.page, self.size, self.color);
         let Some(old) = &self.old else {
             let shape = self.place.unwrap_or(self.now.shape);
-            let new = document.annotate(page, New::Text { shape, text, faces: &self.faces, size, color })?;
+            let new = document.annotate(page, New::Text { shape, text, faces: &self.faces, size, color, grows: self.grows })?;
             return see_through(new, page, self.opacity);
         };
         let mut new = document.change_annotation(page, old.id, Change::Styled(text, &self.faces))?;
@@ -120,6 +122,9 @@ impl Draft {
         if self.opacity != old.opacity {
             new = new.change_annotation(page, old.id, Change::Opacity(self.opacity))?;
         }
+        if self.grows != old.grows {
+            new = new.change_annotation(page, old.id, Change::Grows(self.grows))?;
+        }
         if let Some(shape) = self.place {
             new = new.change_annotation(page, old.id, Change::Shape(shape))?;
         }
@@ -129,7 +134,7 @@ impl Draft {
     fn differs(&self, text: &str) -> bool {
         match &self.old {
             None => !text.trim().is_empty(),
-            Some(old) => old.text != text || self.place.is_some_and(|p| p != old.shape) || (self.size, self.color, self.opacity) != (old.text_size, old.color, old.opacity) || self.faces != old.faces,
+            Some(old) => old.text != text || self.place.is_some_and(|p| p != old.shape) || self.grows != old.grows || (self.size, self.color, self.opacity) != (old.text_size, old.color, old.opacity) || self.faces != old.faces,
         }
     }
 
@@ -206,7 +211,7 @@ impl Measure {
     fn choices(self) -> &'static [f32] {
         match self {
             Measure::Text => &[8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 24.0, 32.0, 48.0, 72.0, 96.0],
-            Measure::Marker => &[6.0, 8.0, 10.0, 12.0, 14.0, 18.0, 24.0, 32.0, 48.0],
+            Measure::Marker => &[6.0, 8.0, 10.0, 12.0, 14.0, 18.0, 24.0, 32.0, 48.0, 96.0, 200.0],
             Measure::Edge => &[0.0, 0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0],
             Measure::Round => &[0.0, 4.0, 8.0, 12.0, 16.0, 24.0, 32.0, 48.0],
             Measure::Pen => &[0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 24.0],
@@ -216,7 +221,8 @@ impl Measure {
     fn limits(self) -> (f32, f32) {
         match self {
             Measure::Text => (1.0, 400.0),
-            Measure::Pen | Measure::Marker => (0.25, 100.0),
+            Measure::Pen => (0.25, 100.0),
+            Measure::Marker => (0.25, 1000.0),
             Measure::Edge => (0.0, 100.0),
             Measure::Round => (0.0, 1000.0),
         }
@@ -291,7 +297,7 @@ pub(super) struct Markup {
     strokes: Option<Strokes>,
     field: Entity<Field>,
     /// With the page, the number of the edit, and the frames since the page shows it.
-    kept: Vec<(usize, u64, u8, Kept)>,
+    pub(super) kept: Vec<(usize, u64, u8, Kept)>,
     editing: Option<Editing>,
     /// Goes with editing a text box.
     draft: Option<Draft>,
@@ -870,7 +876,8 @@ impl Viewer {
         let editing = old.as_ref().map_or(Editing::NewText(page), |a| Editing::Text(page, a.id));
         let (size, color, opacity, text, faces) = (now.text_size, now.color, now.opacity, now.text.clone(), now.faces.clone());
         let next_face = old.is_none().then_some(self.markup.face);
-        self.markup.draft = Some(Draft { page, old, place: None, size, color, opacity, text: text.clone(), faces, next_face, selected: 0..0, blank: false, now, version: None, rows: vec![] });
+        let grows = now.grows;
+        self.markup.draft = Some(Draft { page, old, place: None, grows, size, color, opacity, text: text.clone(), faces, next_face, selected: 0..0, blank: false, now, version: None, rows: vec![] });
         self.start_editing(editing, text, window, cx);
         self.redraft(cx);
         if self.markup.draft.as_ref().is_some_and(|d| d.version.is_none()) {
@@ -1238,6 +1245,8 @@ impl Viewer {
         if (self.markup.editing.is_none() || self.markup.draft.is_some())
             && let Some((on, a)) = self.chosen()
         {
+            let (a_is_text, a_id) = (a.kind == Kind::Text, a.id);
+            let a_grows = self.markup.draft.as_ref().map_or(a.grows, |d| d.grows);
             let action = if self.can_turn(&a) && near(self.on_view(on, self.knob_place(&a))) {
                 Some(Action::Turn(a))
             } else {
@@ -1245,6 +1254,16 @@ impl Viewer {
                 held.map(|side| Action::Resize(*side, a))
             };
             if action.is_some() {
+                if e.click_count == 2 && a_is_text && !a_grows {
+                    // Twice on a side makes it as wide as its text again.
+                    if let Some(draft) = &mut self.markup.draft {
+                        draft.grows = true;
+                        self.redraft(cx);
+                    } else {
+                        self.change(on, a_id, Change::Grows(true), cx);
+                    }
+                    return true;
+                }
                 self.markup.action = action;
                 self.drag = Some(Drag::Markup);
                 self.refocus(window, cx);
@@ -1279,6 +1298,7 @@ impl Viewer {
         let (w, h) = self.sizes[page];
         let inside = (0.0..=w).contains(&x) && (0.0..=h).contains(&y);
         let on_comment = self.annotations(page).iter().any(|a| a.kind == Kind::Comment && a.contains((x, y)));
+        let added = self.markup.tool == Some(Tool::Arrange) && self.added_at(page, (x, y));
         match self.markup.tool {
             Some(Tool::Mark(Mark::Highlight)) if inside && e.click_count == 1 && !self.is_over_text(page, (x, y)) => {
                 self.markup.chosen = None;
@@ -1340,6 +1360,8 @@ impl Viewer {
                 }
                 return true;
             }
+            // What was added is moved as without a tool.
+            Some(Tool::Arrange) if added => self.arrange.leave(),
             Some(Tool::Arrange) => {
                 self.markup.chosen = None;
                 self.arrange_down(page, (x, y), e.click_count, cx);
@@ -1431,7 +1453,7 @@ impl Viewer {
     }
 
     pub(super) fn markup_move(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_arranging() {
+        if self.is_arranging() && self.markup.action.is_none() {
             return self.arrange_move(cx);
         }
         if self.is_certifying() {
@@ -1477,8 +1499,10 @@ impl Viewer {
                 Some(Action::Resize(side, a)) => resize(&a.shape, *side, p, false, 8.0 / self.zoom),
                 _ => return,
             };
+            let pulled = matches!(self.markup.action, Some(Action::Resize(..)));
             if let Some(draft) = &mut self.markup.draft {
                 draft.place = Some(place);
+                draft.grows &= !pulled;
             }
             return self.redraft(cx);
         }
@@ -1514,7 +1538,10 @@ impl Viewer {
             }
             _ => return,
         };
-        match base.change_annotation(on, id, change) {
+        // Whoever pulls at a side of a text box wants it to stay like that.
+        let fixes = matches!(&self.markup.action, Some(Action::Resize(_, a)) if a.kind == Kind::Text && a.grows);
+        let fixed = if fixes { base.change_annotation(on, id, Change::Grows(false)).map(Some) } else { Ok(None) };
+        match fixed.and_then(|f| f.as_ref().unwrap_or(&base).change_annotation(on, id, change)) {
             Ok(new) => self.preview(new, cx),
             Err(e) => self.say(failed(e), cx),
         }
@@ -1562,7 +1589,7 @@ impl Viewer {
     }
 
     pub(super) fn markup_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_arranging() {
+        if self.is_arranging() && self.markup.action.is_none() {
             return self.arrange_up(cx);
         }
         if self.is_certifying() {
@@ -1581,9 +1608,11 @@ impl Viewer {
             Some(Action::Text(page, from)) => {
                 let (x, y) = self.mouse_on(page);
                 let (w, h) = self.sizes[page];
-                let left = from.0.min(x).max(0.0);
                 let dragged = (x - from.0).abs();
-                let width = if dragged * self.zoom > 20.0 { dragged } else { 200.0 }.min(w - left).max(30.0);
+                // One that was only clicked is as wide as its text.
+                let grows = dragged * self.zoom <= 20.0;
+                let left = if grows { from.0.min(w - 30.0) } else { from.0.min(x) }.max(0.0);
+                let width = if grows { 30.0 } else { dragged.min(w - left).max(30.0) };
                 let height = 2.0 * PADDING + self.markup.text_size * LINE;
                 let top = (if dragged * self.zoom > 20.0 { from.1.min(y) } else { from.1 - height / 2.0 }).clamp(0.0, (h - height).max(0.0));
                 let shape = Shape::new([left, top, left + width, top + height]);
@@ -1597,6 +1626,7 @@ impl Viewer {
                     author: String::new(),
                     color: self.markup.strong,
                     text_size: self.markup.text_size,
+                    grows,
                     faces: vec![],
                     width: 0.0,
                     opacity: self.markup.strong_opacity,
@@ -1683,6 +1713,18 @@ impl Viewer {
         [from.0.min(x), from.1.min(y), from.0.max(x), from.1.max(y)]
     }
 
+    /// Whether something that was added to a page is at a point, or the frame of what is chosen there.
+    fn added_at(&mut self, page: usize, at: Spot) -> bool {
+        let framed = self.chosen().is_some_and(|(on, a)| on == page && (a.rect[0]..=a.rect[2]).contains(&at.0) && (a.rect[1]..=a.rect[3]).contains(&at.1));
+        // Marks stay with their text, which moves them along.
+        framed || self.annotations(page).iter().any(|a| !matches!(a.kind, Kind::Mark(_)) && a.contains(at))
+    }
+
+    fn over_added(&mut self) -> bool {
+        let (page, x, y) = self.point_on_page(self.mouse);
+        self.added_at(page, (x, y)) || self.chosen().is_some_and(|(page, a)| self.held_part(page, &a).is_some())
+    }
+
     fn is_over_text(&self, page: usize, (x, y): Spot) -> bool {
         self.texts.get(&page).is_some_and(|t| t.is_over(x, y))
     }
@@ -1691,13 +1733,15 @@ impl Viewer {
         if self.document.is_none() {
             return None;
         }
+        let over_added = self.markup.tool == Some(Tool::Arrange) && self.over_added();
         match self.markup.tool {
             Some(Tool::Mark(mark)) => {
                 let (page, x, y) = self.point_on_page(self.mouse);
                 let draws = mark == Mark::Highlight && !self.is_over_text(page, (x, y));
                 return Some(if draws { CursorStyle::Crosshair } else { CursorStyle::IBeam });
             }
-            Some(Tool::Arrange) => return Some(self.arrange_cursor()),
+            Some(Tool::Arrange) if !over_added => return Some(self.arrange_cursor()),
+            Some(Tool::Arrange) => {}
             Some(Tool::Select) | None => {}
             Some(_) => return Some(CursorStyle::Crosshair),
         }
@@ -1887,7 +1931,7 @@ impl Viewer {
         self.retire_kept(gone);
     }
 
-    fn retire_kept(&mut self, gone: Vec<(usize, u64, u8, Kept)>) {
+    pub(super) fn retire_kept(&mut self, gone: Vec<(usize, u64, u8, Kept)>) {
         self.retired.extend(gone.into_iter().flat_map(|k| if let Kept::Float(f) = k.3 { f.into_images().collect() } else { vec![] }));
     }
 
@@ -2013,6 +2057,10 @@ impl Viewer {
         if self.colors_inside(chosen) {
             return self.set_inside(chosen, Some(c), trying, cx);
         }
+        if chosen && self.fits_tool() {
+            // The next one gets it too.
+            self.markup.strong = c;
+        }
         if !chosen {
             // What is already drawn keeps its colour.
             self.finish_strokes(cx);
@@ -2067,6 +2115,9 @@ impl Viewer {
             let light = self.markup.shows_light();
             *(if light { &mut self.markup.light_opacity } else { &mut self.markup.strong_opacity }) = v;
             return;
+        }
+        if self.fits_tool() {
+            self.markup.strong_opacity = v;
         }
         if let Some(draft) = &mut self.markup.draft {
             draft.opacity = v;
@@ -2137,7 +2188,7 @@ impl Viewer {
                 cx.notify();
             }));
         let list = open.then(|| {
-            let rows = [("To front", Stack::Front), ("Forward", Stack::Forward), ("Backward", Stack::Backward), ("To back", Stack::Back)];
+            let rows = [("Move to top", Stack::Front), ("Move up", Stack::Forward), ("Move down", Stack::Backward), ("Move to bottom", Stack::Back)];
             let rows = rows.map(|(name, to)| {
                 div()
                     .id(name)
@@ -2148,7 +2199,7 @@ impl Viewer {
                     .child(name)
                     .on_click(cx.listener(move |this, _, _, cx| this.restack(to, cx)))
             });
-            let panel = div().w(px(104.0)).p(px(5.0)).flex().flex_col().rounded(px(8.0)).bg(t.panel).border_1().border_color(t.line).shadow_lg();
+            let panel = div().w(px(134.0)).p(px(5.0)).flex().flex_col().rounded(px(8.0)).bg(t.panel).border_1().border_color(t.line).shadow_lg();
             let panel = panel
                 .occlude()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -2288,8 +2339,8 @@ impl Viewer {
             .child(one("arrow", "Arrow", Figure::Arrow))
     }
 
-    /// What its colours are for, and how round its corners are.
-    fn figure_control(&mut self, chosen: bool, figure: Figure, space: (bool, f32), t: Theme, cx: &mut Context<Self>) -> Div {
+    /// What its colours are for.
+    fn figure_control(&mut self, t: Theme, cx: &mut Context<Self>) -> Div {
         let button = |id: &'static str, label: &'static str, on: bool| {
             let look = div().id(id).h(px(30.0)).px(px(8.0)).flex().items_center().rounded(px(6.0));
             look.map(|d| if on { d.bg(t.pressed) } else { d.hover(|s| s.bg(t.hover)) }).child(label)
@@ -2303,9 +2354,13 @@ impl Viewer {
             }))
         };
         let (edge, inside) = (part("edge", "Line", false), part("inside", "Fill", true));
-        let round = (figure == Figure::Box).then(|| self.size_control(Measure::Round, chosen, space, t, cx));
-        let round = round.map(|r| div().flex().items_center().child(line()).child(div().px(px(5.0)).text_color(t.faint).child("Corners")).child(r));
-        div().flex().items_center().gap(px(2.0)).child(edge).child(inside).children(round)
+        div().flex().items_center().gap(px(2.0)).child(edge).child(inside).child(line())
+    }
+
+    /// How round the corners of a box are.
+    fn round_control(&mut self, chosen: bool, space: (bool, f32), t: Theme, cx: &mut Context<Self>) -> Div {
+        let round = self.size_control(Measure::Round, chosen, space, t, cx);
+        div().flex().items_center().child(div().px(px(5.0)).text_color(t.faint).child("Corners")).child(round)
     }
 
     // Sizes
@@ -2535,12 +2590,21 @@ impl Viewer {
     }
 
     /// The bar of tools at the bottom of the pages, and above it what goes with the one in use.
+    /// Whether what is chosen is what the tool in use makes. Then the bar of the tool is for it.
+    fn fits_tool(&mut self) -> bool {
+        let tool = self.markup.tool;
+        self.markup.open && self.chosen().is_some_and(|(_, a)| {
+            !a.locked && matches!((tool, a.kind), (Some(Tool::Text), Kind::Text) | (Some(Tool::Figure(_)), Kind::Figure(_)) | (Some(Tool::Draw), Kind::Drawing))
+        })
+    }
+
     pub(super) fn tools(&mut self, t: Theme, cx: &mut Context<Self>) -> Div {
         let room = self.view.1 - 120.0;
-        // The bar beside what is chosen has the same.
-        let options = match self.markup.tool.filter(|_| self.markup.draft.is_none() && self.markup.chosen.is_none()) {
+        // They are for what is chosen, if that is what the tool makes.
+        let chosen = self.fits_tool();
+        let options = match self.markup.tool {
             Some(tool @ (Tool::Mark(_) | Tool::Comment | Tool::Text | Tool::Draw | Tool::Figure(_))) => {
-                let (all, now) = if Markup::is_light(tool) { (LIGHT, self.markup.light) } else { (STRONG, self.color_now(false).unwrap_or(self.markup.strong)) };
+                let (all, now) = if Markup::is_light(tool) { (LIGHT, self.markup.light) } else { (STRONG, self.color_now(chosen).unwrap_or(self.markup.strong)) };
                 let size = match tool {
                     Tool::Text => Some(Measure::Text),
                     Tool::Draw => Some(Measure::Pen),
@@ -2548,16 +2612,32 @@ impl Viewer {
                     Tool::Mark(Mark::Highlight) => Some(Measure::Marker),
                     _ => None,
                 };
-                let size = size.map(|what| self.size_control(what, false, (true, room), t, cx));
+                let size = size.map(|what| self.size_control(what, chosen, (true, room), t, cx));
                 // On two rows, as one would be too wide for many windows.
-                let faces = match tool {
-                    Tool::Text => Some(self.face_control(false, t, cx)),
-                    Tool::Figure(figure) if !figure.is_line() => Some(self.figure_control(false, figure, (true, room), t, cx)),
-                    _ => None,
-                };
-                let (none, shown) = (self.no_color(false, t, cx), self.has_color(false));
-                let row = div().flex().items_center().gap(px(2.0)).children(none).child(self.colors(all, Some(now).filter(|_| shown), false, true, t, cx)).children(size);
-                Some(bar(t).flex_col().children(faces).child(row))
+                let faces = (tool == Tool::Text).then(|| self.face_control(chosen, t, cx));
+                let figure = if let Tool::Figure(figure) = tool { Some(figure) } else { None };
+                let parts = figure.filter(|f| !f.is_line()).map(|_| self.figure_control(t, cx));
+                let round = figure.filter(|f| *f == Figure::Box).map(|_| self.round_control(chosen, (true, room), t, cx));
+                let (none, shown) = (self.no_color(chosen, t, cx), self.has_color(chosen));
+                // These are always there, so that choosing something moves nothing.
+                let more = matches!(tool, Tool::Text | Tool::Figure(_)).then(|| {
+                    let line = div().w(px(1.0)).h(px(18.0)).mx(px(3.0)).bg(t.line);
+                    let stack = if chosen && self.markup.draft.is_none() {
+                        self.stack_control(true, t, cx)
+                    } else {
+                        div().child(icon_button("layers", "Order", Look::Disabled, t))
+                    };
+                    let delete = icon_button("delete", "Delete (Del)", if chosen { Look::Normal } else { Look::Disabled }, t);
+                    let delete = delete.on_click(cx.listener(|this, _, window, cx| {
+                        if this.fits_tool() {
+                            this.delete_chosen(window, cx);
+                        }
+                    }));
+                    div().flex().items_center().gap(px(2.0)).child(line).child(stack).child(delete)
+                });
+                let row = div().flex().flex_wrap().items_center().gap(px(2.0)).children(parts).children(none);
+                let row = row.child(self.colors(all, Some(now).filter(|_| shown), chosen, true, t, cx)).children(size).children(round).children(more);
+                Some(bar(t).flex_col().items_start().max_w(px(self.view.0 - 16.0)).children(faces).child(row))
             }
             Some(Tool::Select) => {
                 let on = self.group.deep;
@@ -2617,6 +2697,9 @@ impl Viewer {
         if to.1 < 0.0 || from.1 > self.view.1 {
             return self.no_card();
         }
+        if !comment && self.fits_tool() {
+            return self.no_card();
+        }
         let small = icon_button;
         let locked = a.as_ref().is_some_and(|a| a.locked);
         let kind = a.as_ref().map(|a| a.kind);
@@ -2633,7 +2716,7 @@ impl Viewer {
         };
         let is_cropped = kind == Some(Kind::Picture);
         let figure = if let Some(Kind::Figure(figure)) = kind { Some(figure).filter(|_| !locked) } else { None };
-        let has_faces = kind == Some(Kind::Text) && !locked || figure.is_some_and(|f| !f.is_line());
+        let has_faces = kind == Some(Kind::Text) && !locked;
         let at = if comment {
             const WIDTH: f32 = 264.0;
             // Beside it, or below if there is no room.
@@ -2646,6 +2729,8 @@ impl Viewer {
                 + if measure.is_some() { 110.0 } else { 0.0 }
                 + if matches!(measure, Some(Measure::Pen | Measure::Edge)) { DOT + 6.0 } else { 0.0 }
                 + if figure.is_some() && self.markup.for_inside { 27.0 } else { 0.0 }
+                + if figure.is_some_and(|f| !f.is_line()) { 96.0 } else { 0.0 }
+                + if figure == Some(Figure::Box) { 172.0 } else { 0.0 }
                 + if is_cropped { 32.0 } else { 0.0 };
             let left = ((from.0 + to.0 - wide) / 2.0).min(self.view.0 - SCROLLBAR - 8.0 - wide).max(8.0);
             let lowest = self.view.1 - if self.markup.open { 64.0 } else { 0.0 };
@@ -2672,10 +2757,14 @@ impl Viewer {
         let size = measure.map(|what| self.size_control(what, true, (up, room), t, cx));
         let stack = (!locked && !comment && self.markup.draft.is_none()).then(|| self.stack_control(up, t, cx));
         let none = figure.and_then(|_| self.no_color(true, t, cx));
-        let row = div().flex().items_center().gap(px(2.0)).when(!locked, |d| {
-            d.children(none)
+        let parts = figure.filter(|f| !f.is_line()).map(|_| self.figure_control(t, cx));
+        let round = figure.filter(|f| *f == Figure::Box).map(|_| self.round_control(true, (up, room), t, cx));
+        let row = div().flex().flex_wrap().items_center().gap(px(2.0)).when(!locked, |d| {
+            d.children(parts)
+                .children(none)
                 .children(colors)
                 .children(size)
+                .children(round)
                 .when(kind == Some(Kind::Picture), |d| {
                     let look = if self.markup.cropping { Look::On } else { Look::Normal };
                     d.child(small("crop", "Crop", look, t).on_click(cx.listener(|this, _, _, cx| {
@@ -2691,11 +2780,7 @@ impl Viewer {
                     })))
                 })
         });
-        let faces = match figure {
-            Some(figure) if !figure.is_line() => Some(self.figure_control(true, figure, (up, room), t, cx)),
-            Some(_) => None,
-            None => has_faces.then(|| self.face_control(true, t, cx)),
-        };
+        let faces = has_faces.then(|| self.face_control(true, t, cx));
 
         let fixed = a.as_ref().filter(|a| a.fixed_text).map(|a| a.text.clone());
         let is_fixed = fixed.is_some();
@@ -2703,6 +2788,7 @@ impl Viewer {
         let card = div()
             .id("card")
             .absolute()
+            .max_w(px((self.view.0 - SCROLLBAR - 16.0).max(200.0)))
             .left(px(at.0))
             .top(px(at.1))
             .on_hover(cx.listener(|this, over: &bool, _, _| this.markup.over_card = *over))

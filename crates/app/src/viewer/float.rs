@@ -179,8 +179,17 @@ impl Viewer {
         let old = self.float.replace(new);
         self.retired.extend(old.into_iter().flat_map(Float::into_images));
         if begins && id.is_some() {
+            self.drop_kept_float(page, id);
             self.redraw_page(page);
         }
+    }
+
+    /// Its picture from the last time would stay behind at its old place.
+    fn drop_kept_float(&mut self, page: usize, id: Option<usize>) {
+        let is_it = |k: &(usize, u64, u8, markup::Kept)| k.0 == page && matches!(&k.3, markup::Kept::Float(f) if f.id == id);
+        let (gone, kept) = std::mem::take(&mut self.markup.kept).into_iter().partition(is_it);
+        self.markup.kept = kept;
+        self.retire_kept(gone);
     }
 
     /// Gives what floats back to its page.

@@ -33,17 +33,19 @@ For v0.1.2. Finished ones are ticked, and removed with the next release.
 - [x] Finding text: mark the thumbnails of pages with matches, with how many, and show where each match is as small ticks along the scroll bar
 - [x] Word and PowerPoint files with a password. The PDF that is made of one has none.
 - [x] Fonts for Word and PowerPoint files on the web: Liberation, Carlito and Caladea, fetched when the first such file is opened
-- [ ] Deleting every page leaves one empty page, rather than an error
-- [ ] Several thumbnails in a row: each row only as high as its own tallest page
-- [ ] The order of things: Move to top, Move up, Move down, Move to bottom
-- [ ] The highlighter can be wider than 100
-- [ ] Options of tools: Line and Fill to the left of the colours, corners to the right of the width, and all rows start at the left
-- [ ] What is chosen has its options in the bar at the bottom while the tool for such things is in use, and only otherwise beside it.
+- [x] Deleting every page leaves one empty page, rather than an error
+- [x] Several thumbnails in a row: each row only as high as its own tallest page
+- [x] The order of things: Move to top, Move up, Move down, Move to bottom
+- [x] The highlighter can be wider than 100
+- [x] Options of tools: Line and Fill to the left of the colours, corners to the right of the width, and all rows start at the left
+- [x] What is chosen has its options in the bar at the bottom while the tool for such things is in use, and only otherwise beside it.
   So nothing jumps while adding text boxes or shapes.
-- [ ] Text boxes grow with their text. A click makes one that is as wide as its text, up to the edge of the page, where it goes on in a new
-  line. Dragging one out, or dragging one of its sides, gives it a fixed width. This needs no setting, and which it is stays in the file.
+- [x] Text boxes grow with their text. A click makes one that is as wide as its text, up to the edge of the page, where it goes on in a new
+  line. Dragging one out, or dragging one of its sides, gives it a fixed width, and a double click on a side undoes that. This needs no setting, and which it is stays in the file.
 - [ ] The size of a page, from its menu in the sidebar: usual sizes or any other, with what is on it larger or smaller to fit, or as it is.
   Pictures become small pages, for one.
+- [x] The tool for moving also takes what was added: text boxes, shapes, drawings, pictures and comments
+- [x] After scrolling far away and back, a shape that is moved can still be seen at its old place for a while
 - [ ] The tool for moving also takes lines and shapes that are part of a page. So far it only knows text and pictures.
 - [ ] And it takes things to other pages
 - [ ] Dragging pages out of the sidebar gives a PDF of them: to the Finder, other programs, and other windows

@@ -139,7 +139,7 @@ impl Viewer {
                     let (now, usual) = (self.thumb_slot(place), self.thumb_slot(page));
                     if page >= self.sizes.len() {
                         // What comes below the pages. The place where they would go counts as one.
-                        return (0.0, (place.div_ceil(columns) as f32 - page.div_ceil(columns) as f32) * self.thumb_row());
+                        return (0.0, self.thumb_row_top(place.div_ceil(columns)) - self.thumb_row_top(page.div_ceil(columns)));
                     }
                     (now.0 - usual.0, now.1 - usual.1)
                 }
@@ -163,7 +163,7 @@ impl Viewer {
     /// The left and top of a place in the list with several in a row, whether or not there is a page for it.
     fn thumb_slot(&self, slot: usize) -> (f32, f32) {
         let columns = self.thumbs_in_row();
-        (3.0 + (slot % columns) as f32 * self.thumb_cell(), (slot / columns) as f32 * self.thumb_row())
+        (3.0 + (slot % columns) as f32 * self.thumb_cell(), self.thumb_row_top(slot / columns))
     }
 
     /// The pages that show in the list.
@@ -278,7 +278,7 @@ impl Viewer {
             // The place that the mouse is on, among those of the pages that stayed.
             let x = f32::from(self.mouse.x - self.thumb_scroll.bounds().left()) - 3.0;
             let column = ((x / self.thumb_cell()).max(0.0) as usize).min(columns - 1);
-            let slot = (y / self.thumb_row()).max(0.0) as usize * columns + column;
+            let slot = self.thumb_row_at(y) * columns + column;
             return (0..self.sizes.len()).filter(|p| !self.picked.pages.contains(p)).nth(slot).unwrap_or(self.sizes.len());
         }
         let middle = |p: usize| self.thumb_top(p) + self.thumb_high(p) / 2.0 + self.place_of(p).1;
@@ -460,6 +460,16 @@ impl Viewer {
     fn delete_these(&mut self, pages: Vec<usize>, cx: &mut Context<Self>) {
         self.finish_markup(cx);
         let Some(document) = self.document.clone().filter(|_| !pages.is_empty()) else { return };
+        if pages.len() >= document.page_count() {
+            // An empty one takes their place, as there has to be a page.
+            let ((w, h), count) = (document.page_size(0), document.page_count());
+            let empty = Document::blank(w, h).and_then(|blank| document.insert_pages(&blank, count)?.delete_pages(&pages));
+            if self.change_pages(empty, cx) {
+                self.picked.pages = BTreeSet::from([0]);
+                self.picked.anchor = 0;
+            }
+            return;
+        }
         if self.change_pages(document.delete_pages(&pages), cx) {
             // The next page is chosen, so that several can be deleted one by one.
             let next = pages[0].min(self.sizes.len() - 1);
@@ -513,7 +523,7 @@ impl Viewer {
         if columns > 1 {
             let x = f32::from(self.mouse.x - self.thumb_scroll.bounds().left()) - 3.0;
             let column = ((x / self.thumb_cell()).round().max(0.0) as usize).min(columns);
-            return ((y / self.thumb_row()).max(0.0) as usize * columns + column).min(self.sizes.len());
+            return (self.thumb_row_at(y) * columns + column).min(self.sizes.len());
         }
         let page = self.thumb_at(y);
         let middle = self.thumb_top(page) + self.thumb_high(page) / 2.0;
@@ -689,7 +699,7 @@ impl Viewer {
         if self.thumbs_in_row() > 1 {
             // Between two of a row, or before its first.
             let (x, y) = self.thumb_slot(gap);
-            let bar = div().absolute().left(px((x - 1.5).max(1.0))).top(px(y + 8.0)).w(px(3.0)).h(px(self.thumb_row() - 20.0));
+            let bar = div().absolute().left(px((x - 1.5).max(1.0))).top(px(y + 8.0)).w(px(3.0)).h(px(self.thumb_high(gap.min(self.sizes.len() - 1)) - 20.0));
             return Some(bar.rounded(px(1.5)).bg(t.accent));
         }
         Some(div().absolute().top(px(self.thumb_top(gap) + 4.0)).left(px(14.0)).right(px(14.0)).h(px(3.0)).rounded(px(1.5)).bg(t.accent))

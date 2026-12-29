@@ -65,6 +65,7 @@ fn as_annotation(c: &Chosen, shape: Shape) -> Annotation {
         author: String::new(),
         color: [0; 3],
         text_size: 0.0,
+        grows: false,
         faces: vec![],
         width: 0.0,
         opacity: 1.0,
