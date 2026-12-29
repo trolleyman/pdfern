@@ -257,7 +257,7 @@ impl Viewer {
         self.edits += 1;
         for page in &changed {
             // What is changing is not on the page while it floats.
-            if !going_on || !self.floats_on(*page) {
+            if !going_on || !self.floats_on(*page) && !self.draws_typing_on(*page) {
                 self.edited.insert(*page, self.edits);
             }
             self.markup.forget(*page);
@@ -266,6 +266,7 @@ impl Viewer {
         if !going_on {
             // What was chosen may be elsewhere now, or gone.
             self.arrange_release();
+            self.drop_text();
             self.arrange.forget();
         }
         if going_on {

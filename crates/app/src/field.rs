@@ -68,6 +68,8 @@ pub struct Placed {
     pub rows: Vec<Vec<(usize, Pixels)>>,
     /// The height of each.
     pub row: Pixels,
+    /// Where each begins and how high it is, if they are not alike.
+    pub tops: Vec<(Pixels, Pixels)>,
 }
 
 impl Placed {
@@ -78,13 +80,30 @@ impl Placed {
         (row, place.map_or(px(0.0), |p| p.1))
     }
 
+    /// The top and the height of a row.
+    fn place(&self, row: usize) -> (Pixels, Pixels) {
+        self.tops.get(row).copied().unwrap_or((self.row * row as f32, self.row))
+    }
+
     fn position(&self, index: usize) -> Point<Pixels> {
         let (row, x) = self.find(index);
-        point(x, self.row * row as f32)
+        point(x, self.place(row).0)
     }
 
     fn index(&self, at: Point<Pixels>) -> usize {
-        let row = ((at.y / self.row).max(0.0) as usize).min(self.rows.len().saturating_sub(1));
+        let last = self.rows.len().saturating_sub(1);
+        // Between two rows, the nearer one.
+        let middle = |i: usize| (self.tops[i].0 + self.tops[i].1 + self.tops[i + 1].0) / 2.0;
+        let row = if self.tops.is_empty() {
+            ((at.y / self.row).max(0.0) as usize).min(last)
+        } else {
+            (0..last.min(self.tops.len() - 1)).find(|i| at.y < middle(*i)).unwrap_or(last)
+        };
+        self.index_on(row, at)
+    }
+
+    /// The character on a row that is nearest from left to right.
+    fn index_on(&self, row: usize, at: Point<Pixels>) -> usize {
         let Some(places) = self.rows.get(row) else { return 0 };
         // The end of a row that goes on below is already on the next one.
         let goes_on = self.rows.get(row + 1).and_then(|r| r.first()).map(|p| p.0) == places.last().map(|p| p.0);
@@ -107,8 +126,8 @@ impl Placed {
             let inside = places.iter().filter(|p| (range.start..=range.end).contains(&p.0)).map(|p| p.1);
             let (from, to) = inside.fold((px(f32::MAX), px(f32::MIN)), |(a, b), x| (a.min(x), b.max(x)));
             if to > from {
-                let top = self.row * i as f32;
-                out.push(Bounds::from_corners(point(from, top), point(to, top + self.row)));
+                let (top, height) = self.place(i);
+                out.push(Bounds::from_corners(point(from, top), point(to, top + height)));
             }
         }
         out
@@ -159,7 +178,8 @@ impl Layout {
 
     fn height(&self) -> Pixels {
         if let Some(guide) = &self.guide {
-            return guide.row * guide.rows.len().max(1) as f32;
+            let (top, height) = guide.place(guide.rows.len().max(1) - 1);
+            return top + height;
         }
         self.top(self.lines.len()).max(self.row)
     }
@@ -399,6 +419,14 @@ impl Field {
     fn rows_away(&self, rows: f32) -> usize {
         let Some(layout) = self.last_layout.as_ref().filter(|_| self.multiline) else { return self.cursor_offset() };
         let from = layout.position(self.cursor_offset());
+        if let Some(guide) = self.guide.as_ref().filter(|g| !g.tops.is_empty()) {
+            let row = guide.find(self.cursor_offset()).0 as f32 + rows;
+            return match row {
+                r if r < 0.0 => 0,
+                r if r as usize >= guide.rows.len() => self.content.len(),
+                r => guide.index_on(r as usize, from).min(self.content.len()),
+            };
+        }
         let y = from.y + layout.row * (rows + 0.5);
         if y < px(0.0) {
             0
@@ -558,7 +586,8 @@ impl Field {
     pub fn marks(&self) -> (Option<Bounds<Pixels>>, Vec<Bounds<Pixels>>) {
         let Some(guide) = &self.guide else { return Default::default() };
         if self.selected_range.is_empty() {
-            return (Some(Bounds::new(guide.position(self.cursor_offset()), size(px(1.0), guide.row))), vec![]);
+            let height = guide.place(guide.find(self.cursor_offset()).0).1;
+            return (Some(Bounds::new(guide.position(self.cursor_offset()), size(px(1.0), height))), vec![]);
         }
         (None, guide.rects(self.selected_range.clone()))
     }
@@ -970,7 +999,7 @@ mod tests {
         // "ab cd" broken after the space, then a line break and "e".
         let row = |places: &[(usize, f32)]| places.iter().map(|p| (p.0, px(p.1))).collect::<Vec<_>>();
         let rows = vec![row(&[(0, 0.0), (1, 10.0), (2, 20.0), (3, 30.0)]), row(&[(3, 0.0), (4, 10.0), (5, 20.0)]), row(&[(6, 0.0), (7, 10.0)])];
-        let guide = Placed { rows, row: px(12.0) };
+        let guide = Placed { rows, row: px(12.0), tops: vec![] };
         assert_eq!(guide.position(3), point(px(0.0), px(12.0)), "the break belongs to the next row");
         assert_eq!(guide.position(5), point(px(20.0), px(12.0)));
         assert_eq!(guide.index(point(px(99.0), px(2.0))), 2, "stays on its row");
@@ -980,8 +1009,8 @@ mod tests {
         assert_eq!(guide.rects(1..4).len(), 2);
         assert_eq!([guide.edge(1, false), guide.edge(1, true), guide.edge(4, false), guide.edge(4, true)], [0, 2, 3, 5]);
         // From right to left.
-        let back = Placed { rows: vec![row(&[(0, 20.0), (2, 10.0), (4, 0.0)])], row: px(12.0) };
+        let back = Placed { rows: vec![row(&[(0, 20.0), (2, 10.0), (4, 0.0)])], row: px(12.0), tops: vec![] };
         assert_eq!([back.edge(2, false), back.edge(2, true)], [0, 4]);
-        assert_eq!(Placed { rows: vec![], row: px(12.0) }.index(point(px(4.0), px(4.0))), 0);
+        assert_eq!(Placed { rows: vec![], row: px(12.0), tops: vec![] }.index(point(px(4.0), px(4.0))), 0);
     }
 }

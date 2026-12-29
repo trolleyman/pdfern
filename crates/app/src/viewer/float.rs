@@ -81,7 +81,7 @@ fn looks_same(a: &Annotation, b: &Annotation) -> bool {
 }
 
 /// The part of a page that something covers, in pixels, and whether an edge of the page cuts it off.
-fn area_of(rect: [f32; 4], page: (f32, f32), scale: f32) -> ([u32; 4], bool) {
+pub(super) fn area_of(rect: [f32; 4], page: (f32, f32), scale: f32) -> ([u32; 4], bool) {
     let side = |from: f32, to: f32, whole: f32| {
         let whole = (whole * scale).round();
         let (a, b) = ((from * scale).floor() - 1.0, (to * scale).ceil() + 1.0);

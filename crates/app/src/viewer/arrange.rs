@@ -89,26 +89,23 @@ impl Viewer {
         self.arrange.items.entry(page).or_insert_with(|| document.items(page).ok().map(Arc::new)).clone()
     }
 
-    /// What is under a point: the smallest thing, as pictures and areas are often behind text. A line of text, or all of its paragraph.
-    fn item_at(&mut self, page: usize, at: Spot, line: bool) -> Option<Chosen> {
+    /// What is under a point: the smallest thing, as pictures and areas are often behind text.
+    fn item_at(&mut self, page: usize, at: Spot) -> Option<Chosen> {
         let items = self.items(page)?;
         let area = |r: [f32; 4]| (r[2] - r[0]) * (r[3] - r[1]);
         let near = 3.0 / self.zoom;
         let is_at = |i: &pdfrond_pdf::Item| if i.kind == ItemKind::Shape { i.is_at(at, near) } else { holds(i.rect, at) && i.is_at(at, 1.0) };
         let under = items.list.iter().filter(|i| is_at(i));
         let item = under.min_by(|a, b| area(a.rect).total_cmp(&area(b.rect)))?;
-        if line
-            && item.kind == ItemKind::Text
-            && let Some((rect, steps)) = item.lines.iter().find(|l| holds(l.0, at))
-        {
-            return Some(Chosen { page, kind: item.kind, rect: *rect, shape: Shape::new(*rect), steps: steps.clone(), text: String::new() });
-        }
         let steps = item.lines.iter().flat_map(|l| l.1.iter().copied()).collect();
         Some(Chosen { page, kind: item.kind, rect: item.rect, shape: item.shape, steps, text: item.text.clone() })
     }
 
-    pub(super) fn arrange_down(&mut self, page: usize, at: Spot, clicks: usize, cx: &mut Context<Self>) {
+    pub(super) fn arrange_down(&mut self, page: usize, at: Spot, clicks: usize, window: &mut Window, cx: &mut Context<Self>) {
         (self.arrange.now, self.arrange.away) = (None, None);
+        if clicks == 2 && self.type_over(page, at, window, cx) {
+            return self.cursor_to_mouse(window, cx);
+        }
         if let Some(chosen) = self.arrange.chosen.clone().filter(|c| clicks == 1 && c.kind != ItemKind::Text) {
             let a = as_annotation(&chosen, chosen.shape);
             let held = self.held_part(chosen.page, &a);
@@ -118,7 +115,7 @@ impl Viewer {
                 return;
             }
         }
-        self.arrange.chosen = self.item_at(page, at, clicks == 2);
+        self.arrange.chosen = self.item_at(page, at);
         if self.arrange.chosen.is_some() {
             self.arrange.action = Some(Action::Move(at));
             self.drag = Some(Drag::Markup);
@@ -274,17 +271,20 @@ impl Viewer {
 
     pub(super) fn arrange_cursor(&mut self) -> CursorStyle {
         let (page, x, y) = self.point_on_page(self.mouse);
-        if self.item_at(page, (x, y), false).is_some() { CursorStyle::OpenHand } else { CursorStyle::Arrow }
+        if self.is_typing_over() {
+            return if self.is_mouse_over_text() { CursorStyle::IBeam } else { CursorStyle::Arrow };
+        }
+        if self.item_at(page, (x, y)).is_some() { CursorStyle::OpenHand } else { CursorStyle::Arrow }
     }
 
     pub(super) fn draw_arranging(&mut self, page: usize, t: Theme) -> Vec<AnyElement> {
-        if !self.is_arranging() {
+        if !self.is_arranging() || self.is_typing_over() {
             return vec![];
         }
         let mut out = vec![];
         if self.arrange.action.is_none() {
             let (on, x, y) = self.point_on_page(self.mouse);
-            let hover = if on == page { self.item_at(page, (x, y), false) } else { None };
+            let hover = if on == page { self.item_at(page, (x, y)) } else { None };
             if let Some(hover) = hover.filter(|h| self.arrange.chosen.as_ref().is_none_or(|c| middle(c.rect) != middle(h.rect))) {
                 let zoom = self.zoom;
                 let corners = hover.shape.corners().map(|p| (p.0 * zoom, p.1 * zoom));

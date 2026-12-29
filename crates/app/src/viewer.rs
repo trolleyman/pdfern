@@ -6,6 +6,7 @@ mod color;
 #[cfg(target_os = "macos")]
 mod drag_out;
 mod edit;
+mod edit_text;
 mod float;
 mod forms;
 mod group;
@@ -361,6 +362,7 @@ pub struct Viewer {
     glide: pages::Glide,
     coast: Coast,
     arrange: arrange::Arrange,
+    typed: edit_text::Typed,
     certifying: Option<certificate::Certifying>,
     /// The certificate signatures of the document.
     signed: Vec<certificate::Signed>,
@@ -525,6 +527,7 @@ impl Viewer {
             glide: Default::default(),
             coast: Default::default(),
             arrange: Default::default(),
+            typed: Default::default(),
             certifying: None,
             signed: vec![],
             recognition: None,
@@ -2245,6 +2248,7 @@ impl Viewer {
         let above = self.float.as_ref().filter(|_| self.floats_on(page)).and_then(|f| f.draw_above(zoom, pixels));
         let mut markup = self.draw_markup(page, t);
         markup.extend(self.draw_arranging(page, t));
+        markup.extend(self.draw_typing_over(page));
         markup.extend(self.draw_group(page, t));
         markup.extend(self.draw_certifying(page, t));
         let fields = self.draw_fields(page);
@@ -3069,9 +3073,9 @@ impl Viewer {
         });
         // The search field is not inside the pages, whose keys would get in the way of typing.
         // The same goes for text on a page.
-        let typing = self.draw_typing(t, cx);
+        let typing = self.draw_typing(t, cx).or_else(|| self.draw_text_field());
         let form_menu = self.draw_form_menu(t, cx);
-        let card = self.card(t, cx).or_else(|| self.arrange_card(t, cx)).or_else(|| self.group_card(t, cx));
+        let card = self.card(t, cx).or_else(|| self.text_card(t, cx)).or_else(|| self.arrange_card(t, cx)).or_else(|| self.group_card(t, cx));
         let tools = (self.markup.open && self.document.is_some()).then(|| self.tools(t, cx));
         div()
             .relative()
@@ -3135,6 +3139,7 @@ impl Render for Viewer {
         }
         self.autoscroll(window);
         self.update_float(window);
+        self.update_text(cx);
         self.request(cx);
         self.evict(window);
         Bench::tick(self, window, cx);
