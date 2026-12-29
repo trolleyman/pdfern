@@ -3,7 +3,7 @@
 use crate::annotate::{Kind, Rgb, apply, bounds, compressed, corners, fraction};
 use crate::content::{Item, ItemKind, Items, refused, union, write_matrix};
 use crate::font::Font;
-use crate::interpret::{Look, StepKind};
+use crate::interpret::{Look, Step, StepKind};
 use crate::object::{Dict, Object, Stream};
 use crate::stand_in::{Class, StandIn, Style, top};
 use crate::{Document, Error};
@@ -92,7 +92,8 @@ impl Cell {
             return !next.is_space();
         }
         let closes = "\u{3001}\u{3002}\u{FF0C}\u{FF0E}\u{FF09}\u{300D}\u{300F}\u{3011}".contains(first);
-        matches!(last, '-' | '\u{2010}' | '\u{2013}' | '\u{2014}') && first.is_alphabetic() || (is_east_asian(last) || is_east_asian(first)) && !closes && !next.is_space()
+        let dash = matches!(last, '-' | '\u{2010}' | '\u{2013}' | '\u{2014}') && first.is_alphabetic();
+        dash || (is_east_asian(last) || is_east_asian(first)) && !closes && !next.is_space()
     }
 }
 
@@ -294,7 +295,8 @@ impl Document {
         let texts = items.list.iter().filter(|i| i.kind == ItemKind::Text && holds(&i.rect));
         // One whose line is there comes before one that is only around.
         let on_line = |i: &Item| i.lines.iter().any(|l| holds(&l.0));
-        if let Some(item) = texts.min_by(|a, b| (!on_line(a), area(a.rect)).partial_cmp(&(!on_line(b), area(b.rect))).unwrap_or(std::cmp::Ordering::Equal)) {
+        let nearest = texts.min_by(|a, b| on_line(b).cmp(&on_line(a)).then(area(a.rect).total_cmp(&area(b.rect))));
+        if let Some(item) = nearest {
             let line = item.lines.iter().position(|l| holds(&l.0)).unwrap_or(0);
             return Passage::new(self, page, items.clone(), item, (line, at), resources, levels).map(Some);
         }
@@ -316,7 +318,7 @@ impl Document {
             return Ok(None);
         }
         if items.is_unseen_at(at) {
-            return Err(say("it is part of a picture"));
+            return Err(say("it is an invisible text layer over a scanned image"));
         }
         Ok(None)
     }
@@ -330,10 +332,18 @@ impl Document {
 }
 
 impl Passage {
-    fn new(document: &Document, page: usize, items: Arc<Items>, item: &Item, (line, at): (usize, (f32, f32)), resources: Dict, levels: Vec<Level>) -> Result<Passage, Error> {
+    fn new(
+        document: &Document,
+        page: usize,
+        items: Arc<Items>,
+        item: &Item,
+        (line, at): (usize, (f32, f32)),
+        resources: Dict,
+        levels: Vec<Level>,
+    ) -> Result<Passage, Error> {
         let first = *item.lines.get(line).and_then(|l| l.1.first()).ok_or_else(refused)?;
         let (ctm, tm, _, look) = show(&items, first).ok_or_else(refused)?;
-        let (along, ..) = direction(ctm, tm, look).ok_or_else(|| say("it is mirrored"))?;
+        let (along, ..) = direction(ctm, tm, look).ok_or_else(|| say("mirrored text is not supported"))?;
         // The start of the text is the origin.
         let origin = apply(ctm.pre_concat(tm), (0.0, 0.0));
         let frame = Transform::from_row(along.0, along.1, -along.1, along.0, origin.0, origin.1);
@@ -366,11 +376,11 @@ impl Passage {
         }
         let text = all.iter().flatten().map(|l| l.text.as_str()).collect::<String>();
         if text.chars().any(is_right_to_left) {
-            return Err(say("it is written from right to left"));
+            return Err(say("right-to-left text is not supported yet"));
         }
         let unknown = text.chars().filter(|c| *c == '\u{FFFD}').count();
         if unknown * 2 > text.chars().count() {
-            return Err(say("the file does not say which letters these are"));
+            return Err(say("its font has no Unicode mapping"));
         }
 
         // A line of the column beside it can have got joined to one of these.
@@ -381,7 +391,9 @@ impl Passage {
             if all.len() < 3 || ends[i] < usual + 4.0 * all[i][0].size {
                 continue;
             }
-            let cut = all[i].windows(2).position(|w| w[1].step != w[0].step && w[1].x - w[0].x - w[0].width > 0.7 * w[0].size && w[1].x > usual - w[0].size);
+            let gap = |w: &[Letter]| w[1].x - w[0].x - w[0].width;
+            let is_cut = |w: &[Letter]| w[1].step != w[0].step && gap(w) > 0.7 * w[0].size && w[1].x > usual - w[0].size;
+            let cut = all[i].windows(2).position(is_cut);
             let Some(cut) = cut else { continue };
             let beside = all[i].split_off(cut + 1);
             if i == chosen && x > beside[0].x - 0.3 * beside[0].size {
@@ -489,7 +501,21 @@ impl Passage {
                     if gap > GAP * last.size.min(letter.size) && !last.is_space() && !letter.text.trim().is_empty() {
                         let (x, size, step, dy) = (last.x + last.width, last.size, last.step, last.dy);
                         let id = self.original.len();
-                        let space = Cell { text: " ".into(), id, step, line: at, ink: Ink::None, width: gap, kern: 0.0, x, dy, size, changed: Changed::default(), divides: false, wide: false };
+                        let space = Cell {
+                            text: " ".into(),
+                            id,
+                            step,
+                            line: at,
+                            ink: Ink::None,
+                            changed: Changed::default(),
+                            width: gap,
+                            kern: 0.0,
+                            x,
+                            dy,
+                            size,
+                            divides: false,
+                            wide: false,
+                        };
                         self.original.push(space);
                     } else {
                         last.kern = gap;
@@ -613,7 +639,8 @@ impl Passage {
             let word = text.split(' ').next().unwrap_or_default();
             let first = word.chars().next().unwrap_or(' ');
             let marks = "\u{2022}\u{25E6}\u{25AA}\u{2023}\u{00B7}\u{25CF}\u{25A0}\u{F0B7}*-\u{2013}";
-            text.contains(' ') && (word.chars().count() == 1 && marks.contains(first) || word.len() < 5 && word.ends_with(['.', ')']) && first.is_ascii_digit())
+            let number = word.len() < 5 && word.ends_with(['.', ')']) && first.is_ascii_digit();
+            text.contains(' ') && (word.chars().count() == 1 && marks.contains(first) || number)
         };
         let mut starts = true;
         for i in 0..count.saturating_sub(1) {
@@ -696,7 +723,8 @@ impl Passage {
         if std::mem::replace(&mut self.divided, true) {
             return;
         }
-        let letters = |cells: &mut dyn Iterator<Item = &Cell>| cells.take_while(|c| c.text.chars().all(char::is_alphabetic)).map(|c| c.text.clone()).collect::<Vec<_>>();
+        let is_letter = |c: &&Cell| c.text.chars().all(char::is_alphabetic);
+        let letters = |cells: &mut dyn Iterator<Item = &Cell>| -> Vec<String> { cells.take_while(is_letter).map(|c| c.text.clone()).collect() };
         let mut found: Vec<(usize, String, String)> = vec![];
         for line in &self.lines {
             let at = line.cells.end - 1;
@@ -1166,7 +1194,11 @@ impl Passage {
 
     /// Where the word that starts at a cell ends.
     fn word_end(&self, at: usize) -> usize {
-        (at + 1..self.cells.len()).find(|i| self.cells[i - 1].can_break(&self.cells[*i]) || self.cells[*i].is_break() || self.cells[*i].is_space()).unwrap_or(self.cells.len())
+        let ends = |i: &usize| {
+            let cell = &self.cells[*i];
+            cell.is_break() || cell.is_space() || self.cells[i - 1].can_break(cell)
+        };
+        (at + 1..self.cells.len()).find(ends).unwrap_or(self.cells.len())
     }
 
     /// The end of the row that starts at a cell.
@@ -1318,7 +1350,8 @@ impl Passage {
                 };
                 let spaces: f32 = (at..last).filter(|i| self.cells[*i].stretches()).map(|i| self.advance(i)).sum();
                 let more = self.right - left - long;
-                let stretch = if self.align == Align::Justified && spaces > 0.0 && (!ends || more < 0.0) { (1.0 + more / spaces).clamp(0.5, 5.0) } else { 1.0 };
+                let stretches = self.align == Align::Justified && spaces > 0.0 && (!ends || more < 0.0);
+                let stretch = if stretches { (1.0 + more / spaces).clamp(0.5, 5.0) } else { 1.0 };
                 let mut x = left;
                 for i in at..end {
                     places[i] = x;
@@ -1409,7 +1442,8 @@ impl Passage {
                 let [l, t, r, b] = bounds(corners(*part).map(|p| self.to_local(p)));
                 let middle = (t + b) / 2.0;
                 let Some(line) = self.lines.iter().find(|n| middle > n.y - 0.9 * n.size && middle < n.y + 0.3 * n.size) else { continue };
-                let below = self.original[line.cells.clone()].iter().filter(|c| !c.is_break() && !c.is_space() && c.x + c.width / 2.0 > l && c.x + c.width / 2.0 < r);
+                let is_below = |c: &&Cell| !c.is_break() && !c.is_space() && (l..r).contains(&(c.x + c.width / 2.0));
+                let below = self.original[line.cells.clone()].iter().filter(is_below);
                 for c in below {
                     let (from, to) = letters.unwrap_or((c.id, c.id));
                     letters = Some((from.min(c.id), to.max(c.id)));
@@ -1435,7 +1469,8 @@ impl Passage {
         if let (Some(from), Some(to)) = (from, to) {
             moved |= to - from != held.letters.1 - held.letters.0;
             for row in &self.rows {
-                let mut cells = (row.cells.start.max(from)..row.cells.end.min(to + 1)).filter(|i| !self.cells[*i].is_break() && !self.cells[*i].is_space());
+                let part = row.cells.start.max(from)..row.cells.end.min(to + 1);
+                let mut cells = part.filter(|i| !self.cells[*i].is_break() && !self.cells[*i].is_space());
                 let Some(first) = cells.next() else { continue };
                 let last = cells.next_back().unwrap_or(first);
                 let is_moved = |i: usize| {
@@ -1478,7 +1513,7 @@ impl Passage {
         let wanted: Vec<usize> = self.cells.iter().filter_map(|c| if let Ink::Other(n, _) = c.ink { Some(n) } else { None }).collect();
         for n in wanted {
             if !names.contains_key(&n) {
-                let name = self.others[n].add(&document.file, &mut fonts, &mut objects).ok_or_else(|| say("no font fits this text"))?;
+                let name = self.others[n].add(&document.file, &mut fonts, &mut objects).ok_or_else(|| say("no suitable font is available"))?;
                 names.insert(n, name);
             }
         }
@@ -1591,7 +1626,14 @@ impl Passage {
     }
 
     /// An operator that draws these cells, and leaves everything after it as it was.
-    fn drawn(&self, step: usize, cells: &[(usize, f32, f32)], by: Option<(f32, f32)>, off: (f32, f32), names: &HashMap<usize, Arc<str>>) -> Result<Vec<u8>, Error> {
+    fn drawn(
+        &self,
+        step: usize,
+        cells: &[(usize, f32, f32)],
+        by: Option<(f32, f32)>,
+        off: (f32, f32),
+        names: &HashMap<usize, Arc<str>>,
+    ) -> Result<Vec<u8>, Error> {
         let StepKind::Show { ctm, tm, quoted, line, long, look: Some(look), mode, .. } = &self.items.steps[step].kind else { return Err(refused()) };
         let (_, unit, _) = direction(*ctm, *tm, look).ok_or_else(refused)?;
         let back = ctm.invert().ok_or_else(refused)?;
@@ -1616,7 +1658,8 @@ impl Passage {
         }
         // The line goes on from where it was, also if text follows without a new place.
         out.extend(format!("\n{} Tm", write_matrix(*line)).bytes());
-        let follows = self.items.steps[step + 1..].iter().find(|s| matches!(s.kind, StepKind::Show { .. } | StepKind::Place { .. } | StepKind::Begin | StepKind::End));
+        let places = |s: &&Step| matches!(s.kind, StepKind::Show { .. } | StepKind::Place { .. } | StepKind::Begin | StepKind::End);
+        let follows = self.items.steps[step + 1..].iter().find(places);
         if follows.is_some_and(|s| matches!(s.kind, StepKind::Show { quoted: None, .. })) {
             let from = line.invert().map_or(0.0, |t| t.pre_concat(*tm).tx);
             let far = from + long;
@@ -1629,7 +1672,16 @@ impl Passage {
     }
 
     #[expect(clippy::too_many_arguments)]
-    fn draw_cells(&self, out: &mut Vec<u8>, look: &Look, mode: i64, unit: f32, cells: &[(usize, f32, f32)], place: &dyn Fn(f32, f32) -> String, names: &HashMap<usize, Arc<str>>) -> Result<(), Error> {
+    fn draw_cells(
+        &self,
+        out: &mut Vec<u8>,
+        look: &Look,
+        mode: i64,
+        unit: f32,
+        cells: &[(usize, f32, f32)],
+        place: &dyn Fn(f32, f32) -> String,
+        names: &HashMap<usize, Arc<str>>,
+    ) -> Result<(), Error> {
         let own = (None, look.size);
         let mut font: (Option<usize>, f32) = own;
         let mut color: Option<Rgb> = None;
@@ -1835,14 +1887,14 @@ fn letters(items: &Items, steps: &[usize], back: Transform, along: (f32, f32)) -
         let StepKind::Show { mode, .. } = &items.steps[*step].kind else { return Err(refused()) };
         let (ctm, tm, glyphs, look) = show(items, *step).ok_or_else(refused)?;
         if *mode > 2 {
-            return Err(say("it cuts out a picture"));
+            return Err(say("it is used as a clipping path"));
         }
         if look.font.is_vertical() {
-            return Err(say("it is written from top to bottom"));
+            return Err(say("vertical text is not supported yet"));
         }
-        let (way, unit, size) = direction(ctm, tm, look).ok_or_else(|| say("it is mirrored"))?;
+        let (way, unit, size) = direction(ctm, tm, look).ok_or_else(|| say("mirrored text is not supported"))?;
         if way.0 * along.0 + way.1 * along.1 < 0.9998 {
-            return Err(say("its parts are turned in different ways"));
+            return Err(say("text with mixed rotation is not supported"));
         }
         let from = apply(back, apply(ctm.pre_concat(tm), (0.0, 0.0)));
         let before = out.iter().map(|l| l.x + l.width).fold(f32::MIN, f32::max);
@@ -1870,7 +1922,8 @@ mod tests {
     use crate::annotate::{Mark, New};
 
     /// Three lines of a paragraph that is 200 points wide, text in a form, and a line with a font that only has some letters.
-    const CONTENT: &str = "BT /F 10 Tf 12 TL 20 170 Td [(The first line of a paragraph ) -20 (that goes on)] TJ T* (below this and has a third line of text) Tj T*\n\
+    const CONTENT: &str = "BT /F 10 Tf 12 TL 20 170 Td [(The first line of a paragraph ) -20 (that goes on)] TJ T*\n\
+        (below this and has a third line of text) Tj T*\n\
         (with some more.) Tj ET\n\
         BT /F 10 Tf 1 0 0 1 20 100 Tm (Left ) Tj (of it) Tj 1 0 0 rg (Red) Tj ET\n\
         BT /G 10 Tf 1 0 0 1 20 80 Tm (abc) Tj ET\n\

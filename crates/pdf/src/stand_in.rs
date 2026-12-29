@@ -277,7 +277,10 @@ fn embedded(file: &File, font: &Installed, glyphs: &[(char, u32)]) -> Option<Vec
     let tag: String = (0..6).map(|i| (b'A' + (number / 26u32.pow(i) % 26) as u8) as char).collect();
     let full = format!("{tag}+{full}");
 
-    let mut map = String::from("/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /Adobe-Identity-UCS def /CMapType 2 def\n1 begincodespacerange <0000> <FFFF> endcodespacerange\n");
+    let mut map = String::from(
+        "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /Adobe-Identity-UCS def /CMapType 2 def\n\
+         1 begincodespacerange <0000> <FFFF> endcodespacerange\n",
+    );
     for (part, chunk) in glyphs.chunks(100).enumerate() {
         let _ = writeln!(map, "{} beginbfchar", chunk.len());
         for (i, (c, _)) in chunk.iter().enumerate() {

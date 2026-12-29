@@ -231,9 +231,9 @@ impl Viewer {
         let borrowed = !edit.passage.borrowed().is_empty() && !std::mem::replace(&mut edit.told.0, true);
         let lacking = edit.passage.lacking().last().copied().filter(|_| !std::mem::replace(&mut edit.told.1, true));
         let note: Option<SharedString> = if let Some(c) = lacking {
-            Some(format!("There is no font for \u{201C}{c}\u{201D} here, so the page shows a question mark").into())
+            Some(format!("No font available for \u{201C}{c}\u{201D}, so it shows as a question mark").into())
         } else {
-            borrowed.then(|| "Some letters come from a similar font, as the one in the file does not have them".into())
+            borrowed.then(|| "Some characters use a substitute font, as the embedded font does not include them".into())
         };
         if let Some(note) = note {
             edit.note = Some(note.clone());
