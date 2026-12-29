@@ -56,8 +56,9 @@ For v0.1.2. Finished ones are ticked, and removed with the next release.
 - [x] Pasting with the keyboard on the web does not ask for permission
 - [x] The keys in tooltips and menus have the symbols of a Mac there, also on the web
 - [ ] Dragging pages out of the sidebar gives a PDF of them: to the Finder, other programs, and other windows
-- [ ] Spelling in text boxes: words that may be wrong are underlined, with suggestions. macOS has a checker that apps can ask. Linux, Windows
-  and the web need a dictionary that comes along, which has to be small and freely licensed.
+- [x] Spelling in text boxes on macOS: words that may be wrong are underlined, with suggestions on a right click
+- [ ] Spelling elsewhere. Linux and the web: the `spellbook` crate with SCOWL's dictionaries for British and American English, about 190 KB each
+  and free to use. The web fetches one with the first text box. Windows: its own `ISpellChecker`, which needs no dictionary.
 - [ ] v0.1.2 with everything above. New screenshots are needed in `docs` and on the website, as the toolbar changed.
 - [ ] Signing the installers: SignPath for Windows and an Apple developer account, both of which need the owner of the project
 - [ ] Rename the local folder to `pdfrond`, where it still has its old name
