@@ -1103,6 +1103,17 @@ impl Viewer {
         let read = cx.read_from_clipboard_async();
         cx.spawn(async move |this, cx| {
             let Ok(Some(item)) = read.await else { return };
+            let _ = this.update(cx, |this, cx| this.pasted(item, cx));
+        })
+        .detach();
+    }
+
+    /// Takes what comes from the clipboard: pages, or a picture.
+    pub fn pasted(&mut self, item: ClipboardItem, cx: &mut Context<Self>) {
+        if self.document.is_none() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
             let text = item.text();
             let pages = this.update(cx, |this, cx| {
                 let copied = cx.try_global::<pages::Copied>().filter(|c| Some(&c.text) == text.as_ref()).map(|c| c.document.clone());

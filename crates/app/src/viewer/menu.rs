@@ -333,7 +333,7 @@ impl Viewer {
                     .when(columns_of(&*entry.action) == Some(self.columns), |d| {
                         d.child(svg().path("check").size(px(16.0)).flex_none().text_color(t.accent))
                     })
-                    .children(shortcut(&*entry.action, cx).filter(|_| !small).map(|keys| div().pl_4().flex_none().text_color(t.faint).child(keys)))
+                    .children(shortcut(&*entry.action, cx).filter(|_| !small).map(|keys| crate::style::keys(&keys, t.faint.into(), cx).pl_4().flex_none()))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(Some(entry)) = menus().get(menu).and_then(|m| m.1.get(i)) {
                             this.use_entry(entry, window, cx);

@@ -63,8 +63,11 @@ pub fn keys(cx: &App) -> Vec<KeyBinding> {
         "left" ScrollLeft, "right" ScrollRight, "pageup" PageUp, "pagedown" PageDown, "shift-space" PageUp,
         "space" PageDown, "home" Home, "end" End, "secondary-home" FirstPage, "secondary-end" LastPage,
         "escape" Dismiss, "alt-left" Back, "alt-right" Forward, "secondary-z" Undo, "secondary-shift-z" Redo, "secondary-y" Redo, "enter" Confirm,
-        "secondary-u" Underline, "secondary-v" PastePicture, "delete" Remove, "backspace" Remove,
+        "secondary-u" Underline, "delete" Remove, "backspace" Remove,
     ]);
+    // A browser asks before it shows the clipboard, unless it does the pasting itself. See `platform::on_paste`.
+    #[cfg(not(target_family = "wasm"))]
+    keys.extend(bind![Some("Pages"), "secondary-v" PastePicture]);
     // On a Mac, Cmd+H hides the app, or the browser.
     let highlight = if Modifiers::secondary_key(cx).platform { "ctrl-cmd-h" } else { "ctrl-h" };
     keys.push(bind(highlight, Box::new(Highlight), Some("Pages"), cx));
@@ -1522,6 +1525,20 @@ impl Viewer {
         canvas(|_, _, _| (), paint).absolute()
     }
 
+    /// What the browser pasted. Fields get it from GPUI.
+    #[cfg(target_family = "wasm")]
+    pub fn pasted_on_page(&mut self, text: String, picture: Vec<u8>, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.is_focused(window) {
+            return;
+        }
+        let mut entries = vec![ClipboardEntry::String(ClipboardString::new(text))];
+        if !picture.is_empty() {
+            // Its kind is found out from what is in it.
+            entries.push(ClipboardEntry::Image(Image::from_bytes(ImageFormat::Png, picture)));
+        }
+        self.pasted(ClipboardItem { entries }, cx);
+    }
+
     /// Opens a file dropped anywhere on the window. GPUI's own `on_drop` ignores files if the last input was a key.
     fn catch_drop(cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity();
@@ -2834,7 +2851,7 @@ impl Viewer {
             .flex_col()
             .items_center()
             .justify_center()
-            .gap_4()
+            .gap_2()
             .child(
                 div()
                     .flex()

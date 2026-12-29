@@ -639,6 +639,7 @@ impl Viewer {
         .detach();
     }
 
+    #[cfg(not(target_family = "wasm"))]
     pub(super) fn insert(&mut self, file: Chosen, at: usize, cx: &mut Context<Self>) {
         self.insert_all(vec![file], at, cx);
     }

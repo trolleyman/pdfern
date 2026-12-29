@@ -72,7 +72,8 @@ macro_rules! icons {
 }
 icons![
     "sidebar", "open", "search", "scan", "arrange", "print", "plus", "minus", "up", "down", "menu", "certificate", "copy", "select-all", "page", "licence", "source", "page-before", "page-after", "rotate-left", "left", "right", "info", "close", "width", "minimize", "maximize", "restore", "settings", "save", "save-as",
-    "undo", "redo", "rotate", "markup", "highlight", "underline", "strike", "comment", "text", "pen", "picture", "sign", "crop", "delete", "layers", "shapes", "select", "box", "oval", "triangle", "line", "arrow", "fit-page", "columns-1", "columns-2", "columns-3", "columns-4", "check", "two-windows", "page-add"];
+    "undo", "redo", "rotate", "markup", "highlight", "underline", "strike", "comment", "text", "pen", "picture", "sign", "crop", "delete", "layers", "shapes", "select", "box", "oval", "triangle", "line", "arrow", "fit-page", "columns-1", "columns-2", "columns-3", "columns-4", "check", "two-windows", "page-add",
+    "key-command", "key-shift", "key-option", "key-control", "key-enter", "key-erase", "key-left", "key-right"];
 
 #[cfg(test)]
 pub fn has_icon(name: &str) -> bool {
@@ -99,28 +100,50 @@ fn split_keys(text: &str) -> (&str, Vec<&str>) {
     keys().unwrap_or((text, vec![]))
 }
 
-/// What is on the keys of a Mac.
-fn on_key(key: &str) -> String {
-    let symbol = match key {
-        _ if !cfg!(target_os = "macos") => key,
-        "Cmd" => "\u{2318}",
-        "Shift" => "\u{21e7}",
-        "Alt" | "Option" => "\u{2325}",
-        "Ctrl" => "\u{2303}",
-        "Enter" => "\u{21a9}",
-        "Escape" => "esc",
-        "Delete" => "\u{232b}",
-        "Left" => "\u{2190}",
-        "Right" => "\u{2192}",
-        other => other,
+/// What is on a key. Those of a Mac have symbols, which are icons here, as many fonts do not have them.
+fn on_key(key: &str, mac: bool, color: Hsla) -> AnyElement {
+    let icon = match key {
+        _ if !mac => None,
+        "Cmd" => Some("key-command"),
+        "Shift" => Some("key-shift"),
+        "Alt" | "Option" => Some("key-option"),
+        "Ctrl" => Some("key-control"),
+        "Enter" => Some("key-enter"),
+        "Delete" => Some("key-erase"),
+        "Left" => Some("key-left"),
+        "Right" => Some("key-right"),
+        _ => None,
     };
-    symbol.to_string()
+    match icon {
+        Some(icon) => svg().path(icon).size(px(13.0)).text_color(color).into_any_element(),
+        None => div().child(if mac && key == "Escape" { "esc".to_string() } else { key.to_string() }).into_any_element(),
+    }
+}
+
+/// The order in which a Mac shows them.
+fn in_order(mut keys: Vec<&str>, mac: bool) -> Vec<&str> {
+    if mac {
+        keys.sort_by_key(|k| ["Ctrl", "Alt", "Option", "Shift", "Cmd"].iter().position(|o| o == k).unwrap_or(9));
+    }
+    keys
+}
+
+/// The keys of a menu entry, such as `Ctrl+S`. On a Mac there is nothing between them.
+pub fn keys(text: &str, color: Hsla, cx: &App) -> Div {
+    let whole = format!(" ({text})");
+    let keys = split_keys(&whole).1;
+    if !Modifiers::secondary_key(cx).platform || keys.is_empty() {
+        return div().text_color(color).child(text.to_string());
+    }
+    div().flex().items_center().gap(px(2.0)).text_color(color).children(in_order(keys, true).into_iter().map(|key| on_key(key, true, color)))
 }
 
 impl Render for Tip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::of(window, cx);
+        let mac = Modifiers::secondary_key(cx).platform;
         let (name, keys) = split_keys(&self.0);
+        let keys = in_order(keys, mac);
         let cap = |key: &str| {
             div()
                 .min_w(px(18.0))
@@ -137,7 +160,7 @@ impl Render for Tip {
                 .border_color(t.line)
                 .text_size(px(11.0))
                 .line_height(px(14.0))
-                .child(on_key(key))
+                .child(on_key(key, mac, t.text.into()))
         };
         let keys = (!keys.is_empty()).then(|| div().flex().items_center().gap(px(3.0)).children(keys.into_iter().map(cap)));
         div().pt_1().child(

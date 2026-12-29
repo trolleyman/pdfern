@@ -458,6 +458,15 @@ mod web {
             listen("pointerup", up);
             listen("pointercancel", up);
         }
+        // With Cmd+V or Ctrl+V. The browser lets the page have the clipboard then, without asking the user.
+        export function on_pasted(callback) {
+            addEventListener("paste", async (event) => {
+                const text = event.clipboardData?.getData("text/plain") ?? "";
+                const item = [...(event.clipboardData?.items ?? [])].find((i) => i.kind === "file" && i.type.startsWith("image/"));
+                const file = item?.getAsFile();
+                callback(text, file ? new Uint8Array(await file.arrayBuffer()) : new Uint8Array());
+            }, true);
+        }
         export function on_file_drop(callback) {
             addEventListener("drop", async (event) => {
                 const file = event.dataTransfer?.files[0];
@@ -476,6 +485,7 @@ mod web {
         /// Whether the browser should ask before leaving the page.
         pub fn set_unsaved(unsaved: bool);
         fn on_file_drop(callback: &Closure<dyn FnMut(String, Vec<u8>)>);
+        fn on_pasted(callback: &Closure<dyn FnMut(String, Vec<u8>)>);
         #[wasm_bindgen(js_name = on_two_fingers)]
         fn listen_to_two_fingers(callback: &Closure<dyn FnMut(f32, f32, f32, f32, f32)>);
     }
@@ -536,6 +546,13 @@ mod web {
     pub fn on_two_fingers(f: impl FnMut(f32, f32, f32, f32, f32) + 'static) {
         let closure = Closure::new(f);
         listen_to_two_fingers(&closure);
+        closure.forget();
+    }
+
+    /// Calls `f` for whatever is pasted: its text, and a picture. Either can be empty.
+    pub fn on_paste(f: impl FnMut(String, Vec<u8>) + 'static) {
+        let closure = Closure::new(f);
+        on_pasted(&closure);
         closure.forget();
     }
 

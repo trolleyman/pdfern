@@ -21,13 +21,18 @@ pub fn keys(cx: &App) -> Vec<KeyBinding> {
     macro_rules! bind {
         ($($key:literal $action:ident),* $(,)?) => { vec![$(bind($key, Box::new($action), Some("Field"), cx)),*] };
     }
-    bind![
+    #[cfg_attr(target_family = "wasm", expect(unused_mut))]
+    let mut keys = bind![
         "backspace" Backspace, "delete" Delete, "left" Left, "right" Right, "shift-left" SelectLeft,
         "shift-right" SelectRight, "secondary-a" SelectAll, "shift-home" SelectHome, "shift-end" SelectEnd, "home" Home,
-        "end" End, "secondary-v" Paste, "secondary-x" Cut, "secondary-c" Copy, "enter" Enter,
+        "end" End, "secondary-x" Cut, "secondary-c" Copy, "enter" Enter,
         "shift-enter" ShiftEnter, "escape" Escape, "up" Up, "down" Down, "shift-up" SelectUp, "shift-down" SelectDown,
         "secondary-enter" Submit, "tab" Tab, "shift-tab" ShiftTab,
-    ]
+    ];
+    // A browser gives a field what is pasted by itself, without asking the user first.
+    #[cfg(not(target_family = "wasm"))]
+    keys.extend(bind!["secondary-v" Paste]);
+    keys
 }
 
 pub struct Field {
@@ -333,7 +338,13 @@ impl Field {
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+        if let Some(item) = cx.read_from_clipboard() {
+            self.insert_pasted(item, window, cx);
+        }
+    }
+
+    fn insert_pasted(&mut self, item: ClipboardItem, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = item.text() {
             self.replace_text_in_range(None, &if self.multiline { text.replace("\r\n", "\n") } else { text.replace("\n", " ") }, window, cx);
         }
     }
@@ -558,6 +569,11 @@ impl Field {
 }
 
 impl EntityInputHandler for Field {
+    /// What the browser pastes.
+    fn paste(&mut self, item: ClipboardItem, window: &mut Window, cx: &mut Context<Self>) {
+        self.insert_pasted(item, window, cx);
+    }
+
     fn text_for_range(
         &mut self,
         range_utf16: Range<usize>,
