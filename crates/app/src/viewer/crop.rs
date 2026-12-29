@@ -51,8 +51,8 @@ fn dragged(hit: Hit, m: Margins, (w, h): (f32, f32), (dx, dy): (f32, f32)) -> Ma
 fn cursor(hit: Option<Hit>) -> Option<CursorStyle> {
     Some(match hit? {
         [true, true, true, true] => CursorStyle::OpenHand,
-        [true, true, ..] | [_, _, true, true] => CursorStyle::ResizeUpLeftDownRight,
-        [true, _, _, true] | [_, true, true, _] => CursorStyle::ResizeUpRightDownLeft,
+        [true, true, ..] | [_, _, true, true] => crate::style::corner_cursor(true),
+        [true, _, _, true] | [_, true, true, _] => crate::style::corner_cursor(false),
         [true, ..] | [_, _, true, _] => CursorStyle::ResizeLeftRight,
         _ => CursorStyle::ResizeUpDown,
     })

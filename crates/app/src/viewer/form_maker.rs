@@ -158,7 +158,7 @@ fn beside(r: [f32; 4], others: &[[f32; 4]], page: (f32, f32)) -> [f32; 4] {
 }
 
 /// With the frame and handles that annotations have.
-fn as_annotation(id: usize, rect: [f32; 4], signed: bool) -> Annotation {
+pub(super) fn as_annotation(id: usize, rect: [f32; 4], signed: bool) -> Annotation {
     Annotation {
         id,
         // This has handles at its corners, and does not turn.
@@ -439,7 +439,7 @@ impl Viewer {
 
     pub(super) fn maker_cursor(&mut self) -> CursorStyle {
         if let Some((_, _, side)) = self.held_corner() {
-            return if side.0 * side.1 > 0.0 { CursorStyle::ResizeUpLeftDownRight } else { CursorStyle::ResizeUpRightDownLeft };
+            return crate::style::corner_cursor(side.0 * side.1 > 0.0);
         }
         let (page, x, y) = self.point_on_page(self.mouse);
         match self.setups(page).iter().rev().find(|s| holds(s.rect, (x, y))) {

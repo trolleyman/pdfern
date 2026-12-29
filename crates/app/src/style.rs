@@ -4,6 +4,12 @@ use crate::settings::{Appearance, Settings};
 use gpui::{prelude::FluentBuilder, *};
 use std::borrow::Cow;
 
+/// The pointer for a corner that moves between the top left and the bottom right, or else between the other two.
+pub fn corner_cursor(from_top_left: bool) -> CursorStyle {
+    // GPUI has them the wrong way around in browsers.
+    if from_top_left != cfg!(target_family = "wasm") { CursorStyle::ResizeUpLeftDownRight } else { CursorStyle::ResizeUpRightDownLeft }
+}
+
 #[derive(Clone, Copy)]
 pub struct Theme {
     /// Toolbars and panels.

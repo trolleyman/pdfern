@@ -1929,9 +1929,9 @@ impl Viewer {
                 let angle = side.1.atan2(side.0).to_degrees() + a.shape.angle;
                 return Some(match (angle / 45.0).round().rem_euclid(4.0) as u8 {
                     0 => CursorStyle::ResizeLeftRight,
-                    1 => CursorStyle::ResizeUpLeftDownRight,
+                    1 => crate::style::corner_cursor(true),
                     2 => CursorStyle::ResizeUpDown,
-                    _ => CursorStyle::ResizeUpRightDownLeft,
+                    _ => crate::style::corner_cursor(false),
                 });
             }
         }
