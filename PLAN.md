@@ -11,29 +11,16 @@ Finished ones are ticked, and removed with the next release.
 
 It has to be safe to rely on:
 
-- [x] Redaction makes the fonts of what it takes out anew, with only the letters that are left and new numbers in the order of the alphabet,
-  as many programs number them in the order in which they first came. The text of all pages in those fonts gets the new numbers. Where that is
-  not possible, mostly for fonts that forms are filled in with, the app names the fonts. Tried on 660 words in the sample files: 12 keep a
-  font, and Apple's reader shows the others as before. Version 0.1.3 still leaves fonts whole.
 - [ ] Windows: printing is written, and GitHub starts the app there with each change. Needs somebody with Windows to try both.
 - [ ] Signing the installers: SignPath for Windows and an Apple developer account, both of which need the owner of the project
 
-To be tried by a person: comments, forms, headers and watermarks in Acrobat, both ways, a few exports in Word, and forms on turned pages in
-Preview. Known limit: Preview does not open files whose password has accented letters.
+To be tried by a person: moving a tab to another window, the title bars of Windows and GNOME (`scripts/test-desktop.py` was changed for tabs
+but not run), spelling on Windows and Linux, text recognition with real scans, bookmarks, links, comments, forms, headers and watermarks in
+Acrobat, both ways, a few exports in Word, and forms on turned pages in Preview. Known limits: Preview does not open files whose password
+has accented letters, and redaction can not make some fonts anew, mostly those that forms are filled in with, which the app then says.
 
 Expected, but few would leave over them:
 
-- [x] Tabs in the title bar, see [below](#plan-tabs). To be tried by a person: moving a tab to another window, and the title bars of Windows
-  and GNOME. The test for GNOME, `scripts/test-desktop.py`, was changed for them but not run.
-- [x] Adding, changing and removing bookmarks and links. To be tried in Acrobat. Links to files and scripts can not be edited.
-- [x] Recognising text in all languages with Latin letters, with a model of PaddleOCR. In a trial with 30 scans in five languages, 0.6% of the
-  characters were wrong, instead of 8.9% before. To be tried with real scans. Cyrillic, Greek and others would need more models.
-- [x] Spelling in text boxes on Windows, with its own checker, and on Linux, with the Hunspell dictionaries that most desktops have. Without
-  one for the language, nothing is marked. To be tried by a person. The installer for Linux could bring SCOWL's English ones, 190 KB each.
-- [x] Spelling on the web in American and British English, by the language of the browser, with dictionaries of SCOWL that are fetched when
-  somebody first types in a text box. Added words stay in that browser.
-- [x] Text in forms looks the same while typing as once it is filled in
-- [x] Exporting pages as PNG or JPEG images
 - [ ] Text boxes and the like that were added in PDFrond or another program and then saved by Acrobat can not be changed here. **Waiting for
   a sample: ask Callum for a PDF that shows it.** Either Acrobat kept them as annotations, and PDFrond has to recognise them, or they are part
   of the page by then. Editing the text of a page helps with that, but a box that moves as one would be better.
