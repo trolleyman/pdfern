@@ -3315,6 +3315,9 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &RotateRight, _, cx| this.rotate(1, cx)))
             .on_action(cx.listener(|this, _: &RotateLeft, _, cx| this.rotate(-1, cx)))
             .on_action(cx.listener(|this, _: &Confirm, window, cx| {
+                if this.beside.is_some() && this.versions.asking.is_none() {
+                    return this.apply_beside(window, cx);
+                }
                 #[cfg(not(target_family = "wasm"))]
                 if this.versions.asking.is_none() {
                     return this.open_found(window, cx);
