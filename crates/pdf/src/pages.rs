@@ -176,7 +176,7 @@ impl Document {
     }
 
     /// This document, or if its page tree is broken, one with a new tree and the same pages.
-    fn with_sound_tree(&self) -> Result<(Document, Vec<u32>), Error> {
+    pub(crate) fn with_sound_tree(&self) -> Result<(Document, Vec<u32>), Error> {
         if let Some(pages) = self.sound_tree() {
             return Ok((self.clone_version(), pages));
         }

@@ -1920,6 +1920,36 @@ impl Document {
         Ok((there.change_annotation(to, id, change)?, id))
     }
 
+    /// A version in which text boxes made here are drawn again after their pages were scaled, by how much each was. The margin
+    /// around their text always has the same width, so that their lines would break elsewhere once they are changed.
+    pub(crate) fn with_texts_redrawn(&self, pages: &[(usize, f32)]) -> Result<Document, Error> {
+        let mut changes = vec![];
+        for (page, scale) in pages {
+            let boxes = self.annotations(*page).into_iter().filter(|a| a.kind == Kind::Text);
+            let mut edit = Edit::new(self, *page)?;
+            for now in boxes {
+                let object = self.file.resolve(&edit.annotations[now.id]);
+                let Some(mut a) = object.dict().cloned() else { continue };
+                if !self.normal_appearance(&a).is_some_and(|f| f.dict.has("PdfrondFull")) {
+                    continue;
+                }
+                // What is inside of the margin was scaled, and a little more keeps rounding from breaking a line.
+                let more = 2.0 * PADDING * (1.0 - scale);
+                let shape = Shape { size: (now.shape.size.0 + more + 0.05, now.shape.size.1 + more), ..now.shape };
+                if !shape.is_valid() {
+                    continue;
+                }
+                // It keeps its lines for now, even if there is more room beside it.
+                let grows = a.0.remove(GROWS);
+                edit.text(&mut a, shape, &now.text, &now.faces, now.text_size, now.color);
+                a.0.extend(grows.map(|g| (GROWS.into(), g)));
+                edit.put(Some(now.id), a);
+            }
+            changes.append(&mut edit.changes);
+        }
+        Ok(self.with(changes))
+    }
+
     /// A copy without annotations, of which nothing is left in its file either.
     pub fn without_annotations(&self) -> Result<Document, Error> {
         let data = match self.remove_annotations() {
