@@ -173,7 +173,8 @@ impl Viewer {
         let word: SharedString = self.spelling.text.as_ref()?.get(menu.word.clone())?.to_string().into();
 
         let row = |id: (&'static str, usize), name: SharedString| {
-            div().id(id).flex_none().h(px(28.0)).px_2().flex().items_center().rounded(px(5.0)).hover(|s| s.bg(t.hover)).child(div().min_w_0().truncate().child(name))
+            let row = div().id(id).flex_none().h(px(28.0)).px_2().flex().items_center().rounded(px(5.0));
+            row.hover(|s| s.bg(t.hover)).child(div().min_w_0().truncate().child(name))
         };
         let guesses = menu.guesses.iter().enumerate().map(|(i, guess)| {
             let (guess, part): (SharedString, _) = (guess.clone().into(), menu.word.clone());
@@ -206,7 +207,9 @@ impl Viewer {
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                     this.close_spelling_menu(cx);
                 }))
-                .when(guesses.is_empty(), |d| d.child(div().h(px(28.0)).px_2().flex().items_center().text_color(t.faint).child("No suggestions")))
+                .when(guesses.is_empty(), |d| {
+                    d.child(div().h(px(28.0)).px_2().flex().items_center().text_color(t.faint).child("No suggestions"))
+                })
                 .children(guesses)
                 .child(div().h(px(1.0)).mx_2().my(px(4.0)).flex_none().bg(t.line))
                 .child(row(("ignore", 0), "Ignore".into()).on_click(cx.listener(move |this, _, _, cx| {
