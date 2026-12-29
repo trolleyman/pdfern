@@ -6,6 +6,7 @@ mod fonts;
 mod frame;
 mod grid;
 mod lines;
+mod notes;
 mod page;
 mod paragraphs;
 mod picture;
@@ -53,6 +54,16 @@ pub enum Inline {
     Picture { picture: Picture, size: (f32, f32), float: Option<Float> },
     /// The number of the page, for headers and footers.
     PageNumber(Style),
+    /// The number of a note at the foot of the page, by its place in the list of notes.
+    Note(usize, Style),
+}
+
+/// What fills the gap before a tab.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Leader {
+    None,
+    Dots,
+    Line,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -61,8 +72,7 @@ pub struct Tab {
     pub at: f32,
     /// The text before the next tab ends there, rather than starting there.
     pub right: bool,
-    /// The gap is filled with dots.
-    pub dots: bool,
+    pub leader: Leader,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
@@ -86,6 +96,8 @@ pub struct Paragraph {
     pub first: f32,
     /// The space above it, besides that between lines.
     pub before: f32,
+    /// The space below it, if what follows has other columns.
+    pub after: f32,
     /// From line to line.
     pub leading: f32,
     pub tabs: Vec<Tab>,
@@ -97,6 +109,8 @@ pub struct Paragraph {
     pub backward: bool,
     /// The colour behind it.
     pub shade: Option<[u8; 3]>,
+    /// Lines above and below it, as wide as the column.
+    pub rules: [Option<Border>; 2],
     /// The places that links lead to.
     pub anchors: Vec<usize>,
     pub(crate) origin: Origin,
@@ -186,6 +200,14 @@ pub struct Section {
     pub blocks: Vec<Block>,
 }
 
+/// A note at the foot of a page.
+#[derive(Clone, Debug)]
+pub struct Note {
+    /// Its number or sign, if they are not just counted from 1.
+    pub mark: Option<String>,
+    pub paragraphs: Vec<Paragraph>,
+}
+
 /// A level of a list.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Level {
@@ -214,6 +236,7 @@ pub struct Layout {
     pub links: Vec<Destination>,
     pub lists: Vec<Vec<Level>>,
     pub comments: Vec<Comment>,
+    pub notes: Vec<Note>,
     /// How most of the text looks.
     pub body: Option<Style>,
     pub body_leading: f32,

@@ -194,8 +194,11 @@ pub(crate) fn read(document: &Document, index: usize, shared: &mut Shared) -> Pa
         return page;
     }
     pictures(document, index, &record, &mut words, &mut rules, &mut page, scan, shared);
+    highlight(&mut words, &mut rules);
+    // Finding the tables takes theirs away.
+    let fills = Rules { fills: rules.fills.clone(), ..Default::default() };
     page.tables = rules::tables(&mut rules, page.size);
-    fill_tables(&mut page, &mut words);
+    fill_tables(&mut page, &mut words, &fills);
     dots(&mut words, &rules);
     page.segments = words::segments(words, &rules.walls());
     page.rules = rules;
@@ -367,7 +370,7 @@ fn pictures(document: &Document, index: usize, record: &Record, words: &mut Vec<
     let mut images: Vec<(usize, Rect)> = record.images.iter().map(place).enumerate().filter(|(_, r)| r.iter().all(|v| v.is_finite()) && area(*r) > 9.0).collect();
 
     // Drawings: shapes that are close to each other, with the pictures and lines among them.
-    let mut shapes: Vec<Rect> = rules.shapes.iter().map(|r| cut(*r)).collect();
+    let mut shapes: Vec<Rect> = rules.shapes.iter().map(|r| cut(r.0)).collect();
     shapes.extend(record.shaded.iter().map(|r| cut(frame.rect(*r))).filter(|r| area(*r) < 0.5 * w * h));
     shapes.extend(charts(rules, words));
     let figures: Vec<Rect> = record.figures.iter().map(|r| cut(frame.rect(*r))).collect();
@@ -401,8 +404,14 @@ fn pictures(document: &Document, index: usize, record: &Record, words: &mut Vec<
             continue;
         }
         let inside: Vec<&Word> = words.iter().filter(|word| holds(r, middle(word.rect))).collect();
+        // A box with round corners around a few words is no more than that.
+        if parts <= 2 && !inside.is_empty() {
+            let colors: Vec<(Rect, [u8; 3])> = rules.shapes.iter().filter(|s| holds(r, middle(s.0))).filter_map(|s| Some((s.0, s.1?))).collect();
+            rules.fills.extend(colors);
+            continue;
+        }
         let known = figures.iter().any(|f| overlap(*f, r) && area(*f) > 0.5 * area(r));
-        if !known && (parts <= 2 && inside.len() >= 6 || inside.len() > 60 && inside.len() > parts) || is_prose(&inside) {
+        if !known && inside.len() > 60 && inside.len() > parts || is_prose(&inside) {
             continue;
         }
         // Labels stick out a little, or are right beside it.
@@ -461,6 +470,56 @@ fn pictures(document: &Document, index: usize, record: &Record, words: &mut Vec<
         }
     }
     page.pictures = found;
+}
+
+/// Takes a bright area that is as high as a line and as wide as the words on it as their look.
+fn highlight(words: &mut [Word], rules: &mut Rules) {
+    if rules.fills.len() > 2000 {
+        return;
+    }
+    rules.fills.retain(|(r, color)| {
+        let on = |w: &Word| holds(*r, middle(w.rect)) && r[3] - r[1] < 1.7 * w.size && w.rect[0] > r[0] - 0.3 * w.size && w.rect[2] < r[2] + 0.3 * w.size;
+        let (low, high) = (color.iter().min().copied().unwrap_or(0), color.iter().max().copied().unwrap_or(0));
+        let reach = words.iter().filter(|w| on(w)).fold((f32::MAX, f32::MIN, 0.0f32), |(a, b, s), w| (a.min(w.rect[0]), b.max(w.rect[2]), s.max(w.size)));
+        // Cells of tables are wider than what is in them.
+        if high < 200 || high - low < 60 || reach.0 - r[0] > 0.35 * reach.2 || r[2] - reach.1 > 0.35 * reach.2 {
+            return true;
+        }
+        words.iter_mut().filter(|w| on(w)).flat_map(|w| &mut w.runs).for_each(|run| run.style.highlight = Some(*color));
+        false
+    });
+}
+
+/// Splits a cell over several columns, if there is a piece of text for each of them.
+fn split_columns(table: &mut Table, rules: &Rules) {
+    for i in 0..table.cells.len() {
+        let cell = &table.cells[i];
+        if cell.columns < 2 || cell.rows > 1 || !cell.pictures.is_empty() || !cell.asides.is_empty() {
+            continue;
+        }
+        let xs = table.xs[cell.column..=cell.column + cell.columns].to_vec();
+        let of = |r: Rect| xs.windows(2).position(|x| r[0] > x[0] - 1.0 && r[2] < x[1] + 1.0);
+        let segments = words::segments(cell.words.clone(), &[]);
+        let columns: Option<Vec<usize>> = segments.iter().map(|s| of(s.rect)).collect();
+        let Some(mut columns) = columns else { continue };
+        columns.sort();
+        columns.dedup();
+        if columns.len() != cell.columns && !(cell.columns > 2 && columns.len() + 1 == cell.columns) {
+            continue;
+        }
+        let (row, column, rect, borders) = (cell.row, cell.column, cell.rect, cell.borders);
+        let mut words: Vec<Vec<Word>> = vec![vec![]; xs.len() - 1];
+        for word in std::mem::take(&mut table.cells[i].words) {
+            words[of(word.rect).unwrap_or(0)].push(word);
+        }
+        let last = words.len() - 1;
+        for (n, words) in words.into_iter().enumerate() {
+            let rect = [xs[n], rect[1], xs[n + 1], rect[3]];
+            let borders = [borders[0].filter(|_| n == 0), borders[1], borders[2].filter(|_| n == last), borders[3]];
+            let new = rules::Cell { row, column: column + n, rows: 1, columns: 1, rect, words, asides: vec![], pictures: vec![], fill: rules.behind(rect), borders };
+            if n == 0 { table.cells[i] = new } else { table.cells.push(new) }
+        }
+    }
 }
 
 /// Splits rows without lines between them, if each line of one cell stands beside those of others.
@@ -535,7 +594,7 @@ fn split_rows(table: &mut Table) {
 }
 
 /// Puts words and pictures into the cells of the tables around them.
-fn fill_tables(page: &mut Page, words: &mut Vec<Word>) {
+fn fill_tables(page: &mut Page, words: &mut Vec<Word>, fills: &Rules) {
     let mut tables = std::mem::take(&mut page.tables);
     for table in &mut tables {
         let r = grown(table.rect, 0.5);
@@ -581,6 +640,7 @@ fn fill_tables(page: &mut Page, words: &mut Vec<Word>) {
         page.asides.extend(cell.asides);
     }
     page.tables = keep;
+    page.tables.iter_mut().for_each(|t| split_columns(t, fills));
     page.tables.iter_mut().for_each(split_rows);
 }
 

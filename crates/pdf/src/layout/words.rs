@@ -235,7 +235,9 @@ impl Segment {
 /// Whether there is a space between two words that follow each other.
 pub(crate) fn spaced(a: &Word, b: &Word) -> bool {
     let gap = if b.rect[0] >= a.rect[0] { b.rect[0] - a.rect[2] } else { a.rect[0] - b.rect[2] };
-    a.space || gap > JOINED * a.size.max(b.size)
+    // A raised number is right behind its word, and the space comes after it.
+    let raised = b.size < 0.86 * a.size && b.base < a.base && gap < 0.12 * a.size;
+    (a.space || gap > JOINED * a.size.max(b.size)) && !raised
 }
 
 /// Joins words to pieces of lines. Those far apart stay apart, as they can belong to other columns.
@@ -277,7 +279,13 @@ pub(crate) fn segments(words: Vec<Word>, walls: &[(f32, f32, f32)]) -> Vec<Segme
             let gap = second.rect[0] - first.rect[2];
             let apart = (piece.base - other.base).abs();
             let level = apart < 0.08 * high && low > 0.6 * high || apart < 0.55 * high && low < 0.85 * high && low > 0.4 * high && gap < 0.25 * high;
-            if level && gap < 0.45 * high && gap > -0.3 * low && first.words[0].artifact == second.words[0].artifact && !wall(&first.rect, &second.rect, piece.base - 0.3 * low) {
+            // Small letters can be drawn into a gap that was left for them.
+            let (small, large) = if other.size < piece.size { (other, &piece) } else { (&piece, other) };
+            let into = apart < 0.55 * high && low < 0.85 * high && low > 0.4 * high && small.rect[0] > large.rect[0] && small.rect[2] < large.rect[2] && {
+                let over = |w: &Word| (w.rect[2].min(small.rect[2]) - w.rect[0].max(small.rect[0])).max(0.0);
+                large.words.iter().all(|w| over(w) < 0.3 * (small.rect[2] - small.rect[0]))
+            };
+            if (into || level && gap < 0.45 * high && gap > -0.3 * low) && first.words[0].artifact == second.words[0].artifact && !wall(&first.rect, &second.rect, piece.base - 0.3 * low) {
                 let other = done.remove(i);
                 let (mut first, second) = if other.rect[0] <= piece.rect[0] { (other, piece) } else { (piece, other) };
                 first.join(second);

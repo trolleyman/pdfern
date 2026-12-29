@@ -139,6 +139,7 @@ pub(crate) fn finish(document: &Document, mut pages: Vec<Page>, shared: Shared) 
         groups.into_iter().map(|(k, pages)| (k, margins(&pages))).collect::<HashMap<_, _>>()
     };
     let first = all_margins(&pages);
+    let heights: Vec<f32> = pages.iter().map(|p| p.size.1).collect();
     let sizes: Vec<_> = pages.iter().map(|p| (key(p), p.size.0)).collect();
     let edges = |i: usize| {
         let m = &first[&sizes[i].0];
@@ -183,11 +184,12 @@ pub(crate) fn finish(document: &Document, mut pages: Vec<Page>, shared: Shared) 
         if page.pictures.iter().any(|p| p.behind) {
             covered.insert(index);
         }
-        let place = Place { left, right, page: index, rules: &page.rules };
+        let place = Place { left, right, page: index, cell: false, rules: &page.rules };
         let items = page.segments.into_iter().map(Item::Text);
         let items = items.chain(page.tables.into_iter().map(Item::Table)).chain(page.pictures.into_iter().map(Item::Picture)).collect();
         let mut zones = columns::zones(items, size, backward);
         let mut end: f32 = 0.0;
+        let mut floor: Option<f32> = None;
         if zones.is_empty() {
             zones.push(columns::Zone { columns: vec![vec![vec![]]] });
         }
@@ -201,6 +203,7 @@ pub(crate) fn finish(document: &Document, mut pages: Vec<Page>, shared: Shared) 
                 columns.iter().enumerate().map(|(i, c)| (c.1 - c.0, columns.get(i + 1).map_or(0.0, |n| (n.0 - c.1).max(1.0)))).collect()
             };
             let bottoms: Vec<f32> = zone.columns.iter().map(|c| c.iter().filter_map(|l| around(l)).map(|r| r[3]).fold(0.0, f32::max)).collect();
+            let top = zone.columns.iter().flatten().filter_map(|l| around(l)).map(|r| r[1]).fold(f32::MAX, f32::min);
             let lowest = bottoms.iter().copied().fold(0.0, f32::max);
             end = end.max(if spec.is_empty() { lowest } else { bottoms[bottoms.len() - 1] });
             let mut parts: Vec<Vec<Block>> = vec![];
@@ -238,6 +241,10 @@ pub(crate) fn finish(document: &Document, mut pages: Vec<Page>, shared: Shared) 
                 let close = |a: &[(f32, f32)], b: &[(f32, f32)]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a.0 - b.0).abs() < 15.0 && (a.1 - b.1).abs() < 15.0);
                 s.size == page.size && close(&s.columns, &spec)
             });
+            if let (Some(floor), Some(Block::Paragraph(p))) = (floor, out.sections.last_mut().and_then(|s| s.blocks.last_mut())) {
+                p.after = (top - floor - 0.2 * size).clamp(0.0, 100.0);
+            }
+            floor = Some(lowest);
             let mut fresh = false;
             if !same {
                 let resized = out.sections.last().is_none_or(|s| s.size != page.size);
@@ -262,7 +269,9 @@ pub(crate) fn finish(document: &Document, mut pages: Vec<Page>, shared: Shared) 
     }
     out.sections.retain(|s| !s.blocks.is_empty());
     headings(document, &mut out, &cx);
+    super::notes::notes(&mut out, &heights);
     lists(&mut out);
+    out.sections.retain(|s| !s.blocks.is_empty());
     let light = out.header.all.iter().flat_map(|p| &p.content).any(|i| matches!(i, Inline::Picture { .. }));
     for section in &mut out.sections {
         darken(&mut section.blocks, &|p| light || covered.contains(&p.origin.page), false);
@@ -477,7 +486,7 @@ fn headings(document: &Document, out: &mut Layout, _: &Context) {
                 _ => {}
             }
             let length = words.chars().count();
-            if length > 200 || p.origin.lines > 4 || p.tabs.iter().any(|t| t.dots) {
+            if length > 200 || p.origin.lines > 4 || p.tabs.iter().any(|t| t.leader == super::Leader::Dots) {
                 continue;
             }
             // Bookmarks sometimes leave out the number, or the words before it.
@@ -621,16 +630,19 @@ fn number(paragraphs: &mut [&mut Paragraph], lists: &mut Vec<Vec<Level>>) {
     // Whether another marker makes it likely that this is one, as text can start with a dash or a number as well.
     let sure = |i: usize| {
         let Some((kind, x, hangs)) = &kinds[i] else { return false };
+        // The first of a level of its own, with a gap after it that nobody makes with a space.
+        let wide = paragraphs[i].first < -0.9 * paragraphs[i].origin.size.max(6.0);
+        let beside = || kinds[..i].iter().rev().take(2).chain(kinds[i + 1..].iter().take(2)).flatten().next().is_some();
         let matches = |other: &(MarkerKind, f32, bool), step: i64| {
             shape(&other.0) == shape(kind) && (other.1 - x).abs() < 6.0 && (matches!(kind, MarkerKind::Bullet(_)) || value(&other.0) as i64 - value(kind) as i64 == step)
         };
         match kind {
             MarkerKind::Bullet(c) if !matches!(c, '-' | '\u{2013}' | '\u{2014}' | '\u{2212}' | '*' | 'o' | '>') => true,
             MarkerKind::Bullet(_) => {
-                *hangs || kinds[..i].iter().rev().take(3).flatten().any(|o| matches(o, 0)) || kinds[i + 1..].iter().take(3).flatten().any(|o| matches(o, 0))
+                *hangs || wide && beside() || kinds[..i].iter().rev().take(3).flatten().any(|o| matches(o, 0)) || kinds[i + 1..].iter().take(3).flatten().any(|o| matches(o, 0))
             }
             _ => {
-                *hangs && value(kind) == 1
+                (*hangs || wide && beside()) && value(kind) == 1
                     || kinds[..i].iter().rev().flatten().take(60).any(|o| matches(o, -1))
                     || kinds[i + 1..].iter().flatten().take(60).any(|o| matches(o, 1))
             }

@@ -15,7 +15,7 @@ pub(crate) fn ruled(table: rules::Table, place: Place, cx: &Context) -> Table {
     let widths: Vec<f32> = table.xs.windows(2).map(|w| w[1] - w[0]).collect();
     let mut rows: Vec<Row> = table.ys.windows(2).map(|y| Row { height: y[1] - y[0], header: false, cells: vec![] }).collect();
     for cell in table.cells {
-        let own = Place { left: cell.rect[0] + padding, right: cell.rect[2] - padding, ..place };
+        let own = Place { left: cell.rect[0] + padding, right: cell.rect[2] - padding, cell: true, ..place };
         let content = cell.words.iter().map(|w| w.rect).chain(cell.pictures.iter().map(|p| p.rect)).chain(cell.asides.iter().map(|a| a.rect)).reduce(union);
         let middle = content.is_some_and(|c| {
             let (top, bottom) = (c[1] - cell.rect[1], cell.rect[3] - c[3]);

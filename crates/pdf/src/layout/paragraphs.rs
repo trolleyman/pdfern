@@ -6,7 +6,7 @@ use super::page::{Aside, Placed};
 use super::rules::Rules;
 use super::tags::Role;
 use super::words::{Segment, Style, Word, is_wide, spaced};
-use super::{Align, Block, Float, Inline, Paragraph, Tab};
+use super::{Align, Block, Border, Float, Inline, Leader, Paragraph, Tab};
 use std::collections::{HashMap, HashSet};
 
 /// What is known about the whole document.
@@ -29,6 +29,8 @@ pub(crate) struct Place<'a> {
     pub left: f32,
     pub right: f32,
     pub page: usize,
+    /// It is a cell of a table.
+    pub cell: bool,
     pub rules: &'a Rules,
 }
 
@@ -215,10 +217,41 @@ pub(crate) fn blocks(leaf: Leaf, place: Place, cx: &Context) -> Vec<Block> {
         above = Some(rect[3]);
     }
     text(waiting, above, place, cx, &mut out);
+    draw_rules(&mut out, place);
     for picture in floats {
         float(picture, &mut out, place);
     }
     out
+}
+
+/// Gives lines over the whole column to the paragraphs above or below them.
+fn draw_rules(out: &mut [Block], place: Place) {
+    let width = place.right - place.left;
+    let tables: Vec<Rect> = out.iter().filter_map(|b| if let Block::Table(t) = b { Some(t.rect) } else { None }).collect();
+    for rule in &place.rules.across {
+        let over = rule.to.min(place.right) - rule.from.max(place.left);
+        if over < 0.7 * width || rule.width > 6.0 || tables.iter().any(|t| rule.at > t[1] - 6.0 && rule.at < t[3] + 6.0) {
+            continue;
+        }
+        let border = Some(Border { width: rule.width, color: rule.color });
+        let mut near: Option<(f32, usize, usize)> = None;
+        for (i, block) in out.iter().enumerate() {
+            let Block::Paragraph(p) = block else { continue };
+            let size = p.origin.size.max(6.0);
+            // The box of a line goes a little below its letters.
+            let (up, down) = (p.origin.rect[1] + 0.1 * size - rule.at, rule.at - p.origin.rect[3] + 0.2 * size);
+            for (side, gap) in [(0, up), (1, down)] {
+                if gap > -0.05 * size && gap < 1.6 * size && near.is_none_or(|n| gap < n.0) {
+                    near = Some((gap, i, side));
+                }
+            }
+        }
+        if let Some((_, i, side)) = near
+            && let Block::Paragraph(p) = &mut out[i]
+        {
+            p.rules[side] = border;
+        }
+    }
 }
 
 /// For what is not text itself, such as the space between two pictures.
@@ -266,7 +299,7 @@ fn float(picture: Placed, out: &mut Vec<Block>, place: Place) {
 pub(crate) fn aside(aside: Aside, place: Place, cx: &Context) -> Vec<Block> {
     let around = aside.segments.iter().map(|s| s.rect).reduce(union).unwrap_or_default();
     let inner = Rules::default();
-    let own = Place { left: around[0], right: around[2], page: place.page, rules: &inner };
+    let own = Place { left: around[0], right: around[2], page: place.page, cell: false, rules: &inner };
     let mut out = blocks(aside.segments.into_iter().map(Item::Text).collect(), own, cx);
     for block in &mut out {
         if let Block::Paragraph(p) = block {
@@ -493,7 +526,11 @@ fn paragraph(lines: Vec<(Line, Join)>, above: Option<f32>, look: Ragged, edge: f
         Ragged::Left if marker.is_some() => Align::Left,
         Ragged::Left if count == 1 && !first.gaps.is_empty() => Align::Left,
         // A line by itself between equal gaps.
-        Ragged::Left if count == 1 && (before_x - after_x).abs() < 0.02 * width + 1.0 && before_x > 2.0 * size => Align::Center,
+        Ragged::Left if count == 1 && (before_x - after_x).abs() < 0.02 * width + 1.0 && before_x > 2.0 * size
+            || place.cell && count == 1 && (before_x - after_x).abs() < 1.5 && before_x > 2.0 =>
+        {
+            Align::Center
+        }
         Ragged::Left if count == 1 && after_x.abs() < 1.5 && before_x > 0.25 * width => Align::Right,
         Ragged::Left => Align::Left,
     };
@@ -538,7 +575,9 @@ fn paragraph(lines: Vec<(Line, Join)>, above: Option<f32>, look: Ragged, edge: f
     let gap = above.map_or(0.0, |a| first.base - a - leading);
     let before = if gap < 1.0 { 0.0 } else { gap.min(120.0) };
     let bottom = last.base;
-    let shade = place.rules.behind(rect);
+    let shade = place.rules.area_behind(rect).filter(|_| !place.cell);
+    let right = shade.map_or(right, |s| right.max(place.right - s.0[2] - 2.0).max(0.0));
+    let shade = shade.map(|s| s.1);
     let (content, tabs) = content(lines, marker.is_some(), place, cx);
     let paragraph = Paragraph { content, align, left, first: hang, right, before, leading, tabs, shade, backward, origin, ..Default::default() };
     (paragraph, bottom)
@@ -587,6 +626,11 @@ fn content(lines: Vec<(Line, Join)>, marked: bool, place: Place, cx: &Context) -
     let mut tabs = vec![];
     let count = lines.len();
     let mut before: Option<Word> = None;
+    // Where a drawn line ends that fills a gap at the height of a line of text.
+    let drawn = |from: f32, to: f32, base: f32| {
+        let fits = |r: &&super::rules::Rule| r.at > base - 1.5 && r.at < base + 5.0 && r.from < from + 0.4 * (to - from) && r.to > to - 0.3 * (to - from) && r.from > from - 4.0;
+        place.rules.across.iter().find(fits).map(|r| r.to)
+    };
     for (number, (mut line, join)) in lines.into_iter().enumerate() {
         undotted(&mut line);
         let skip = (number == 0 && marked) as usize;
@@ -599,7 +643,7 @@ fn content(lines: Vec<(Line, Join)>, marked: bool, place: Place, cx: &Context) -
                 if i == to {
                     out.inline(Inline::Tab);
                     out.word(word);
-                    tabs.push(Tab { at: place.right - place.left, right: true, dots: true });
+                    tabs.push(Tab { at: place.right - place.left, right: true, leader: Leader::Dots });
                 }
                 continue;
             }
@@ -613,10 +657,11 @@ fn content(lines: Vec<(Line, Join)>, marked: bool, place: Place, cx: &Context) -
             } else if line.gaps.contains(&i) && !line.backward {
                 let end = words[i..].iter().zip(i..).take_while(|(_, n)| *n == i || !line.gaps.contains(n)).last().map_or(word.rect[2], |(w, _)| w.rect[2]);
                 let at_end = (end - place.right).abs() < 3.0 && !line.gaps.iter().any(|g| *g > i);
+                let leader = if drawn(words[i - 1].rect[2], word.rect[0], line.base).is_some() { Leader::Line } else { Leader::None };
                 let tab = if at_end {
-                    Tab { at: place.right - place.left, right: true, dots: false }
+                    Tab { at: place.right - place.left, right: true, leader }
                 } else {
-                    Tab { at: word.rect[0] - place.left, right: false, dots: false }
+                    Tab { at: word.rect[0] - place.left, right: false, leader }
                 };
                 out.inline(Inline::Tab);
                 tabs.push(tab);
@@ -624,6 +669,14 @@ fn content(lines: Vec<(Line, Join)>, marked: bool, place: Place, cx: &Context) -
                 out.space(&words[i - 1], word);
             }
             out.word(word);
+        }
+        // A line to write on after the last word.
+        if let Some(word) = words.last().filter(|_| !line.backward && number + 1 == count)
+            && let Some(end) = drawn(word.rect[2], word.rect[2] + 2.0 * line.size, line.base)
+            && end - word.rect[2] > 2.5 * line.size
+        {
+            out.inline(Inline::Tab);
+            tabs.push(Tab { at: end.min(place.right) - place.left, right: true, leader: Leader::Line });
         }
         if number + 1 < count {
             before = words.last().cloned();

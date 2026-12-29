@@ -4,7 +4,6 @@ use super::frame::{Rect, union};
 use super::lines::{Line, roman};
 use super::page::{Page, Placed};
 use super::paragraphs::{Context, Place, blocks};
-use super::rules::Rules;
 use super::words::Segment;
 use super::{Align, Block, Float, Inline, Paragraph, Running};
 use std::collections::{HashMap, HashSet};
@@ -160,6 +159,10 @@ pub(crate) fn take(pages: &mut [Page], body: f32, edges_of: &dyn Fn(usize) -> (f
     }
     let gone: HashSet<(usize, usize)> = all.iter().flat_map(|e| e.segments.iter().map(|s| (e.page, *s))).collect();
     for (i, page) in pages.iter_mut().enumerate() {
+        // The line between a header and the text goes with it.
+        for e in all.iter().filter(|e| e.page == i) {
+            page.rules.across.retain(|r| (r.at - e.base).abs() > 1.8 * e.size);
+        }
         let mut at = 0;
         page.segments.retain(|_| {
             at += 1;
@@ -212,8 +215,8 @@ fn side(pages: &[Page], all: &[Edge], top: bool, shift: Option<i64>, edges_of: &
         let segments: Vec<Segment> = on[&page].iter().flat_map(|e| &e.segments).map(|s| pages[page].segments[*s].clone()).collect();
         let around: Rect = segments.iter().map(|s| s.rect).reduce(union)?;
         let (left, right) = edges_of(page);
-        let rules = Rules::default();
-        let place = Place { left: left.min(around[0]), right: right.max(around[2]), page, rules: &rules };
+        let rules = &pages[page].rules;
+        let place = Place { left: left.min(around[0]), right: right.max(around[2]), page, cell: false, rules };
         let number = shift.map(|s| (page as i64 + s).to_string());
         let common = on_pages.len() * 2 > total || total <= 2;
         let mut paragraphs: Vec<Paragraph> = blocks(segments.into_iter().map(Item::Text).collect(), place, &Context::default())

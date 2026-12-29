@@ -123,9 +123,15 @@ impl Line {
             return None;
         }
         let (before, rest) = if let Some(rest) = first.text.strip_prefix('(') { ("(", rest) } else { ("", first.text.as_str()) };
-        let end = rest.find(|c: char| !c.is_ascii_alphanumeric())?;
+        // Of numbers such as `2.1.`, only the last one counts up.
+        let (before, rest) = match rest.trim_end_matches('.').rfind('.') {
+            Some(at) if rest[..at].split('.').all(|p| !p.is_empty() && p.len() < 4 && p.bytes().all(|b| b.is_ascii_digit())) => rest.split_at(at + 1),
+            _ => (before, rest),
+        };
+        let legal = before.ends_with('.');
+        let end = rest.find(|c: char| !c.is_ascii_alphanumeric()).or(legal.then_some(rest.len()))?;
         let (number, after) = rest.split_at(end);
-        if !matches!(after, "." | ")") || before == "(" && after != ")" {
+        if !matches!(after, "." | ")") && !(legal && after.is_empty() && gap > 0.6 * first.size) || before == "(" && after != ")" {
             return None;
         }
         let (numbers, value) = value_of(number)?;

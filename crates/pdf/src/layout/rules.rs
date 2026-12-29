@@ -21,7 +21,7 @@ pub(crate) struct Rules {
     /// Filled areas, with the topmost last.
     pub fills: Vec<(Rect, [u8; 3])>,
     /// Everything that is not made of straight lines and rectangles.
-    pub shapes: Vec<Rect>,
+    pub shapes: Vec<(Rect, Option<[u8; 3]>)>,
     /// Small filled marks, such as those before the parts of a list.
     pub dots: Vec<Rect>,
 }
@@ -44,7 +44,7 @@ impl Rules {
                 continue;
             }
             if !simple {
-                rules.shapes.push(bounds);
+                rules.shapes.push((bounds, path.fill));
                 continue;
             }
             for line in &path.lines {
@@ -104,12 +104,16 @@ impl Rules {
 
     /// The colour behind a part of the page, if it is not that of paper.
     pub fn behind(&self, r: Rect) -> Option<[u8; 3]> {
+        self.area_behind(r).map(|f| f.1)
+    }
+
+    pub fn area_behind(&self, r: Rect) -> Option<(Rect, [u8; 3])> {
         let point = middle(r);
         let covers = |f: &&(Rect, [u8; 3])| {
             let shared = (f.0[2].min(r[2]) - f.0[0].max(r[0])).max(0.0) * (f.0[3].min(r[3]) - f.0[1].max(r[1])).max(0.0);
             holds(f.0, point) && shared > 0.6 * (r[2] - r[0]) * (r[3] - r[1])
         };
-        self.fills.iter().rev().find(covers).map(|f| f.1).filter(|c| c.iter().any(|v| *v < 250))
+        self.fills.iter().rev().find(covers).copied().filter(|f| f.1.iter().any(|v| *v < 250))
     }
 
     /// Upright lines as walls that no word goes through.

@@ -295,6 +295,13 @@ impl<'a> Writer<'a> {
                         }
                     }
                 }
+                Inline::Note(n, _) => {
+                    let look = "<w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr>";
+                    let _ = match self.layout.notes.get(*n).and_then(|n| n.mark.as_ref()) {
+                        Some(mark) => write!(part.xml, "<w:r>{look}<w:footnoteReference w:customMarkFollows=\"1\" w:id=\"{}\"/><w:t>{}</w:t></w:r>", n + 1, escape(mark)),
+                        None => write!(part.xml, "<w:r>{look}<w:footnoteReference w:id=\"{}\"/></w:r>", n + 1),
+                    };
+                }
                 Inline::Tab => part.xml.push_str("<w:r><w:tab/></w:r>"),
                 Inline::Break => part.xml.push_str("<w:r><w:br/></w:r>"),
                 Inline::PageNumber(style) => {
@@ -329,6 +336,13 @@ impl<'a> Writer<'a> {
         if let Some((list, level)) = p.list {
             let _ = write!(out, "<w:numPr><w:ilvl w:val=\"{level}\"/><w:numId w:val=\"{}\"/></w:numPr>", list + 1);
         }
+        if p.rules.iter().any(Option::is_some) {
+            out.push_str("<w:pBdr>");
+            for (name, rule) in ["top", "bottom"].iter().zip(p.rules) {
+                out.push_str(&rule.map(|r| border(name, &r)).unwrap_or_default());
+            }
+            out.push_str("</w:pBdr>");
+        }
         if let Some(color) = p.shade {
             let _ = write!(out, "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{}\"/>", hex(color));
         }
@@ -338,7 +352,11 @@ impl<'a> Writer<'a> {
         if !tabs.is_empty() {
             out.push_str("<w:tabs>");
             for t in tabs {
-                let leader = if t.dots { " w:leader=\"dot\"" } else { "" };
+                let leader = match t.leader {
+                    Leader::None => "",
+                    Leader::Dots => " w:leader=\"dot\"",
+                    Leader::Line => " w:leader=\"underscore\"",
+                };
                 let _ = write!(out, "<w:tab w:val=\"{}\"{leader} w:pos=\"{}\"/>", if t.right { "right" } else { "left" }, twips(t.at));
             }
             out.push_str("</w:tabs>");
@@ -349,8 +367,9 @@ impl<'a> Writer<'a> {
         let before = twips(p.before);
         // Lines are at least as far apart as they were, and further for larger letters or pictures.
         let leading = if p.leading > 0.0 && (p.leading - self.layout.body_leading).abs() > 0.2 { format!(" w:line=\"{}\" w:lineRule=\"atLeast\"", twips(p.leading)) } else { String::new() };
-        if before > 0 || !leading.is_empty() || matches!(p.kind, Kind::Title | Kind::Heading(_)) {
-            let _ = write!(out, "<w:spacing w:before=\"{before}\"{leading}/>");
+        let after = if p.after > 1.0 { format!(" w:after=\"{}\"", twips(p.after)) } else { String::new() };
+        if before > 0 || !after.is_empty() || !leading.is_empty() || matches!(p.kind, Kind::Title | Kind::Heading(_)) {
+            let _ = write!(out, "<w:spacing w:before=\"{before}\"{after}{leading}/>");
         }
         let level = p.list.and_then(|(list, level)| self.layout.lists.get(list)?.get(level));
         let (left, first, right) = (twips(p.left), twips(p.first), twips(p.right));
@@ -425,12 +444,8 @@ impl<'a> Writer<'a> {
                 }
                 if cell.borders.iter().any(Option::is_some) {
                     part.xml.push_str("<w:tcBorders>");
-                    for (name, border) in [("top", 1), ("left", 0), ("bottom", 3), ("right", 2)].map(|(n, i)| (n, cell.borders[i])) {
-                        let Some(b) = border else { continue };
-                        // In eighths of a point.
-                        let size = (b.width * 8.0).round().clamp(2.0, 96.0) as i32;
-                        let color = if is_black(b.color) { "auto".into() } else { hex(b.color) };
-                        let _ = write!(part.xml, "<w:{name} w:val=\"single\" w:sz=\"{size}\" w:space=\"0\" w:color=\"{color}\"/>");
+                    for (name, line) in [("top", 1), ("left", 0), ("bottom", 3), ("right", 2)].map(|(n, i)| (n, cell.borders[i])) {
+                        part.xml.push_str(&line.map(|b| border(name, &b)).unwrap_or_default());
                     }
                     part.xml.push_str("</w:tcBorders>");
                 }
@@ -596,6 +611,33 @@ impl<'a> Writer<'a> {
         out + "</w:numbering>"
     }
 
+    fn notes(&mut self) -> Part {
+        let mut part = Part::default();
+        let _ = write!(
+            part.xml,
+            "{HEAD}<w:footnotes {SPACES}><w:footnote w:type=\"separator\" w:id=\"-1\"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>\
+             <w:footnote w:type=\"continuationSeparator\" w:id=\"0\"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote>"
+        );
+        let layout = self.layout;
+        for (i, note) in layout.notes.iter().enumerate() {
+            let _ = write!(part.xml, "<w:footnote w:id=\"{}\">", i + 1);
+            for (n, p) in note.paragraphs.iter().enumerate() {
+                let from = part.xml.len();
+                self.paragraph(p, &mut part, None);
+                if n == 0 {
+                    // Its own number comes first, after what says how the paragraph looks.
+                    let own = &part.xml[from..];
+                    let at = from + own.find("</w:pPr>").map_or("<w:p>".len(), |e| e + "</w:pPr>".len());
+                    let mark = note.mark.as_ref().map_or("<w:footnoteRef/>".to_string(), |m| format!("<w:t>{}</w:t>", escape(m)));
+                    part.xml.insert_str(at, &format!("<w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr>{mark}</w:r>"));
+                }
+            }
+            part.xml.push_str("</w:footnote>");
+        }
+        part.xml.push_str("</w:footnotes>");
+        part
+    }
+
     fn comments(&self) -> String {
         let mut out = format!("{HEAD}<w:comments {SPACES}>");
         for (i, comment) in self.layout.comments.iter().enumerate() {
@@ -630,6 +672,13 @@ impl<'a> Writer<'a> {
     }
 }
 
+fn border(name: &str, b: &Border) -> String {
+    // In eighths of a point.
+    let size = (b.width * 8.0).round().clamp(2.0, 96.0) as i32;
+    let color = if is_black(b.color) { "auto".into() } else { hex(b.color) };
+    format!("<w:{name} w:val=\"single\" w:sz=\"{size}\" w:space=\"0\" w:color=\"{color}\"/>")
+}
+
 /// Bold and italic, as in a style.
 fn switches(style: &Style) -> String {
     format!("{}{}", if style.bold { "<w:b/><w:bCs/>" } else { "" }, if style.italic { "<w:i/><w:iCs/>" } else { "" })
@@ -647,6 +696,10 @@ pub fn write_docx(layout: &Layout) -> Result<Vec<u8>> {
     }
     if !layout.comments.is_empty() {
         document.relation("comments", "comments.xml".into(), false);
+    }
+
+    if !layout.notes.is_empty() {
+        document.relation("footnotes", "footnotes.xml".into(), false);
     }
 
     // Headers and footers, with the same for both sides if only one of them needs two.
@@ -725,10 +778,11 @@ pub fn write_docx(layout: &Layout) -> Result<Vec<u8>> {
     };
     plain("styles", "styles", writer.styles());
     let settings = format!(
-        "{HEAD}<w:settings {SPACES}>{}<w:defaultTabStop w:val=\"720\"/>{}<w:characterSpacingControl w:val=\"doNotCompress\"/>\
+        "{HEAD}<w:settings {SPACES}>{}<w:defaultTabStop w:val=\"720\"/>{}<w:characterSpacingControl w:val=\"doNotCompress\"/>{}\
          <w:compat><w:compatSetting w:name=\"compatibilityMode\" w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"15\"/></w:compat></w:settings>",
         if layout.mirrored { "<w:mirrorMargins/>" } else { "" },
-        if two { "<w:evenAndOddHeaders/>" } else { "" }
+        if two { "<w:evenAndOddHeaders/>" } else { "" },
+        if layout.notes.is_empty() { "" } else { "<w:footnotePr><w:footnote w:id=\"-1\"/><w:footnote w:id=\"0\"/></w:footnotePr>" }
     );
     plain("settings", "settings", settings);
     plain("fontTable", "fontTable", writer.font_table());
@@ -740,6 +794,9 @@ pub fn write_docx(layout: &Layout) -> Result<Vec<u8>> {
     }
     files.push(("word/_rels/document.xml.rels".into(), document.relations().into_bytes()));
     files.push(("word/document.xml".into(), document.xml.into_bytes()));
+    if !layout.notes.is_empty() {
+        running.push(("footnotes.xml".into(), "footnotes", writer.notes()));
+    }
     for (name, kind, part) in running {
         kinds.push((format!("word/{name}"), format!("{WORD}.{kind}+xml")));
         if !part.relations.is_empty() {
