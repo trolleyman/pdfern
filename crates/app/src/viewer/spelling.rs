@@ -124,6 +124,7 @@ impl Viewer {
             // This drops the one before, so that only the last change counts.
             self.spelling.waiting = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(PAUSE).await;
+                spelling::prepare().await;
                 let _ = this.update(cx, |this, cx| this.check_spelling(cx));
             }));
         }

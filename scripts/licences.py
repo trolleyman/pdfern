@@ -50,6 +50,7 @@ rows = [
     ("PDFrond", "MIT", [add(read("LICENSE"))]),
     ("ocrs model", "CC BY-SA 4.0", [add(read("crates/app/assets/ocr/README.md"))]),
     ("PaddleOCR model", "Apache 2.0", [add(read("crates/app/assets/ocr/README.md")), add(read("crates/app/assets/ocr/LICENSE-APACHE"))]),
+    ("English dictionaries", "Several", [add(read("crates/app/assets/spelling/COPYRIGHT.txt"))]),
 ]
 borrowed = read("crates/pdf/third_party/README.md")
 for folder, _, files in sorted(os.walk(os.path.join(ROOT, "crates/pdf"))):

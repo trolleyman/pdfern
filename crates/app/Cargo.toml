@@ -67,8 +67,9 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Globalizati
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
-web-sys = { version = "0.3", features = ["Window", "Storage", "Response", "console", "Location", "Url", "UrlSearchParams"] }
+web-sys = { version = "0.3", features = ["Window", "Navigator", "Storage", "Response", "console", "Location", "Url", "UrlSearchParams"] }
 web-time = "1"
+spellbook = "0.4"
 
 [dev-dependencies]
 spellbook = "0.4"

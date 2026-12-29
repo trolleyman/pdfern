@@ -1,5 +1,13 @@
-//! Which words may be wrong, and what they could be instead: from the system on macOS and Windows, and from its dictionaries on Linux.
+//! Which words may be wrong, and what they could be instead: from the system on macOS and Windows, from its dictionaries on Linux, and
+//! from our own on the web.
 pub use system::{LEARNS, check, is_available, learn, suggest};
+
+#[cfg(target_family = "wasm")]
+pub use system::prepare;
+
+/// Gets what `check` needs. Only the web has to wait for something.
+#[cfg(not(target_family = "wasm"))]
+pub async fn prepare() {}
 
 /// How sure the system has to be that a text is not in the language of the user. Words with mistakes look like many others.
 #[cfg(target_os = "macos")]
@@ -239,11 +247,9 @@ mod system {
 
 /// Dictionaries in the format of Hunspell, which most desktops on Linux come with.
 #[cfg(any(all(unix, not(target_os = "macos")), test))]
-mod hunspell {
+mod files {
     use spellbook::Dictionary;
-    use std::ops::Range;
     use std::path::{Path, PathBuf};
-    use unicode_segmentation::UnicodeSegmentation;
 
     /// The languages to look for, such as `en_GB`, from the settings of the system.
     pub fn languages(settings: &[Option<String>]) -> Vec<String> {
@@ -282,11 +288,18 @@ mod hunspell {
         let latin = head.split(|b| *b == b'\n').any(|l| l.starts_with(b"SET ISO8859-1") && l.get(13).is_none_or(|b| !b.is_ascii_digit()));
         Dictionary::new(&read(&aff, latin)?, &read(dic, latin)?).ok()
     }
+}
 
-    /// The words that may be wrong. Addresses, numbers and abbreviations in capitals are not looked at.
+#[cfg(any(all(unix, not(target_os = "macos")), target_family = "wasm", test))]
+mod hunspell {
+    use spellbook::Dictionary;
+    use std::ops::Range;
+    use unicode_segmentation::UnicodeSegmentation;
+
+    /// The words that may be wrong. If most of them are, the text is in another language, and none are. Addresses, numbers and abbreviations in capitals are not looked at.
     pub fn check(dictionary: &Dictionary, text: &str) -> Vec<Range<usize>> {
         let mut found = vec![];
-        let mut at = 0;
+        let (mut at, mut words) = (0, 0);
         for part in text.split_inclusive(char::is_whitespace) {
             let from = at;
             at += part.len();
@@ -296,19 +309,20 @@ mod hunspell {
             for (i, word) in part.unicode_word_indices() {
                 let plain = word.replace('\u{2019}', "'");
                 let is_word = word.chars().count() > 1 && !word.chars().any(char::is_numeric) && word.chars().any(char::is_lowercase);
+                words += is_word as usize;
                 if is_word && !dictionary.check(&plain) {
                     found.push(from + i..from + i + word.len());
                 }
             }
         }
-        found
+        if found.len() > 4 && found.len() * 2 > words { vec![] } else { found }
     }
 }
 
 /// The dictionaries of the system, and the words that the user added here.
 #[cfg(all(unix, not(target_os = "macos")))]
 mod system {
-    use super::hunspell;
+    use super::{files, hunspell};
     use spellbook::Dictionary;
     use std::ops::Range;
     use std::path::PathBuf;
@@ -322,7 +336,7 @@ mod system {
         let find = || {
             let settings = ["LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"].map(|n| std::env::var(n).ok());
             let folders = ["/usr/share/hunspell", "/usr/share/myspell", "/usr/share/myspell/dicts", "/app/share/hunspell"].map(PathBuf::from);
-            hunspell::find(&folders, &hunspell::languages(&settings))
+            files::find(&folders, &files::languages(&settings))
         };
         PLACE.get_or_init(find).as_ref()
     }
@@ -333,7 +347,7 @@ mod system {
 
     fn dictionary() -> Option<&'static RwLock<Dictionary>> {
         let load = || {
-            let mut dictionary = hunspell::load(place()?)?;
+            let mut dictionary = files::load(place()?)?;
             let own = own_words().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
             own.lines().filter(|w| !w.is_empty()).for_each(|w| drop(dictionary.add(w)));
             Some(RwLock::new(dictionary))
@@ -374,30 +388,88 @@ mod system {
     }
 }
 
-/// Browsers check their own text fields, but have nothing for others to ask.
+/// Browsers check their own text fields, but have nothing for others to ask. So this has English dictionaries of its own, which are
+/// fetched once somebody types.
 #[cfg(target_family = "wasm")]
 mod system {
+    use super::hunspell;
+    use spellbook::Dictionary;
+    use std::cell::RefCell;
     use std::ops::Range;
 
-    /// Whether it can be taught words.
-    pub const LEARNS: bool = false;
+    pub const LEARNS: bool = true;
+    /// Where the words that the user added are kept.
+    const OWN: &str = "words";
 
-    /// Whether there is a checker. Without one the setting for it does not show.
+    thread_local! {
+        static DICTIONARY: RefCell<Option<Dictionary>> = const { RefCell::new(None) };
+    }
+
+    /// The dictionary for the language of the browser.
+    fn name() -> Option<&'static str> {
+        let language = web_sys::window()?.navigator().language()?.to_lowercase().replace('_', "-");
+        match language.as_str() {
+            "en" | "en-us" | "en-ph" => Some("en_US"),
+            l if l.starts_with("en-") => Some("en_GB"),
+            _ => None,
+        }
+    }
+
+    fn storage() -> Option<web_sys::Storage> {
+        web_sys::window()?.local_storage().ok()?
+    }
+
+    fn own_words() -> String {
+        storage().and_then(|s| s.get_item(OWN).ok()?).unwrap_or_default()
+    }
+
+    /// Fetches the dictionary, unless it is there. If this is dropped before the end, the next time finds what the browser has kept.
+    pub async fn prepare() {
+        let Some(name) = name().filter(|_| DICTIONARY.with_borrow(Option::is_none)) else { return };
+        let mut parts = vec![];
+        for kind in ["aff", "dic"] {
+            let part = crate::fetch(&format!("spelling/{name}.{kind}")).await.and_then(|d| String::from_utf8(d).ok());
+            let Some(part) = part else { return };
+            parts.push(part);
+        }
+        let Ok(mut dictionary) = Dictionary::new(&parts[0], &parts[1]) else { return };
+        own_words().lines().filter(|w| !w.is_empty()).for_each(|w| drop(dictionary.add(w)));
+        DICTIONARY.set(Some(dictionary));
+    }
+
     pub fn is_available() -> bool {
-        false
+        name().is_some()
     }
 
     /// The words that may be wrong.
-    pub fn check(_text: &str) -> Vec<Range<usize>> {
-        vec![]
+    pub fn check(text: &str) -> Vec<Range<usize>> {
+        DICTIONARY.with_borrow(|d| d.as_ref().map(|d| hunspell::check(d, text)).unwrap_or_default())
     }
 
     /// What a wrong word of a text could be, the likeliest first.
-    pub fn suggest(_word: &str, _text: &str) -> Vec<String> {
-        vec![]
+    pub fn suggest(word: &str, _text: &str) -> Vec<String> {
+        let mut all = vec![];
+        DICTIONARY.with_borrow(|d| {
+            if let Some(dictionary) = d {
+                dictionary.suggest(&word.replace('\u{2019}', "'"), &mut all);
+            }
+        });
+        all
     }
 
-    pub fn learn(_word: &str) {}
+    /// Adds a word to the dictionary of the user, for this app in this browser.
+    pub fn learn(word: &str) {
+        // A slash would start its flags.
+        let word = word.replace('/', "");
+        DICTIONARY.with_borrow_mut(|d| {
+            if let Some(dictionary) = d {
+                let _ = dictionary.add(&word);
+            }
+        });
+        if let Some(storage) = storage() {
+            let _ = storage.set_item(OWN, &format!("{}{word}\n", own_words()));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -419,7 +491,7 @@ mod tests {
 
     #[test]
     fn dictionaries_of_the_system() {
-        use super::hunspell;
+        use super::{files, hunspell};
         let folder = tempfile::tempdir().unwrap();
         let write = |name: &str, data: &[u8]| std::fs::write(folder.path().join(name), data).unwrap();
         write("en_US.aff", b"SET UTF-8\nTRY esianrtolcdugmphbyfvkwz\nSFX S Y 1\nSFX S 0 s .\n");
@@ -430,18 +502,35 @@ mod tests {
         write("fr_FR.dic", b"1\nvert\n");
         let find = |settings: &[&str]| {
             let settings: Vec<_> = settings.iter().map(|s| Some(s.to_string())).collect();
-            let found = hunspell::find(&[folder.path().into()], &hunspell::languages(&settings)).unwrap();
+            let found = files::find(&[folder.path().into()], &files::languages(&settings)).unwrap();
             found.file_stem().unwrap().to_string_lossy().into_owned()
         };
         assert_eq!([find(&["en_GB.UTF-8"]), find(&["", "de_LU@euro"]), find(&["C"]), find(&["fr_FR"])], ["en_US", "de_DE", "en_US", "en_US"]);
-        let english = hunspell::load(&folder.path().join("en_US.dic")).unwrap();
+        let english = files::load(&folder.path().join("en_US.dic")).unwrap();
         let wrong = |text: &str| hunspell::check(&english, text).into_iter().map(|r| text[r].to_string()).collect::<Vec<_>>();
         assert_eq!(wrong("Teh ferns, the grene fern don\u{2019}t"), ["Teh", "grene"]);
         assert!(wrong("NASA 3rd me@exampel.com https://exampel.com the").is_empty());
         let mut guesses = vec![];
         english.suggest("teh", &mut guesses);
         assert!(guesses.contains(&"the".to_string()), "{guesses:?}");
-        assert!(hunspell::load(&folder.path().join("de_DE.dic")).unwrap().check("gr\u{fc}n"));
+        assert!(files::load(&folder.path().join("de_DE.dic")).unwrap().check("gr\u{fc}n"));
+    }
+
+    /// Those that come with the web version.
+    #[test]
+    fn dictionaries_of_our_own() {
+        use super::{files, hunspell};
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/spelling");
+        for (name, right, wrong) in [("en_US", "color", "colour"), ("en_GB", "colour", "color")] {
+            let dictionary = files::load(&folder.join(format!("{name}.dic"))).unwrap();
+            let text = format!("The {right} of a {wrong} isn\u{2019}t a mistaek");
+            let found: Vec<&str> = hunspell::check(&dictionary, &text).into_iter().map(|r| &text[r]).collect();
+            assert_eq!(found, [wrong, "mistaek"]);
+            let mut guesses = vec![];
+            dictionary.suggest("mistaek", &mut guesses);
+            assert_eq!(guesses.first().map(String::as_str), Some("mistake"));
+            assert!(hunspell::check(&dictionary, "Dit is een zin in een andere taal dan het Engels").is_empty());
+        }
     }
 
     /// Whichever checker the system has. Some have none for the language of the test.
