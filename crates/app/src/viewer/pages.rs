@@ -522,13 +522,7 @@ impl Viewer {
 
     pub(super) fn insert(&mut self, file: Chosen, at: usize, cx: &mut Context<Self>) {
         let opened = cx.background_executor().spawn(async move {
-            let is_pdf = file.data[..file.data.len().min(1024)].windows(5).any(|w| w == b"%PDF-");
-            let picture = if is_pdf { None } else { markup::read_picture(&file.data) };
-            let opened = match picture {
-                Some(picture) => Document::from_picture(&picture),
-                None => Document::open(file.data),
-            };
-            (file.name, opened)
+            (file.name, crate::open::document(file.data, "", markup::read_picture).map(|o| o.0))
         });
         let shown = self.versions.file();
         // Pages can move while the file is read.

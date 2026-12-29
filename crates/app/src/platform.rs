@@ -16,7 +16,7 @@ pub struct Chosen {
 /// What to choose from.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Files {
-    /// PDFs, and pictures to turn into one.
+    /// PDFs, and pictures and office files to turn into one.
     Documents,
     Pictures,
     /// With a private key, for signing.
@@ -25,6 +25,8 @@ pub enum Files {
 
 /// The kinds of pictures that can be read.
 const PICTURES: [&str; 8] = ["png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff"];
+/// And of office files.
+const OFFICE: [&str; 2] = ["docx", "pptx"];
 
 /// Where a document was saved. There is no path on the web.
 pub struct Saved {
@@ -81,7 +83,10 @@ mod desktop {
             };
             let filters = match files {
                 Files::Documents => vec![
-                    pictures("PDF files and pictures").mimetype("application/pdf").glob("*.[pP][dD][fF]"),
+                    OFFICE.iter().fold(
+                        pictures("PDFs, pictures, Word and PowerPoint").mimetype("application/pdf").glob("*.[pP][dD][fF]"),
+                        |f, end| f.glob(&format!("*.{}", any_case(end))),
+                    ),
                     FileFilter::new("All files").glob("*"),
                 ],
                 Files::Pictures => vec![pictures("Pictures"), FileFilter::new("All files").glob("*")],
@@ -117,7 +122,7 @@ mod desktop {
     #[cfg(target_os = "macos")]
     pub fn choose(files: Files, _: &Window, cx: &App) -> Task<Result<Option<Chosen>, SharedString>> {
         let types: Vec<&str> = match files {
-            Files::Documents => PICTURES.into_iter().chain(["pdf"]).collect(),
+            Files::Documents => PICTURES.into_iter().chain(OFFICE).chain(["pdf"]).collect(),
             Files::Pictures => PICTURES.to_vec(),
             Files::Certificates => vec!["p12", "pfx"],
         };
@@ -461,7 +466,7 @@ mod web {
         let pictures = PICTURES.map(|p| format!(".{p}")).join(",");
         let promise = choose_file(&match files {
             Files::Pictures => pictures,
-            Files::Documents => format!("application/pdf,.pdf,{pictures}"),
+            Files::Documents => format!("application/pdf,.pdf,{},{pictures}", OFFICE.map(|o| format!(".{o}")).join(",")),
             Files::Certificates => ".p12,.pfx".into(),
         });
         cx.foreground_executor().spawn(async move {

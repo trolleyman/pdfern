@@ -528,14 +528,7 @@ impl Viewer {
             // Opening takes the data, so keep a copy in case it needs a password.
             let encrypted = data.windows(8).any(|w| w == b"/Encrypt");
             let copy = if encrypted { data.clone() } else { vec![] };
-            let is_pdf = data[..data.len().min(1024)].windows(5).any(|w| w == b"%PDF-");
-            let picture = if is_pdf { None } else { markup::read_picture(&data) };
-            let is_picture = picture.is_some();
-            let opened = match picture {
-                Some(picture) => Document::from_picture(&picture),
-                None => Document::open_with_password(data, &password),
-            };
-            let opened = opened.map(|document| {
+            let opened = crate::open::document(data, &password, markup::read_picture).map(|(document, is_picture)| {
                 let bookmarks = document.bookmarks();
                 let signed = certificate::describe(&document);
                 (document, bookmarks, is_picture, signed)
@@ -1766,7 +1759,7 @@ impl Viewer {
     }
 
     fn draw_zoom_menu(&self, t: Theme, cx: &mut Context<Self>) -> Div {
-        const CHOICES: [f32; 8] = [50.0, 75.0, 125.0, 150.0, 200.0, 300.0, 400.0, 800.0];
+        const CHOICES: [f32; 9] = [50.0, 75.0, 100.0, 125.0, 150.0, 200.0, 300.0, 400.0, 800.0];
         let now = self.zoom / FULL * 100.0;
         let row = |id: ElementId, on: bool| {
             div()
@@ -1778,12 +1771,10 @@ impl Viewer {
         };
         let choices = CHOICES.map(|percent| {
             row(("zoom", percent as usize).into(), !self.fit_width && (now - percent).abs() < 0.5)
-                .child(format!("{percent}%"))
+                .whitespace_nowrap()
+                .child(if percent == 100.0 { "100% (Actual size)".into() } else { format!("{percent}%") })
                 .on_click(cx.listener(move |this, _, window, cx| this.choose_zoom(percent, window, cx)))
         });
-        let actual = row("zoom-actual".into(), !self.fit_width && (now - 100.0).abs() < 0.5)
-            .child("Actual size")
-            .on_click(cx.listener(|this, _, window, cx| this.choose_zoom(100.0, window, cx)));
         let fit = row("zoom-fit".into(), self.fit_width).child("Fit width").on_click(cx.listener(|this, _, window, cx| {
             this.fit(cx);
             this.close_zoom_menu(window, cx);
@@ -1791,8 +1782,8 @@ impl Viewer {
         div()
             .absolute()
             .top(px(36.0))
-            .left(px(-32.0))
-            .w(px(120.0))
+            .left(px(-50.0))
+            .w(px(150.0))
             .p(px(5.0))
             .flex()
             .flex_col()
@@ -1811,7 +1802,6 @@ impl Viewer {
             }))
             .child(boxed(&self.zoom_field, t).mb(px(5.0)))
             .child(fit)
-            .child(actual)
             .child(div().h(px(1.0)).mx_2().my(px(4.0)).flex_none().bg(t.line))
             .children(choices)
     }
@@ -2153,7 +2143,7 @@ impl Viewer {
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
                     )
                     .when(!small, |d| d.child(
-                        icon_button("open", "Open a PDF or picture (Ctrl+O)", Look::Normal, t)
+                        icon_button("open", "Open a file (Ctrl+O)", Look::Normal, t)
                             .on_click(cx.listener(|this, _, window, cx| this.choose(window, cx))),
                     ))
                     .child(
