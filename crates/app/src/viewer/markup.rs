@@ -42,6 +42,8 @@ pub(super) enum Tool {
     Select,
     /// Moving what is part of the page.
     Arrange,
+    /// Making a form.
+    Field,
     /// Dragging the place of a certificate signature.
     Certify,
 }
@@ -196,8 +198,10 @@ impl Ink {
 
 /// What a number in one of the bars is for.
 #[derive(Clone, Copy, PartialEq)]
-enum Measure {
+pub(super) enum Measure {
     Text,
+    /// In a field of a form, where 0 means as large as fits.
+    Field,
     Pen,
     /// The highlighter where there is no text.
     Marker,
@@ -211,6 +215,7 @@ impl Measure {
     fn choices(self) -> &'static [f32] {
         match self {
             Measure::Text => &[8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 24.0, 32.0, 48.0, 72.0, 96.0],
+            Measure::Field => &[0.0, 6.0, 8.0, 9.0, 10.0, 11.0, 12.0, 14.0, 16.0, 18.0, 24.0, 32.0],
             Measure::Marker => &[6.0, 8.0, 10.0, 12.0, 14.0, 18.0, 24.0, 32.0, 48.0, 96.0, 200.0],
             Measure::Edge => &[0.0, 0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0],
             Measure::Round => &[0.0, 4.0, 8.0, 12.0, 16.0, 24.0, 32.0, 48.0],
@@ -221,11 +226,16 @@ impl Measure {
     fn limits(self) -> (f32, f32) {
         match self {
             Measure::Text => (1.0, 400.0),
+            Measure::Field => (0.0, 144.0),
             Measure::Pen => (0.25, 100.0),
             Measure::Marker => (0.25, 1000.0),
             Measure::Edge => (0.0, 100.0),
             Measure::Round => (0.0, 1000.0),
         }
+    }
+
+    fn label(self, size: f32) -> String {
+        if self == Measure::Field && size == 0.0 { "Auto".into() } else { short(size) }
     }
 }
 
@@ -501,13 +511,16 @@ impl Viewer {
     }
 
     pub(super) fn has_annotation(&mut self, page: usize, id: usize) -> bool {
-        self.annotation((page, id)).is_some()
+        self.has_field(page, id) || self.annotation((page, id)).is_some()
     }
 
     /// What floats above its page: which one the page has to leave out, how it is now, and a version that has it like that.
     pub(super) fn to_float(&mut self) -> Option<(usize, Option<usize>, Annotation, Arc<Document>)> {
         if let Some(d) = &self.markup.draft {
             return Some((d.page, d.old.as_ref().map(|a| a.id), d.now.clone(), d.version.clone()?));
+        }
+        if self.is_making_forms() {
+            return self.field_to_float();
         }
         let (page, a) = self.chosen()?;
         let moves = matches!(a.kind, Kind::Text | Kind::Picture | Kind::Drawing | Kind::Comment | Kind::Figure(_)) && !a.locked;
@@ -623,6 +636,7 @@ impl Viewer {
     pub(super) fn finish_markup(&mut self, cx: &mut Context<Self>) {
         self.complete_markup(cx);
         self.group.clear();
+        self.maker.leave();
         self.markup.chosen = None;
         self.markup.cropping = false;
         self.markup.picker = None;
@@ -632,6 +646,7 @@ impl Viewer {
 
     /// Puts what is being typed, drawn or moved in the document. What is chosen stays chosen.
     pub(super) fn complete_markup(&mut self, cx: &mut Context<Self>) {
+        self.keep_typed(cx);
         self.markup.action = None;
         self.finish_strokes(cx);
         self.finish_editing(cx);
@@ -646,7 +661,7 @@ impl Viewer {
 
     /// Whether something is being typed or drawn that is not in the document yet.
     pub(super) fn has_unfinished(&self, cx: &App) -> bool {
-        if self.typed_title(cx).is_some() {
+        if self.typed_title(cx).is_some() || self.is_typing_setting() {
             return true;
         }
         if let Some(draft) = &self.markup.draft {
@@ -750,6 +765,9 @@ impl Viewer {
             self.close_sizes(window, cx);
             return true;
         }
+        if self.maker_release(cx) {
+            return true;
+        }
         if self.close_picker(cx) {
             self.refocus(window, cx);
             return true;
@@ -794,7 +812,7 @@ impl Viewer {
     }
 
     pub(super) fn remove_chosen(&mut self, cx: &mut Context<Self>) {
-        if self.arrange_remove(cx) || self.remove_group(cx) {
+        if self.remove_field(cx) || self.arrange_remove(cx) || self.remove_group(cx) {
             return;
         }
         if matches!(self.markup.editing, Some(Editing::Text(..) | Editing::NewText(..) | Editing::NewComment(..) | Editing::Form(..))) {
@@ -1143,6 +1161,9 @@ impl Viewer {
         }
         cx.spawn(async move |this, cx| {
             let text = item.text();
+            if this.update(cx, |this, cx| this.paste_field(text.clone(), cx)).unwrap_or(true) {
+                return;
+            }
             let pages = this.update(cx, |this, cx| {
                 let copied = cx.try_global::<pages::Copied>().filter(|c| Some(&c.text) == text.as_ref()).map(|c| c.document.clone());
                 if let Some(document) = &copied {
@@ -1264,7 +1285,9 @@ impl Viewer {
         match was {
             Some(Drag::Markup) => {
                 self.group.let_go();
-                self.abandon(cx);
+                if !self.maker_release(cx) {
+                    self.abandon(cx);
+                }
             }
             Some(Drag::Select(..)) => self.selection = None,
             Some(Drag::Pages(..)) => {
@@ -1279,6 +1302,10 @@ impl Viewer {
     pub(super) fn markup_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         // The colour that was picked stays.
         self.close_picker(cx);
+        if self.is_making_forms() {
+            self.maker_down(e, cx);
+            return true;
+        }
         let (page, x, y) = self.point_on_page(e.position);
         let at = self.local(e.position);
         let near = |p: Spot| (p.0 - at.0).hypot(p.1 - at.1) <= REACH;
@@ -1495,6 +1522,9 @@ impl Viewer {
     }
 
     pub(super) fn markup_move(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_making_forms() {
+            return self.maker_move(cx);
+        }
         if self.is_arranging() && self.markup.action.is_none() {
             return self.arrange_move(cx);
         }
@@ -1631,6 +1661,9 @@ impl Viewer {
     }
 
     pub(super) fn markup_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_making_forms() {
+            return self.maker_up(cx);
+        }
         if self.is_arranging() && self.markup.action.is_none() {
             return self.arrange_up(cx);
         }
@@ -1784,6 +1817,7 @@ impl Viewer {
             }
             Some(Tool::Arrange) if !over_added => return Some(self.arrange_cursor()),
             Some(Tool::Arrange) => {}
+            Some(Tool::Field) => return Some(self.maker_cursor()),
             Some(Tool::Select) | None => {}
             Some(_) => return Some(CursorStyle::Crosshair),
         }
@@ -2422,6 +2456,7 @@ impl Viewer {
     fn size_now(&mut self, what: Measure, chosen: bool) -> f32 {
         let chosen = if chosen { self.chosen() } else { None };
         match (what, chosen) {
+            (Measure::Field, _) => self.field_text_size(),
             (Measure::Text, Some((_, a))) => a.text_size,
             (Measure::Pen | Measure::Marker, Some((_, a))) => a.width,
             (Measure::Marker, None) => self.markup.marker,
@@ -2438,6 +2473,9 @@ impl Viewer {
         let (least, most) = what.limits();
         let size = size.clamp(least, most);
         cx.notify();
+        if what == Measure::Field {
+            return self.use_field_text_size(size, cx);
+        }
         if !chosen {
             self.finish_strokes(cx);
         }
@@ -2447,7 +2485,7 @@ impl Viewer {
             Measure::Marker if !chosen => self.markup.marker = size,
             Measure::Edge => self.markup.edge = size,
             Measure::Round => self.markup.round = size,
-            Measure::Pen | Measure::Marker => {}
+            Measure::Pen | Measure::Marker | Measure::Field => {}
         }
         if !chosen {
             return;
@@ -2470,6 +2508,7 @@ impl Viewer {
         match event {
             FieldEvent::Enter { .. } => {
                 let text = self.size_field.read(cx).text().trim().trim_end_matches("pt").trim_end().replace(',', ".");
+                let text = if text.eq_ignore_ascii_case("auto") { "0" } else { &text };
                 if let (Ok(size), Some((what, chosen))) = (text.parse::<f32>(), self.markup.sizes)
                     && size.is_finite()
                     && (size > 0.0 || size == what.limits().0)
@@ -2490,7 +2529,7 @@ impl Viewer {
     }
 
     /// A size with buttons to change it, and a list to choose from. The list has at most `room` above or below.
-    fn size_control(&mut self, what: Measure, chosen: bool, (up, room): (bool, f32), t: Theme, cx: &mut Context<Self>) -> Div {
+    pub(super) fn size_control(&mut self, what: Measure, chosen: bool, (up, room): (bool, f32), t: Theme, cx: &mut Context<Self>) -> Div {
         let now = self.size_now(what, chosen);
         let open = self.markup.sizes == Some((what, chosen));
         let step = |by: f32| {
@@ -2499,6 +2538,8 @@ impl Viewer {
                 // Whole numbers, and below them a half.
                 let next = if by > 0.0 { (now + 1.0).floor() } else { (now - 1.0).ceil() };
                 let next = match next {
+                    // Text that small is not wanted, so what is as large as fits is next to 4.
+                    v if what == Measure::Field && v < 4.0 => if by > 0.0 { 4.0 } else { 0.0 },
                     v if v >= 1.0 => v,
                     // Half, and then nothing if that is possible.
                     _ if by < 0.0 && now <= 0.5 => what.limits().0,
@@ -2509,7 +2550,7 @@ impl Viewer {
             })
         };
         let (smaller, larger) = match what {
-            Measure::Text => ("Smaller text", "Larger text"),
+            Measure::Text | Measure::Field => ("Smaller text", "Larger text"),
             Measure::Round => ("Sharper corners", "Rounder corners"),
             _ => ("Thinner line", "Thicker line"),
         };
@@ -2520,7 +2561,7 @@ impl Viewer {
             .text_center()
             .rounded(px(6.0))
             .map(|d| if open { d.bg(t.pressed) } else { d.hover(|s| s.bg(t.hover)).active(|s| s.bg(t.pressed)) })
-            .child(short(now))
+            .child(what.label(now))
             .on_hover(cx.listener(|this, over: &bool, _, _| this.markup.over_sizes = *over))
             .on_click(cx.listener(move |this, _, window, cx| {
                 if this.markup.sizes == Some((what, chosen)) {
@@ -2528,7 +2569,7 @@ impl Viewer {
                 }
                 this.close_picker(cx);
                 this.markup.sizes = Some((what, chosen));
-                let now = short(this.size_now(what, chosen));
+                let now = what.label(this.size_now(what, chosen));
                 this.size_field.update(cx, |f, cx| {
                     f.set_text(now, cx);
                     f.take_focus(window, cx);
@@ -2544,7 +2585,7 @@ impl Viewer {
                     .py(px(3.0))
                     .rounded(px(5.0))
                     .map(|d| if *size == now { d.bg(t.pressed) } else { d.hover(|s| s.bg(t.hover)) })
-                    .child(short(*size))
+                    .child(what.label(*size))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.use_size(what, chosen, *size, cx);
                         this.close_sizes(window, cx);
@@ -2577,7 +2618,7 @@ impl Viewer {
             place.child(deferred(panel))
         });
         // How thick the line is on the page, as it is shown now.
-        let dot = (!matches!(what, Measure::Text | Measure::Round)).then(|| {
+        let dot = (!matches!(what, Measure::Text | Measure::Field | Measure::Round)).then(|| {
             let wide = px((now * self.zoom).clamp(1.0, DOT));
             let ink = color(self.line_color(chosen).unwrap_or(self.markup.strong)).opacity(self.opacity_now(chosen));
             div().size(px(DOT)).mx(px(2.0)).flex_none().flex().items_center().justify_center().child(div().size(wide).rounded_full().bg(ink))
@@ -2694,13 +2735,18 @@ impl Viewer {
                     cx.notify();
                 }))))
             }
+            Some(Tool::Field) => self.field_bar(room - 50.0, t, cx),
             _ => None,
         };
         let tool = |icon: &'static str, tip: &'static str, tool: Tool, cx: &mut Context<Self>| {
             let look = if self.markup.tool == Some(tool) { Look::On } else { Look::Normal };
             icon_button(icon, tip, look, t).on_click(cx.listener(move |this, _, _, cx| this.pick(Some(tool), cx)))
         };
-        let figures = if let Some(Tool::Figure(now)) = self.markup.tool { Some(self.figures(now, t, cx)) } else { None };
+        let figures = match self.markup.tool {
+            Some(Tool::Figure(now)) => Some(self.figures(now, t, cx)),
+            Some(Tool::Field) => Some(self.field_kinds(t, cx)),
+            _ => None,
+        };
         let line = || div().w(px(1.0)).h(px(20.0)).mx_1().bg(t.line);
         let tools = bar(t)
             .child(tool("highlight", "Highlight (Ctrl+H)", Tool::Mark(Mark::Highlight), cx))
@@ -2719,6 +2765,7 @@ impl Viewer {
                 icon_button("sign", "Add signature", Look::Normal, t)
                     .on_click(cx.listener(|this, _, window, cx| this.sign(window, cx))),
             )
+            .child(tool("form", "Add form field", Tool::Field, cx))
             .child(line())
             .child(tool("select", "Select several", Tool::Select, cx))
             .child(tool("arrange", "Move elements", Tool::Arrange, cx));
@@ -2935,7 +2982,7 @@ fn outline(figure: Figure, [l, t, r, b]: [f32; 4], round: f32) -> Vec<Spot> {
 }
 
 /// What tools and their options are on.
-fn bar(t: Theme) -> Div {
+pub(super) fn bar(t: Theme) -> Div {
     let bar = div().p(px(5.0)).flex().items_center().gap(px(2.0)).rounded(px(10.0));
     bar.bg(t.panel).border_1().border_color(t.line).shadow_lg().occlude()
 }
