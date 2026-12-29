@@ -601,7 +601,8 @@ fn draw_picture(page: &mut Page, picture: &Picture, steps: &[Step], path: &Path,
     let [l, t, r, b] = picture.crop;
     // How large all of the picture is when what is left of it fills the shape.
     let (all_w, all_h) = ((w / (1.0 - l - r)).min(FAR), (h / (1.0 - t - b)).min(FAR));
-    let plain = is_rectangle(steps) && picture.crop.iter().chain(&picture.inset).all(|v| *v >= -1e-4 && *v < 1e-4) && picture.tile.is_none();
+    let whole = picture.crop.iter().chain(&picture.inset).all(|v| v.abs() < 1e-4);
+    let plain = whole && picture.tile.is_none() && is_rectangle(steps);
     if !plain {
         page.surface.push_clip_path(path, &FillRule::NonZero);
     }
@@ -638,7 +639,8 @@ fn is_rectangle(steps: &[Step]) -> bool {
 /// A path of krilla, unless there is nothing in it.
 pub fn path(steps: &[Step]) -> Option<Path> {
     let mut path = PathBuilder::new();
-    let safe = |p: Point| (if p.0.is_finite() { p.0.clamp(-FAR, FAR) } else { 0.0 }, if p.1.is_finite() { p.1.clamp(-FAR, FAR) } else { 0.0 });
+    let near = |v: f32| if v.is_finite() { v.clamp(-FAR, FAR) } else { 0.0 };
+    let safe = |p: Point| (near(p.0), near(p.1));
     for step in steps {
         match *step {
             Step::Move(p) => {

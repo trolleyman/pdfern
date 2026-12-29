@@ -14,5 +14,6 @@ Fonts that the computer lacks are replaced by similar ones.
 | `table.rs` | Tables: how high rows are, borders, and splitting rows between pages |
 | `numbering.rs` | Numbers and bullets of lists as text |
 | `drawing.rs` | DrawingML: shapes, fills, lines and pictures, which both formats share |
+| `chart.rs` | Charts, from the values that the file keeps next to them |
 | `docx.rs` | Word |
-| `pptx.rs` | PowerPoint |
+| `pptx.rs` | PowerPoint: slides with what they take from their layouts and masters, the text in shapes, and tables |
