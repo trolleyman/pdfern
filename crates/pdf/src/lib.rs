@@ -25,6 +25,7 @@ mod tables;
 mod words;
 
 pub use annotate::{Annotation, Change, Face, Family, Figure, Kind, LINE, Mark, New, PADDING, Picture, Rgb, Shape, Stack, TextRow};
+pub use annotate::{Answer, Byline, Comment, State, Status, read_date};
 pub use content::{Item, ItemKind, Items, Rework};
 pub use fields::{FieldChange, FieldKind, FieldSetup};
 pub use forms::{Fill, FormField, Input};

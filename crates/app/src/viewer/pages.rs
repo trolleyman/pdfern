@@ -98,6 +98,7 @@ impl Viewer {
         renumber(&mut self.edited, &to);
         renumber(&mut self.fields, &to);
         self.markup.renumber(&to);
+        self.comments.renumber(&to);
         // Links say which page they lead to.
         self.links.clear();
         self.stale_texts = self.texts.keys().copied().collect();
@@ -399,7 +400,7 @@ impl Viewer {
 
     /// Whether the Delete key is meant for the chosen pages, which the sidebar then shows.
     pub(super) fn has_picked(&self) -> bool {
-        self.picked.active && self.shows_sidebar() && !self.show_bookmarks && !self.picked.pages.is_empty()
+        self.picked.active && self.shows_sidebar() && self.side == Side::Pages && !self.picked.pages.is_empty()
     }
 
     /// Chooses pages that came back, or lets go of all.
@@ -537,7 +538,7 @@ impl Viewer {
     }
 
     pub(super) fn over_thumbs(&self) -> bool {
-        self.shows_sidebar() && !self.show_bookmarks && self.thumb_scroll.bounds().contains(&self.mouse)
+        self.shows_sidebar() && self.side == Side::Pages && self.thumb_scroll.bounds().contains(&self.mouse)
     }
 
     /// Where a file would go that is being dragged over the sidebar.

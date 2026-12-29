@@ -75,6 +75,8 @@ pub struct Settings {
     pub folder: Option<PathBuf>,
     /// The files that were opened last, the newest first.
     pub recent: Vec<PathBuf>,
+    /// The name for comments. If it is empty, that is the one the system has.
+    pub author: String,
 }
 
 /// How wide the sidebar can be, and is at first.
@@ -90,6 +92,7 @@ impl Global for Settings {}
 impl Settings {
     fn read(text: &str) -> Settings {
         let folder = text.lines().rev().find_map(|l| l.strip_prefix("folder="));
+        let author = text.lines().rev().find_map(|l| l.strip_prefix("author="));
         let width = text.lines().rev().find_map(|l| l.trim().strip_prefix("sidebar-width=")?.parse().ok());
         let count = |key: &str, allowed: std::ops::RangeInclusive<usize>| {
             let stored = text.lines().rev().find_map(|l| l.trim().strip_prefix(key)?.parse().ok());
@@ -110,6 +113,7 @@ impl Settings {
             sidebar_width: width.filter(|w| SIDEBAR_WIDTHS.contains(w)).unwrap_or(SIDEBAR_WIDTH),
             folder: folder.map(PathBuf::from).filter(|f| f.is_absolute()),
             recent: text.lines().filter_map(|l| l.strip_prefix("recent=")).map(PathBuf::from).filter(|f| f.is_absolute()).collect(),
+            author: author.unwrap_or_default().trim().into(),
         }
     }
 
@@ -128,6 +132,7 @@ impl Settings {
             + &format!("sidebar-width={}\n", self.sidebar_width)
             + &folder.map(|f| format!("folder={f}\n")).unwrap_or_default()
             + &self.recent.iter().filter_map(|p| p.to_str()).filter(|p| !p.contains(['\n', '\r'])).map(|p| format!("recent={p}\n")).collect::<String>()
+            + &format!("author={}\n", self.author.replace(['\n', '\r'], " "))
     }
 
     pub fn load(cx: &mut App) {
@@ -320,7 +325,7 @@ mod tests {
     fn reads_back_what_it_writes() {
         // Without a drive, a path on Windows is not a whole one.
         let path = |p: &str| PathBuf::from(if cfg!(windows) { format!("C:{p}") } else { p.into() });
-        let settings = Settings { appearance: Appearance::Dark, zoom: Zoom::Width, sidebar: Sidebar::Hidden, acceleration: Acceleration::Off, tools: Tools::Hidden, smooth: Smooth::Off, history: History::Hidden, home_end: HomeEnd::Off, spelling: Spelling::Off, columns: 3, thumb_columns: 4, sidebar_width: 312.0, folder: Some(path("/a folder/=b ")), recent: vec![path("/b=c.pdf"), path("/a.pdf ")] };
+        let settings = Settings { appearance: Appearance::Dark, zoom: Zoom::Width, sidebar: Sidebar::Hidden, acceleration: Acceleration::Off, tools: Tools::Hidden, smooth: Smooth::Off, history: History::Hidden, home_end: HomeEnd::Off, spelling: Spelling::Off, columns: 3, thumb_columns: 4, sidebar_width: 312.0, folder: Some(path("/a folder/=b ")), recent: vec![path("/b=c.pdf"), path("/a.pdf ")], author: "Ada = Ben".into() };
         assert_eq!(Settings::read(&settings.text()), settings);
     }
 
@@ -328,7 +333,7 @@ mod tests {
     fn uses_defaults_for_what_it_does_not_know() {
         let settings = Settings::read("appearance=purple\nnonsense\nzoom=actual\nsidebar-width=1e9\ncolumns=0\nthumbnail-columns=99");
         let expected =
-            Settings { appearance: Appearance::System, zoom: Zoom::Actual, sidebar: Sidebar::Shown, acceleration: Acceleration::On, tools: Tools::Shown, smooth: Smooth::On, history: History::Shown, home_end: HomeEnd::Document, spelling: Spelling::On, columns: 1, thumb_columns: 1, sidebar_width: SIDEBAR_WIDTH, folder: None, recent: vec![] };
+            Settings { appearance: Appearance::System, zoom: Zoom::Actual, sidebar: Sidebar::Shown, acceleration: Acceleration::On, tools: Tools::Shown, smooth: Smooth::On, history: History::Shown, home_end: HomeEnd::Document, spelling: Spelling::On, columns: 1, thumb_columns: 1, sidebar_width: SIDEBAR_WIDTH, folder: None, recent: vec![], author: String::new() };
         assert_eq!(settings, expected);
     }
 }

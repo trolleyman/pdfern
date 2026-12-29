@@ -3,6 +3,7 @@ mod about;
 mod arrange;
 mod certificate;
 mod color;
+mod comments;
 #[cfg(target_os = "macos")]
 mod drag_out;
 mod edit;
@@ -23,6 +24,7 @@ mod spelling;
 
 use crate::bench::Bench;
 pub use recent::OpenRecent;
+use comments::{Scrolled, Side};
 use crate::field::{Field, FieldEvent, Placed};
 use crate::frame;
 use crate::touch::{self, Hold};
@@ -217,7 +219,7 @@ impl Search {
 }
 
 /// Where the scroll bar of a list is, if not everything fits.
-fn scrollbar_of(list: &ScrollHandle) -> Option<Bounds<Pixels>> {
+fn scrollbar_of(list: &Scrolled) -> Option<Bounds<Pixels>> {
     let (area, most) = (list.bounds(), list.max_offset().y);
     if most <= px(0.0) || area.size.height <= px(0.0) {
         return None;
@@ -281,6 +283,7 @@ pub struct Viewer {
     document: Option<Arc<Document>>,
     versions: edit::Versions,
     markup: markup::Markup,
+    comments: comments::Comments,
     float: Option<float::Float>,
     group: group::Group,
     /// For the size of text and pens.
@@ -396,8 +399,8 @@ pub struct Viewer {
     bookmarks: Vec<Bookmark>,
     /// The bookmarks whose contents are shown, by index.
     unfolded: HashSet<usize>,
-    /// The sidebar shows bookmarks rather than thumbnails.
-    show_bookmarks: bool,
+    /// What the sidebar shows.
+    side: Side,
     page_field: Entity<Field>,
     zoom_menu: bool,
     /// The mouse is over the button of the zoom menu.
@@ -456,7 +459,11 @@ impl Viewer {
             this.update(cx, |this, cx| this.may_close(window, cx)).unwrap_or(true)
         });
         let markup = markup::Markup::new(cx);
+        let comments = comments::Comments::new(cx);
+        let [answer_field, name_field] = comments.fields();
         let subscriptions = vec![
+            cx.subscribe_in(answer_field, window, Self::answer_event),
+            cx.subscribe_in(name_field, window, Self::name_event),
             cx.subscribe_in(markup.field(), window, Self::markup_event),
             cx.subscribe_in(&color_field, window, Self::color_event),
             cx.subscribe_in(&size_field, window, Self::size_event),
@@ -508,6 +515,7 @@ impl Viewer {
             edits: 0,
             edited: HashMap::new(),
             markup,
+            comments,
             cursor: None,
             stale_texts: HashSet::new(),
             pages: HashMap::new(),
@@ -551,7 +559,7 @@ impl Viewer {
             shown_page: 0,
             bookmarks: vec![],
             unfolded: HashSet::new(),
-            show_bookmarks: false,
+            side: Side::Pages,
             page_field,
             zoom_menu: false,
             over_zoom: false,
@@ -740,8 +748,11 @@ impl Viewer {
         self.history.clear();
         self.future.clear();
         self.unfolded = (0..bookmarks.len()).filter(|i| bookmarks[*i].open).collect();
-        self.show_bookmarks &= !bookmarks.is_empty();
+        if self.side == Side::Bookmarks && bookmarks.is_empty() {
+            self.side = Side::Pages;
+        }
         self.bookmarks = bookmarks;
+        self.reset_comments(cx);
         self.pending.clear();
         self.failed.clear();
         self.selection = None;
@@ -1801,7 +1812,7 @@ impl Viewer {
         if self.is_keeping() {
             window.request_animation_frame();
         }
-        if self.shows_sidebar() && !self.show_bookmarks && self.glide() {
+        if self.shows_sidebar() && self.side == Side::Pages && self.glide() {
             window.request_animation_frame();
         }
         if matches!(self.drag, Some(Drag::Pages(..))) {
@@ -1874,11 +1885,13 @@ impl Viewer {
         }
     }
 
-    fn scroll_of(&self, list: List) -> ScrollHandle {
-        if list == List::Panel {
-            return self.licence_scroll.0.borrow().base_handle.clone();
-        }
-        if self.show_bookmarks { self.bookmark_scroll.0.borrow().base_handle.clone() } else { self.thumb_scroll.clone() }
+    fn scroll_of(&self, list: List) -> Scrolled {
+        Scrolled::Handle(match (list, self.side) {
+            (List::Panel, _) => self.licence_scroll.0.borrow().base_handle.clone(),
+            (_, Side::Pages) => self.thumb_scroll.clone(),
+            (_, Side::Bookmarks) => self.bookmark_scroll.0.borrow().base_handle.clone(),
+            (_, Side::Comments) => return self.comments.scrolled(),
+        })
     }
 
     fn keep_sidebar_size(&mut self, cx: &mut Context<Self>) {
@@ -2464,37 +2477,19 @@ impl Viewer {
     }
 
     fn draw_sidebar(&mut self, t: Theme, cx: &mut Context<Self>) -> Div {
-        let bookmarks = self.show_bookmarks;
-        let tab = |id: &'static str, name: &'static str, on: bool| {
-            div()
-                .id(id)
-                .flex_1()
-                .py(px(3.0))
-                .text_center()
-                .rounded(px(5.0))
-                .map(|d| if on { d.bg(t.pressed) } else { d.text_color(t.faint).hover(|s| s.bg(t.hover)) })
-                .child(name)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.show_bookmarks = id == "bookmarks-tab";
-                    cx.notify();
-                }))
-        };
-        let tabs = (!self.bookmarks.is_empty()).then(|| {
-            div()
-                .flex_none()
-                .p(px(6.0))
-                .flex()
-                .gap_1()
-                .border_b_1()
-                .border_color(t.line)
-                .child(tab("pages-tab", "Pages", !bookmarks))
-                .child(tab("bookmarks-tab", "Bookmarks", bookmarks))
-        });
-        let list = if bookmarks {
+        let tabs = self.draw_tabs(t, cx);
+        if self.side != Side::Pages {
             self.thumb_range = 0..0;
-            uniform_list("bookmarks", self.shown_bookmarks().len(), cx.processor(Self::draw_bookmarks)).size_full().track_scroll(&self.bookmark_scroll).into_any_element()
-        } else {
-            self.draw_thumbs(t, cx).into_any_element()
+        }
+        let list = match self.side {
+            Side::Pages => self.draw_thumbs(t, cx).into_any_element(),
+            Side::Bookmarks => uniform_list("bookmarks", self.shown_bookmarks().len(), cx.processor(Self::draw_bookmarks)).size_full().track_scroll(&self.bookmark_scroll).into_any_element(),
+            Side::Comments => self.draw_comments(t, cx),
+        };
+        let below = match self.side {
+            Side::Pages => Some(self.draw_thumb_slider(t, cx)),
+            Side::Bookmarks => None,
+            Side::Comments => Some(self.draw_comment_filter(t, cx)),
         };
         div()
             .w(px(self.sidebar_shown_width()))
@@ -2508,7 +2503,7 @@ impl Viewer {
             .border_color(t.line)
             .children(tabs)
             .child(div().relative().flex_1().min_h_0().child(list).child(self.draw_scrollbar(List::Sidebar, t, cx)))
-            .when(!bookmarks, |d| d.child(self.draw_thumb_slider(t, cx)))
+            .children(below)
     }
 
     /// The name of the file. Where it is and its title show when the mouse is over it.
@@ -2827,6 +2822,7 @@ impl Viewer {
 
     fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_open = !self.settings_open;
+        self.show_name(cx);
         // So that Escape closes it.
         self.focus.focus(window, cx);
         cx.notify();
@@ -2878,6 +2874,7 @@ impl Viewer {
             .child(row("Sidebar at start", options(Sidebar::ALL, now.sidebar, t, move |v, _, cx| sidebar(cx, &|s| s.sidebar = v))))
             .child(row("Back/forward buttons", options(History::ALL, now.history, t, move |v, _, cx| history(cx, &|s| s.history = v))))
             .child(row("Home/End keys", options(HomeEnd::ALL, now.home_end, t, move |v, _, cx| home_end(cx, &|s| s.home_end = v))))
+            .child(row("Your name", boxed(self.comments.name_field(), t)))
             .when(crate::spelling::AVAILABLE, |d| {
                 d.child(row("Check spelling", options(Spelling::ALL, now.spelling, t, move |v, _, cx| spelling(cx, &|s| s.spelling = v))))
             })
@@ -3161,6 +3158,7 @@ impl Render for Viewer {
             self.page_field.update(cx, |f, cx| f.set_text(label, cx));
         }
 
+        self.follow_comments(window, cx);
         let sidebar = sidebar.then(|| self.draw_sidebar(t, cx));
         let (beside_pages, over) = if self.is_small() {
             // A tap beside it closes it.
