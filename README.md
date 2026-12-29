@@ -10,7 +10,7 @@ Fast, open source, local-first PDF editor for desktop and web.
 - Opens PDFs, pictures, and Word and PowerPoint files
 - Viewer with thumbnails, bookmarks, search and printing
 - Highlights, comments with replies, drawing, shapes, text boxes and pictures
-- Edit the text of a page
+- Edit the text of a page, bookmarks and links
 - Fill in forms, and make them
 - Reorder, rotate, crop, delete and add pages
 - Page numbers, headers, footers and watermarks

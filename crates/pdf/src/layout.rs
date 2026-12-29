@@ -23,7 +23,7 @@ pub use page::Comment;
 pub use picture::Picture;
 pub use words::Style;
 
-use crate::{Document, Target};
+use crate::{Document, NewBookmark, Target};
 use paragraphs::Origin;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -255,6 +255,37 @@ pub enum Destination {
     Anchor(usize),
     /// Leads nowhere.
     None,
+}
+
+impl Layout {
+    /// The headings as bookmarks. None is more than one level below the one before.
+    pub fn bookmarks(&self) -> Vec<NewBookmark> {
+        let mut found: Vec<NewBookmark> = vec![];
+        let mut last = None;
+        for (at, block) in self.sections.iter().flat_map(|s| &s.blocks).enumerate() {
+            let Block::Paragraph(p) = block else { continue };
+            let depth = match p.kind {
+                Kind::Text => continue,
+                Kind::Title => 0,
+                Kind::Heading(level) => level.max(1) as usize - 1,
+            };
+            let text = finish::text(p);
+            let title = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            if title.is_empty() {
+                continue;
+            }
+            match found.last_mut() {
+                // A title can have several lines that look different.
+                Some(one) if p.kind == Kind::Title && last.is_some_and(|l| l + 1 == at) => one.title += &format!(" {title}"),
+                before => {
+                    let depth = depth.min(before.map_or(0, |b| b.depth + 1));
+                    found.push(NewBookmark { title, depth, page: p.origin.page, height: p.origin.rect[1].max(0.0) });
+                }
+            }
+            last = (p.kind == Kind::Title).then_some(at);
+        }
+        found
+    }
 }
 
 /// Reads a document page by page, so that others can do something in between.

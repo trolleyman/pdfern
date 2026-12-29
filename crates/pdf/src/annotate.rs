@@ -10,6 +10,7 @@ use std::fmt::Write;
 use std::sync::Arc;
 use tiny_skia::{PathSegment, Point, Transform};
 
+mod links;
 mod replies;
 pub use replies::{Answer, Byline, Comment, State, Status, read_date};
 

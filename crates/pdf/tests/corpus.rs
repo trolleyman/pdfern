@@ -69,7 +69,9 @@ fn saved_changes_read_back() {
             let again = Document::open_with_password(bytes, password).expect(name);
             assert_eq!(again.page_count(), original.page_count(), "{name}");
             assert!(again.render(last, 0.5).unwrap().rgba == turned.render(last, 0.5).unwrap().rgba, "{name}: looks the same");
-            assert_eq!(format!("{:?}", again.bookmarks()), format!("{:?}", turned.bookmarks()), "{name}");
+            // Their objects can have other numbers.
+            let bookmarks = |d: &Document| d.bookmarks().into_iter().map(|b| (b.title, b.depth, b.open, b.target)).collect::<Vec<_>>();
+            assert_eq!(bookmarks(&again), bookmarks(&turned), "{name}");
         }
     }
 }

@@ -1,6 +1,6 @@
 //! Goes through the whole downloaded corpus, which takes minutes. To be run when what it tests changes:
 //! `cargo test --profile fast -p pdfrond-pdf --test sweep -- --ignored --nocapture`. With `KEEP` as a folder, files are left there.
-use pdfrond_pdf::{Document, Facts, HeaderFooter, Level, Shrinker, Stamp, Watermark};
+use pdfrond_pdf::{Bookmark, BookmarkPlace, Document, Facts, HeaderFooter, Level, Link, NewBookmark, Shrinker, Stamp, Target, Watermark};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -196,4 +196,71 @@ fn running_everywhere() {
         }
         Ok(())
     });
+}
+
+/// Changes a bookmark and a link of every file that has some. The others have to stay as they were.
+#[test]
+#[ignore]
+fn bookmarks_and_links_everywhere() {
+    let (marked, linked) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let place = |b: &Bookmark| (b.title.clone(), b.depth, b.open, b.target.clone());
+    let e = |e: pdfrond_pdf::Error| e.0;
+    sweep(|name, document| {
+        let old = document.bookmarks();
+        if !old.is_empty() {
+            marked.fetch_add(1, Ordering::Relaxed);
+            let at = old.len() / 2;
+            // Where one can be added, and taken out of again, without a change to the others.
+            let new = NewBookmark { title: "Neu \u{2713}".into(), depth: 0, page: document.page_count() - 1, height: 12.0 };
+            let (added, id) = document.add_bookmark(new, BookmarkPlace { inside: None, before: Some(old[0].id) }).map_err(e)?;
+            let renamed = added.rename_bookmark(old[at].id, "Other").map_err(e)?;
+            let data = renamed.save();
+            keep(name, &data);
+            let again = document.reopen(data).map_err(e)?.bookmarks();
+            let mut wanted: Vec<_> = old.iter().map(place).collect();
+            wanted[at].0 = "Other".into();
+            if again[1..].iter().map(place).ne(wanted.iter().cloned()) {
+                return Err("other bookmarks changed".into());
+            }
+            let there = matches!(again[0].target, Some(Target::Page(p, Some(y))) if p + 1 == document.page_count() && (y - 12.0).abs() < 0.1);
+            if again[0].title != "Neu \u{2713}" || !there {
+                return Err(format!("the new bookmark is {:?}", again[0]));
+            }
+            // To the end and back, with those inside it.
+            let next = old.iter().skip(1).find(|b| b.depth == 0).map(|b| b.id);
+            let moved = renamed.remove_bookmark(id).map_err(e)?.move_bookmark(old[0].id, BookmarkPlace::default()).map_err(e)?;
+            let back = moved.move_bookmark(old[0].id, BookmarkPlace { inside: None, before: next }).map_err(e)?;
+            let back = document.reopen(back.save()).map_err(e)?.bookmarks();
+            if back.iter().map(place).ne(wanted) {
+                return Err("bookmarks changed by moving one and back".into());
+            }
+        }
+        let Some(page) = (0..document.page_count().min(300)).find(|p| !document.links(*p).is_empty()) else { return Ok(()) };
+        linked.fetch_add(1, Ordering::Relaxed);
+        let old = document.links(page);
+        let own = old[old.len() / 2].id;
+        let to = Target::Address("https://example.com/a?b=(c)".into());
+        let (from, parts) = document.whole_link(page, own).map_err(e)?;
+        let is_part = |l: &Link| l.target == from && parts.contains(&l.rect);
+        let added = document.change_link(page, own, &to).map_err(e)?.add_link(page, &[[10.0, 10.0, 60.0, 20.0]], &Target::Page(0, None)).map_err(e)?;
+        let data = added.save();
+        keep(&format!("{name} link"), &data);
+        let new = document.reopen(data).map_err(e)?.links(page);
+        if new.len() != old.len() + 1 || new.last().unwrap().target != Target::Page(0, Some(0.0)) {
+            return Err(format!("{} links, and now {}", old.len(), new.len()));
+        }
+        for (a, b) in old.iter().zip(&new) {
+            let wanted = if is_part(a) { &to } else { &a.target };
+            if a.rect != b.rect || b.target != *wanted {
+                return Err(format!("{a:?} became {b:?}"));
+            }
+        }
+        let less = document.reopen(document.remove_link(page, own).map_err(e)?.save()).map_err(e)?.links(page);
+        let kept = old.iter().filter(|a| !is_part(a)).map(|a| (a.rect, a.target.clone()));
+        if less.iter().map(|l| (l.rect, l.target.clone())).ne(kept) {
+            return Err("other links changed by removing one".into());
+        }
+        Ok(())
+    });
+    println!("{} with bookmarks, {} with links", marked.into_inner(), linked.into_inner());
 }

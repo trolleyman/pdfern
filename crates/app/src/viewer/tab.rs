@@ -24,7 +24,7 @@ pub struct Moved {
     document: Option<Arc<Document>>,
     versions: edit::Versions,
     bookmarks: Vec<Bookmark>,
-    unfolded: HashSet<usize>,
+    unfolded: HashSet<u32>,
     signed: Vec<certificate::Signed>,
     message: Option<SharedString>,
     zoom: f32,
@@ -109,6 +109,7 @@ impl Viewer {
         self.complete_markup(cx);
         self.menu = None;
         self.zoom_menu = false;
+        self.popup = None;
     }
 
     /// Gives up the pictures of pages, which are drawn again once the tab is in front.
