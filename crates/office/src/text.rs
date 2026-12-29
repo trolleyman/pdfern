@@ -346,7 +346,8 @@ impl Page<'_> {
             self.rect(start, base - size * 0.28, end - start, thick, look.color);
         }
         if let (Some(address), Some(area)) = (&look.link, Rect::from_ltrb(start, top, end, bottom)) {
-            self.links.push((area, address.clone()));
+            // Links know nothing of how the surface is moved or turned.
+            self.links.extend(area.transform(self.surface.ctm()).map(|area| (area, address.clone())));
         }
     }
 }

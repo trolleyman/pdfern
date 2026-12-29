@@ -13,5 +13,6 @@ Fonts that the computer lacks are replaced by similar ones.
 | `lines.rs` | Paragraphs with indents, tab stops and pictures among the text |
 | `table.rs` | Tables: how high rows are, borders, and splitting rows between pages |
 | `numbering.rs` | Numbers and bullets of lists as text |
+| `drawing.rs` | DrawingML: shapes, fills, lines and pictures, which both formats share |
 | `docx.rs` | Word |
 | `pptx.rs` | PowerPoint |
