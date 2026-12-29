@@ -96,7 +96,11 @@ fn words(document: &Document, page: usize) -> String {
 #[test]
 #[ignore]
 fn smaller_everywhere() {
+    // Also locked ones, if there is a password.
+    let password = std::env::var("PASSWORD").unwrap_or_default();
     sweep(|name, document| {
+        let locked = (!password.is_empty()).then(|| document.with_password(&password).unwrap());
+        let document = locked.as_ref().unwrap_or(document);
         let before = document.save().len();
         let start = std::time::Instant::now();
         let mut work = Shrinker::new(document);
@@ -108,7 +112,7 @@ fn smaller_everywhere() {
             let data = work.finish(level);
             sizes.push(data.len());
             keep(&format!("{name} {level:?}"), &data);
-            let new = Document::open(data).map_err(|e| format!("{level:?}: {}", e.0))?;
+            let new = Document::open_with_password(data, &password).map_err(|e| format!("{level:?}: {}", e.0))?;
             if new.page_count() != document.page_count() || new.title() != document.title() {
                 return Err(format!("{level:?}: other pages or title"));
             }

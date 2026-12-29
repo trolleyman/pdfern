@@ -299,7 +299,7 @@ impl Viewer {
                     let same = signed.iter().map(|s| &s.text).eq(this.signed.iter().map(|s| &s.text));
                     this.signed = signed;
                     if relocked && !same {
-                        this.say("The password was changed, which made the signature of the file invalid.", cx);
+                        this.say("Changing the password has invalidated the signature.", cx);
                     } else if breaks {
                         this.say("The damaged file was repaired, which made its signature invalid.", cx);
                     }

@@ -16,9 +16,9 @@ pub(super) struct Locking {
 /// What is wrong with a password typed twice, if anything.
 fn problem(first: &str, second: &str) -> Option<&'static str> {
     match (first, second) {
-        ("", _) => Some("Type a password first."),
-        (_, "") => Some("Type the password again to be sure."),
-        (a, b) if a != b => Some("The passwords are not the same."),
+        ("", _) => Some("Enter a password."),
+        (_, "") => Some("Confirm the password."),
+        (a, b) if a != b => Some("The passwords do not match."),
         _ => None,
     }
 }
@@ -28,7 +28,7 @@ impl Viewer {
         self.finish_markup(cx);
         let Some(document) = &self.document else { return };
         let has_one = document.has_password();
-        let [first, second] = [if has_one { "New password" } else { "Password" }, "The same again"].map(|name| {
+        let [first, second] = [if has_one { "New password" } else { "Password" }, "Confirm password"].map(|name| {
             cx.new(|cx| {
                 let mut field = Field::new(name, cx);
                 field.masked = true;
@@ -78,11 +78,11 @@ impl Viewer {
         let (first, second) = (panel.first.read(cx).text(), panel.second.read(cx).text());
         let locked = match problem(first, second) {
             Some(problem) => Err(problem.into()),
-            None => document.with_password(first).map_err(|e| format!("This does not work: {}.", e.0).into()),
+            None => document.with_password(first).map_err(|e| format!("Could not set the password: {}.", e.0).into()),
         };
         match locked {
             Ok(new) => {
-                let text = if panel.has_one { "The new password applies once you save." } else { "The password applies once you save." };
+                let text = if panel.has_one { "The new password will apply when you save." } else { "The password will apply when you save." };
                 self.close_locking(window, cx);
                 self.edit(new, cx);
                 self.say(text, cx);
@@ -99,7 +99,7 @@ impl Viewer {
         if let Some(document) = &self.document {
             let new = document.without_password();
             self.edit(new, cx);
-            self.say("The password is gone once you save.", cx);
+            self.say("The password will be removed when you save.", cx);
         }
     }
 
@@ -107,10 +107,10 @@ impl Viewer {
     pub(super) fn say_password(&mut self, new: &Document, old: &Document, cx: &mut Context<Self>) {
         if !new.same_password(old) {
             let text = match (new.changes_password(), new.has_password()) {
-                (true, true) => "The new password applies once you save.",
-                (true, false) => "The password is gone once you save.",
-                (false, true) => "The file keeps the password it had.",
-                (false, false) => "The file gets no password.",
+                (true, true) => "The new password will apply when you save.",
+                (true, false) => "The password will be removed when you save.",
+                (false, true) => "The password is unchanged.",
+                (false, false) => "No password will be set.",
             };
             self.say(text, cx);
         }
@@ -119,7 +119,7 @@ impl Viewer {
     pub(super) fn locking_panel(&self, t: Theme, cx: &mut Context<Self>) -> Option<Div> {
         let panel = self.locking.as_ref()?;
         let faint = |text: &'static str| div().text_color(t.faint).child(text);
-        let about = if panel.has_one { "This file has a password." } else { "Whoever opens this file will have to type the password." };
+        let about = if panel.has_one { "This file is protected with a password." } else { "The password will be required to open this file." };
         let show = text_button("password-show", if panel.shown { "Hide" } else { "Show" }, false, t).w(px(72.0)).px_0().text_center();
         let show = show.on_click(cx.listener(|this, _, _, cx| {
             if let Some(panel) = &mut this.locking {
@@ -149,8 +149,8 @@ impl Viewer {
                 d.child(faint("Some programs, such as Preview, only accept unaccented letters, digits and punctuation in passwords."))
             })
             .children(panel.problem.clone().map(|p| div().child(p)))
-            .child(faint("If you forget it, nobody can open the file any more, and PDFrond can not help."))
-            .when(signed, |d| d.child("This file is signed. Any change of the password makes the signature invalid."))
+            .child(faint("A forgotten password can't be recovered, and the file can't be opened without it."))
+            .when(signed, |d| d.child("This file is signed. Changing the password will invalidate the signature."))
             .child(
                 div()
                     .pt_1()
