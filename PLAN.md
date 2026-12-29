@@ -11,6 +11,9 @@ Finished ones are ticked, and removed with the next release.
 
 It has to be safe to rely on:
 
+- [ ] Redaction leaves embedded fonts whole. Some programs, and PDFrond for typed text, number the letters of a font in the order in which they
+  first came, so a font can give hints about a word that was taken out. Letters that are no longer used have to go from the fonts and their
+  tables, at least from `ToUnicode`, on pages that were redacted.
 - [ ] Windows: printing is written, and GitHub starts the app there with each change. Needs somebody with Windows to try both.
 - [ ] Signing the installers: SignPath for Windows and an Apple developer account, both of which need the owner of the project
 
@@ -23,9 +26,8 @@ Expected, but few would leave over them:
 - [x] Tabs in the title bar, see [below](#plan-tabs). To be tried by a person: moving a tab to another window, and the title bars of Windows
   and GNOME. The test for GNOME, `scripts/test-desktop.py`, was changed for them but not run.
 - [x] Adding, changing and removing bookmarks and links. To be tried in Acrobat. Links to files and scripts can not be edited.
-- [ ] Recognising text in more languages than English. The model for that is English only, as its alphabet has no accents. Proposed: the
-  Latin model of PaddleOCR (PP-OCRv5 mobile, 8 MB, Apache 2.0) in `rten`, with the one from `ocrs` that finds the words. It would replace the
-  English one, on all systems. First a trial against it with scans in five languages, for which the owner has to agree to the download.
+- [x] Recognising text in all languages with Latin letters, with a model of PaddleOCR. In a trial with 30 scans in five languages, 0.6% of the
+  characters were wrong, instead of 8.9% before. To be tried with real scans. Cyrillic, Greek and others would need more models.
 - [x] Spelling in text boxes on Windows, with its own checker, and on Linux, with the Hunspell dictionaries that most desktops have. Without
   one for the language, nothing is marked. To be tried by a person. The installer for Linux could bring SCOWL's English ones, 190 KB each.
 - [ ] Spelling on the web, with the `spellbook` crate as on Linux, and a dictionary that is fetched with the first text box
@@ -106,7 +108,7 @@ Agreed on 28 December 2026. Until now, the chosen pages stay in the list, only p
 | 3 | Marking up: see [below](#step-3-in-parts) | Done on Linux |
 | 4 | Filling in forms (AcroForm; the older XFA format is left out) | Done on Linux |
 | 5 | Moving, deleting and rotating pages, appending other PDFs | Done on Linux |
-| 6 | OCR | Done on Linux and the web, for English |
+| 6 | OCR | Done, for languages with Latin letters |
 | 7 | Moving text and images around on a page | Done on Linux |
 | 8 | Certificate signatures | Done on Linux |
 | 9 | Installers and the web release, with GitHub Actions making the releases, and screenshots in the README | Done. The ones for Windows and macOS are not signed, and nobody has tried them. |

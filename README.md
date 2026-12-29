@@ -15,7 +15,7 @@ Fast, open source, local-first PDF editor for desktop and web.
 - Reorder, rotate, crop, delete and add pages
 - Page numbers, headers, footers and watermarks
 - Move text, pictures and shapes, also to other pages
-- OCR for scans (English only)
+- OCR for scans, in languages with Latin letters
 - Signatures: drawn, from a photo, or with a certificate
 - Redact text and images, so that they are really gone
 - Export as a Word document or as images
@@ -65,6 +65,7 @@ Run the tests with `cargo test`, and the desktop tests with `scripts/test-deskto
 
 [MIT](LICENSE), except:
 
-- OCR models from [ocrs](https://github.com/robertknight/ocrs): [CC BY-SA 4.0](crates/app/assets/ocr/README.md)
+- OCR models from [ocrs](https://github.com/robertknight/ocrs), [CC BY-SA 4.0](crates/app/assets/ocr/README.md), and
+  [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR), [Apache 2.0](crates/app/assets/ocr/LICENSE-APACHE)
 - `vendor`: Apache 2.0
 - Fonts and tables in the PDF library: [see here](crates/pdf/third_party/README.md)
