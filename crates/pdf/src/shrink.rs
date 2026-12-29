@@ -75,7 +75,12 @@ impl Shrinker {
                 continue;
             }
             let mut dict = dict.clone();
-            dict.0.remove("PieceInfo");
+            let about = dict.0.remove("PieceInfo");
+            if let Some(about) = about.filter(|_| crate::running::is_running(&file, object.dict().unwrap_or(&dict))) {
+                // Headers and watermarks can still be changed.
+                dict.0.insert("PieceInfo".into(), about);
+                continue;
+            }
             if is_page {
                 dict.0.remove("Thumb");
             }

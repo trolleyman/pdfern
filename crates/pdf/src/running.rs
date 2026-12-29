@@ -418,11 +418,12 @@ fn stripped(file: &File, page: &Page, kind: Running, add: &mut dyn FnMut(Object)
         file.resolve(o).stream().is_some_and(|s| kind.is(file, &s.dict))
     };
     let names: HashSet<Arc<str>> = objects.0.iter().filter(|(_, o)| is_it(o)).map(|(n, _)| n.clone()).collect();
-    if names.is_empty() {
-        return None;
-    }
     let own: &[&str] = if kind == Running::Watermark { &["Under", "Over"] } else { &["Header"] };
     let mut list = streams(file, page);
+    // Compressing once took away what says that a form is one, but not the layer that draws it.
+    if names.is_empty() && !list.iter().any(|o| layer(file, o).is_some_and(|l| own.contains(&l.as_str()))) {
+        return None;
+    }
     list.retain(|o| !layer(file, o).is_some_and(|l| own.contains(&l.as_str())));
 
     // Those of other programs, and of files that lost what tells ours apart.
@@ -761,6 +762,30 @@ impl Document {
         })
     }
 
+    /// The document without the text across all of its pages that PDFrond added, and that text.
+    pub(crate) fn own_watermark(&self) -> Option<(Document, crate::layout::Across)> {
+        let mark = self.watermark()?;
+        let Stamp::Text(text) = &mark.stamp else { return None };
+        if self.page_count() == 0 || range(mark.pages, self.page_count()) != (0..self.page_count()) {
+            return None;
+        }
+        const SIZE: f32 = 100.0;
+        let page = self.page_size(0);
+        let wide = Writer::new(self, false).line(text.trim(), SIZE).1;
+        let place = across(&mark, (wide, SIZE * (ABOVE + BELOW)), page).0;
+        let scale = place.sx.hypot(place.ky);
+        let plain = self.with_watermark(None, Facts { date: "", file: "", time: "D:20000101000000Z" }, None).ok()?;
+        let across = crate::layout::Across {
+            text: text.trim().into(),
+            middle: (page.0 / 2.0, page.1 / 2.0),
+            size: (wide * scale, crate::layout::LINE * SIZE * scale),
+            angle: mark.angle,
+            color: mark.color,
+            opacity: mark.opacity,
+        };
+        Some((plain, across))
+    }
+
     fn read_color(&self, settings: &Dict) -> Option<Rgb> {
         let parts: Vec<u8> = self.file.numbers(settings.raw("Color")).iter().map(|v| *v as u8).collect();
         parts.try_into().ok()
@@ -859,6 +884,16 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn compressing_keeps_them_changeable() {
+        let marked = again(&pages(0, PLAIN).with_watermark(Some(&draft(false)), FACTS, None).unwrap().with_header_footer(Some(&footer()), FACTS, None).unwrap());
+        let mut shrinker = crate::shrink::Shrinker::new(&marked);
+        while shrinker.step() {}
+        let small = Document::open(shrinker.finish(crate::shrink::Level::Best)).unwrap();
+        assert!(small.watermark().is_some() && small.header_footer().is_some());
+        assert!(!small.with_watermark(None, FACTS, None).unwrap().has_running(Running::Watermark));
     }
 
     #[test]

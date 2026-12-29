@@ -6,7 +6,7 @@ use super::page::{Page, Shared};
 use super::paragraphs::{Context, Place, aside, blocks};
 use super::tags::Role;
 use super::words::{Style, is_backward, is_wide};
-use super::{Block, Destination, Inline, Kind, Layout, Level, MarkerKind, Numbers, Paragraph, Section, Table};
+use super::{Across, Block, Destination, Inline, Kind, Layout, Level, MarkerKind, Numbers, Paragraph, Section, Table};
 use crate::{Document, Target};
 use std::collections::{HashMap, HashSet};
 
@@ -129,7 +129,31 @@ fn margins(pages: &[&Page], slides: bool) -> Margins {
     Margins { even: every, odd: every, mirrored: false }
 }
 
-pub(crate) fn finish(document: &Document, mut pages: Vec<Page>, shared: Shared) -> Layout {
+/// Takes the text across the pages out of them. What is not on most of them stays as text, and so does what covers a single page fully.
+fn watermarks(pages: &mut [Page]) -> Vec<Across> {
+    // The same words can be there twice at different angles.
+    let key = |a: &Across| (a.text.clone(), (a.angle / 5.0).round() as i32);
+    let mut counts: HashMap<(String, i32), usize> = HashMap::new();
+    for page in pages.iter() {
+        let all: HashSet<_> = page.across.iter().map(|a| key(&a.0)).collect();
+        all.into_iter().for_each(|k| *counts.entry(k).or_default() += 1);
+    }
+    let count = pages.len();
+    let mut found: Vec<Across> = vec![];
+    for page in pages {
+        for (across, text) in std::mem::take(&mut page.across) {
+            if counts[&key(&across)] * 4 < count * 3 || count == 1 && across.opacity > 0.95 {
+                page.asides.extend(text);
+            } else if !found.iter().any(|f| key(f) == key(&across)) {
+                found.push(across);
+            }
+        }
+    }
+    found
+}
+
+pub(crate) fn finish(document: &Document, mut pages: Vec<Page>, shared: Shared, own: Option<Across>) -> Layout {
+    let watermarks = own.into_iter().chain(watermarks(&mut pages)).collect();
     let look = body(&pages);
     let size = look.map_or(10.0, |s| s.size as f32 / 2.0);
     let key = |p: &Page| (p.size.0.round() as i32, p.size.1.round() as i32);
@@ -167,6 +191,7 @@ pub(crate) fn finish(document: &Document, mut pages: Vec<Page>, shared: Shared) 
         header: running.header,
         footer: running.footer,
         plain_first: running.plain_first,
+        watermarks,
         mirrored: margins.values().any(|m| m.mirrored),
         ..Default::default()
     };

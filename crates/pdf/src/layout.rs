@@ -221,6 +221,22 @@ pub struct Level {
     pub hang: f32,
 }
 
+/// The height of a line for letters of size 1.
+pub(crate) const LINE: f32 = 1.15;
+
+/// Text across every page, such as "Draft".
+#[derive(Clone, PartialEq, Debug)]
+pub struct Across {
+    pub text: String,
+    /// The middle of its box on the page, from the top left, and the size of the box before it is turned.
+    pub middle: (f32, f32),
+    pub size: (f32, f32),
+    /// In degrees, counterclockwise.
+    pub angle: f32,
+    pub color: [u8; 3],
+    pub opacity: f32,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Layout {
     pub title: Option<String>,
@@ -229,6 +245,7 @@ pub struct Layout {
     pub footer: Running,
     /// The first page has neither header nor footer.
     pub plain_first: bool,
+    pub watermarks: Vec<Across>,
     /// The margins of left and right pages mirror each other.
     pub mirrored: bool,
     pub fonts: Vec<FontName>,
@@ -291,27 +308,31 @@ impl Layout {
 /// Reads a document page by page, so that others can do something in between.
 pub struct Reader<'a> {
     document: &'a Document,
+    /// The same without the watermark, if PDFrond added it.
+    plain: Option<Document>,
+    watermark: Option<Across>,
     shared: page::Shared,
     pages: Vec<page::Page>,
 }
 
 impl<'a> Reader<'a> {
     pub fn new(document: &'a Document) -> Reader<'a> {
-        let shared = page::Shared { tags: tags::Tags::new(document), ..Default::default() };
-        Reader { document, shared, pages: vec![] }
+        let (plain, watermark) = document.own_watermark().unzip();
+        let shared = page::Shared { tags: tags::Tags::new(plain.as_ref().unwrap_or(document)), ..Default::default() };
+        Reader { document, plain, watermark, shared, pages: vec![] }
     }
 
     /// Reads the next page. Returns whether there are more.
     pub fn next_page(&mut self) -> bool {
         let index = self.pages.len();
         if index < self.document.page_count() {
-            self.pages.push(page::read(self.document, index, &mut self.shared));
+            self.pages.push(page::read(self.plain.as_ref().unwrap_or(self.document), index, &mut self.shared));
         }
         self.pages.len() < self.document.page_count()
     }
 
     pub fn finish(self) -> Layout {
-        finish::finish(self.document, self.pages, self.shared)
+        finish::finish(self.plain.as_ref().unwrap_or(self.document), self.pages, self.shared, self.watermark)
     }
 }
 

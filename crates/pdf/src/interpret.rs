@@ -1606,6 +1606,7 @@ impl<'a> Interpreter<'a> {
             size: tall * 1000.0,
             font: 0,
             color: collect::bytes(color),
+            opacity: alpha,
             turn: if vertical { 1 } else { angle.round().rem_euclid(4.0) as u8 },
             askew: (angle - angle.round()).abs() > 0.04,
             vertical,

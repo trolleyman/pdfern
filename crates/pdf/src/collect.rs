@@ -72,6 +72,7 @@ pub(crate) struct Letter {
     /// Its place in the list of fonts.
     pub font: usize,
     pub color: [u8; 3],
+    pub opacity: f32,
     /// Which way it runs, in quarter turns clockwise.
     pub turn: u8,
     /// It runs in none of these directions.

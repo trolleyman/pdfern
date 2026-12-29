@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::sync::Arc;
 
-const SPACES: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture""#;
+const SPACES: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office""#;
 const HEAD: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
 const RELATIONS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const WORD: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml";
@@ -679,6 +679,25 @@ impl<'a> Writer<'a> {
     }
 }
 
+/// Text across the page, as Word makes it itself, so that its own command can remove it.
+fn watermark(mark: &Across, number: usize) -> String {
+    let ((x, y), (w, h)) = (mark.middle, mark.size);
+    let (left, top, turn) = (x - w / 2.0, y - h / 2.0, (-mark.angle).rem_euclid(360.0));
+    // The name and the numbers are those that Word looks for.
+    format!(
+        "<w:r><w:pict><v:shapetype id=\"_x0000_t136\" coordsize=\"21600,21600\" o:spt=\"136\" path=\"m,l21600,m,21600l21600,21600e\">\
+         <v:path textpathok=\"t\" o:connecttype=\"rect\"/><v:textpath on=\"t\" fitshape=\"t\"/></v:shapetype>\
+         <v:shape id=\"PowerPlusWaterMarkObject{number}\" o:spid=\"_x0000_s{}\" type=\"#_x0000_t136\" \
+         style=\"position:absolute;margin-left:{left:.1}pt;margin-top:{top:.1}pt;width:{w:.1}pt;height:{h:.1}pt;rotation:{turn:.1};z-index:-251658752;\
+         mso-position-horizontal-relative:page;mso-position-vertical-relative:page\" o:allowincell=\"f\" fillcolor=\"#{}\" stroked=\"f\">\
+         <v:fill opacity=\"{:.2}\"/><v:textpath style=\"font-family:&quot;Arial&quot;;font-size:1pt\" string=\"{}\"/></v:shape></w:pict></w:r>",
+        2048 + number,
+        hex(mark.color),
+        mark.opacity,
+        escape(&mark.text.replace(['\n', '\t'], " "))
+    )
+}
+
 fn border(name: &str, b: &Border) -> String {
     // In eighths of a point.
     let size = (b.width * 8.0).round().clamp(2.0, 96.0) as i32;
@@ -722,14 +741,27 @@ pub fn write_docx(layout: &Layout) -> Result<Vec<u8>> {
             if paragraphs.is_empty() {
                 part.xml.push_str("<w:p/>");
             }
+            if let (false, "header", Some(end)) = (layout.watermarks.is_empty(), name, part.xml.rfind("</w:p>").or(part.xml.rfind("<w:p/>"))) {
+                let first = running.len() * layout.watermarks.len() + 1;
+                let run: String = (first..).zip(&layout.watermarks).map(|(number, mark)| watermark(mark, number)).collect();
+                if part.xml[end..].starts_with("<w:p/>") {
+                    part.xml.replace_range(end..end + 6, &format!("<w:p>{run}</w:p>"));
+                } else {
+                    part.xml.insert_str(end, &run);
+                }
+            }
             let _ = write!(part.xml, "</w:{root}>");
             let file = format!("{name}{}.xml", running.len() + 1);
             let id = document.relation(name, file.clone(), false);
             let _ = write!(references[at], "<w:{name}Reference w:type=\"{kind}\" r:id=\"{id}\"/>");
             running.push((file, name, part));
         };
-        if side.all.is_empty() && side.even.as_ref().is_none_or(Vec::is_empty) {
+        let marked = name == "header" && !layout.watermarks.is_empty();
+        if side.all.is_empty() && side.even.as_ref().is_none_or(Vec::is_empty) && !marked {
             continue;
+        }
+        if marked && layout.plain_first {
+            add("first", &[]);
         }
         add("default", &side.all);
         if two {
@@ -889,6 +921,35 @@ mod tests {
         let made = super::write_docx(&first).unwrap();
         let second = layout(&made);
         (first, made, second)
+    }
+
+    #[test]
+    fn watermarks_stay_across_the_pages() {
+        use pdfrond_pdf::{Facts, Stamp, Watermark};
+        let body = "<w:p><w:r><w:t>First page</w:t></w:r></w:p><w:p><w:r><w:br w:type=\"page\"/><w:t>Second page</w:t></w:r></w:p>";
+        let (_, made, _) = there_and_back(body, "");
+        let plain = Document::open(crate::to_pdf(&made, &[]).unwrap()).unwrap();
+        for angle in [45.0, 0.0, -60.0] {
+            let mark = Watermark { stamp: Stamp::Text("SOMETHING".into()), size: 0.8, angle, opacity: 0.5, color: [200, 0, 0], under: false, pages: None };
+            let marked = plain.with_watermark(Some(&mark), Facts { date: "", file: "", time: "D:20261229000000Z" }, None).unwrap();
+            let layout = marked.layout();
+            let own = layout.watermarks[0].clone();
+            assert_eq!((own.text.as_str(), own.angle), ("SOMETHING", angle));
+            let words = |l: &Layout| l.sections.iter().flat_map(|s| &s.blocks).map(|b| if let Block::Paragraph(p) = b { text(p) } else { String::new() }).collect::<String>();
+            assert_eq!(words(&layout), "First pageSecond page");
+            // The words are slanted text for the next one, as from any other program.
+            let word = super::write_docx(&layout).unwrap();
+            assert!(part(&word, "word/header1.xml").contains("PowerPlusWaterMarkObject"));
+            let again = Document::open(crate::to_pdf(&word, &[]).unwrap()).unwrap();
+            assert_eq!(again.page_count(), 2);
+            if angle != 0.0 {
+                let again = again.layout();
+                let other = again.watermarks[0].clone();
+                assert_eq!((words(&again).as_str(), other.text.as_str()), ("First pageSecond page", "SOMETHING"));
+                assert!((other.angle - angle).abs() < 1.0 && (other.middle.0 - own.middle.0).abs() < 5.0 && (other.middle.1 - own.middle.1).abs() < 9.0, "{own:?} {other:?}");
+                assert!((other.size.0 - own.size.0).abs() < 0.05 * own.size.0, "{own:?} {other:?}");
+            }
+        }
     }
 
     #[test]

@@ -5,6 +5,7 @@ use super::picture::{Known, Picture};
 use super::rules::{self, Rules, Table};
 use super::tags::{Tag, Tags};
 use super::words::{self, Run, Segment, Style, Word};
+use super::{Across, LINE};
 use crate::collect::{Letter, Record};
 use crate::{Annotation, Document, Kind, Mark, Target};
 
@@ -35,6 +36,8 @@ pub(crate) struct Page {
     pub frame: Frame,
     pub segments: Vec<Segment>,
     pub asides: Vec<Aside>,
+    /// Large slanted text around the middle, which may be a watermark, also as text of its own.
+    pub across: Vec<(Across, Vec<Aside>)>,
     pub tables: Vec<Table>,
     pub pictures: Vec<Placed>,
     pub rules: Rules,
@@ -177,13 +180,20 @@ pub(crate) fn read(document: &Document, index: usize, shared: &mut Shared) -> Pa
     let mut rules = Rules::new(&record.drawn, &frame);
     // What is behind the whole page can not be taken along.
     rules.fills.retain(|f| (f.0[2] - f.0[0]) * (f.0[3] - f.0[1]) < 0.6 * size.0 * size.1);
+    let (askew, letters) = letters.into_iter().partition(|l: &Styled| l.0.askew && !l.0.vertical);
     let (main, others) = groups(letters, turn);
     let mut words = words::words(&main, &frame, &rules.walls());
     underline(&mut words, &mut rules);
 
-    let mut page = Page { size: frame.size(), frame, segments: vec![], asides: vec![], tables: vec![], pictures: vec![], rules: Rules::default(), only_pictures, unreadable: false };
+    let mut page = Page { size: frame.size(), frame, segments: vec![], asides: vec![], across: vec![], tables: vec![], pictures: vec![], rules: Rules::default(), only_pictures, unreadable: false };
     for (turn, letters) in others {
         page.asides.extend(asides(letters, turn, &frame));
+    }
+    for run in slanted(askew) {
+        let (across, straight) = straightened(run, &frame);
+        let (x, y) = (across.middle.0 / page.size.0, across.middle.1 / page.size.1);
+        let central = (0.25..0.75).contains(&x) && (0.25..0.75).contains(&y);
+        if central && across.size.1 > 20.0 { page.across.push((across, straight)) } else { page.asides.extend(straight) }
     }
     let unknown = words.iter().map(|w| w.text.matches('\u{FFFD}').count()).sum::<usize>();
     if unknown > 20 && unknown * 10 > words.iter().map(|w| w.text.chars().count()).sum::<usize>() * 3 {
@@ -300,6 +310,61 @@ fn underline(words: &mut [Word], rules: &mut Rules) {
         false
     });
     rules.down = down;
+}
+
+/// Splits slanted letters into lines.
+fn slanted(letters: Vec<Styled>) -> Vec<Vec<Styled>> {
+    let mut out: Vec<Vec<Styled>> = vec![];
+    let angle = |l: &Letter| (l.to.1 - l.from.1).atan2(l.to.0 - l.from.0);
+    for letter in letters {
+        let l = &letter.0;
+        let goes_on = out.last().and_then(|o| o.last()).is_some_and(|(last, ..)| {
+            let turned = (angle(l) - angle(last)).rem_euclid(std::f32::consts::TAU);
+            let gap = (l.from.0 - last.to.0).hypot(l.from.1 - last.to.1);
+            turned.min(std::f32::consts::TAU - turned) < 0.05 && (l.size - last.size).abs() < 0.1 * l.size && gap < 1.5 * l.size
+        });
+        match out.last_mut().filter(|_| goes_on) {
+            Some(run) => run.push(letter),
+            None => out.push(vec![letter]),
+        }
+    }
+    out.retain(|run| run.iter().any(|l| !l.0.text.trim().is_empty()));
+    out
+}
+
+/// What a slanted line is, and the same as text that is not slanted.
+fn straightened(run: Vec<Styled>, frame: &Frame) -> (Across, Vec<Aside>) {
+    let (first, last) = (&run[0].0, &run[run.len() - 1].0);
+    let (start, end) = (frame.point(first.from), frame.point(last.to));
+    let (dx, dy) = (end.0 - start.0, end.1 - start.1);
+    let long = dx.hypot(dy).max(0.1);
+    let along = (dx / long, dy / long);
+    let size = first.size;
+    // The middle of a line is above where its letters stand.
+    let up = 0.35 * size;
+    let across = Across {
+        text: run.iter().map(|l| l.0.text.as_str()).collect::<String>().trim().into(),
+        middle: ((start.0 + end.0) / 2.0 + along.1 * up, (start.1 + end.1) / 2.0 - along.0 * up),
+        size: (long, LINE * size),
+        angle: -dy.atan2(dx).to_degrees(),
+        color: first.color,
+        opacity: first.opacity,
+    };
+    let rect = run.iter().map(|l| frame.rect(l.0.rect)).reduce(union).unwrap_or_default();
+    let far = |p: (f32, f32)| {
+        let p = frame.point(p);
+        rect[0] + (p.0 - start.0) * along.0 + (p.1 - start.1) * along.1
+    };
+    let base = (rect[1] + rect[3]) / 2.0;
+    let upright = Frame { turn: 0, page: frame.size() };
+    let straight = run.iter().map(|(l, style, role)| {
+        let (from, to) = (far(l.from), far(l.to));
+        let rect = [from, base - 0.8 * l.size, to, base + 0.2 * l.size];
+        (Letter { rect, from: (from, base), to: (to, base), turn: 0, askew: false, ..l.clone() }, *style, *role)
+    });
+    let mut asides = asides(straight.collect(), 0, &upright);
+    asides.iter_mut().for_each(|a| a.rect = rect);
+    (across, asides)
 }
 
 /// Text that runs in another direction, as groups of lines that are close to each other.
