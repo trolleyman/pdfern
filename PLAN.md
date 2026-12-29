@@ -21,6 +21,9 @@ has accented letters, and redaction can not make some fonts anew, mostly those t
 
 Expected, but few would leave over them:
 
+- [x] Watermarks are exported to Word as watermarks of its own, also those of other programs, instead of a line for each letter
+- [x] Adding the pages of a PDF with a password asks for it
+- [x] Compressing keeps headers, footers and watermarks changeable
 - [ ] Text boxes and the like that were added in PDFrond or another program and then saved by Acrobat can not be changed here. **Waiting for
   a sample: ask Callum for a PDF that shows it.** Either Acrobat kept them as annotations, and PDFrond has to recognise them, or they are part
   of the page by then. Editing the text of a page helps with that, but a box that moves as one would be better.
