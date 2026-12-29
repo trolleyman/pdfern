@@ -212,6 +212,10 @@ type Place = (usize, usize);
 
 struct Password {
     file: Option<edit::Opening>,
+    /// Or files whose pages are being added, of which the first one needs it.
+    adding: Option<pages::Adding>,
+    /// Whether the field for it still has to get the focus.
+    begins: bool,
     wrong: bool,
 }
 
@@ -707,7 +711,7 @@ impl Viewer {
                 }
                 Err(e) if e.needs_password() => {
                     opening.file.data = data;
-                    this.password = Some(Password { file: Some(opening), wrong: !password.is_empty() });
+                    this.password = Some(Password { file: Some(opening), adding: None, begins: false, wrong: !password.is_empty() });
                     this.password_field.update(cx, |f, cx| {
                         f.set_text("", cx);
                         f.take_focus(window, cx);
@@ -845,11 +849,17 @@ impl Viewer {
         }
         if let Some(opening) = self.password.as_mut().and_then(|p| p.file.take()) {
             self.try_open(opening, password, window, cx);
+        } else if let Some(adding) = self.password.as_mut().and_then(|p| p.adding.take()) {
+            self.add_files(adding, password, cx);
         }
     }
 
     fn close_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.password = None;
+        if let Some(mut adding) = self.password.take().and_then(|p| p.adding) {
+            // The others can still be added.
+            adding.skip();
+            self.add_files(adding, String::new(), cx);
+        }
         self.focus.focus(window, cx);
         cx.notify();
     }
@@ -2907,8 +2917,10 @@ impl Viewer {
     }
 
     fn password_panel(&self, wrong: bool, t: Theme, cx: &mut Context<Self>) -> Div {
-        let file = self.password.as_ref().and_then(|p| p.file.as_ref());
-        let name = file.map_or("this file", |f| f.file.name.as_str());
+        let asked = self.password.as_ref();
+        let adding = asked.and_then(|p| p.adding.as_ref()).and_then(|a| a.name());
+        let name = asked.and_then(|p| p.file.as_ref()).map(|f| f.file.name.as_str()).or(adding).unwrap_or("this file");
+        let action = if adding.is_some() { "Add" } else { "Open" };
         let panel = Self::panel(t)
             .child(Self::panel_title("Password required"))
             .child(
@@ -2927,7 +2939,7 @@ impl Viewer {
                             .on_click(cx.listener(|this, _, window, cx| this.close_password(window, cx))),
                     )
                     .child(
-                        text_button("unlock", "Open", true, t)
+                        text_button("unlock", action, true, t)
                             .on_click(cx.listener(|this, _, window, cx| this.unlock(window, cx))),
                     ),
             );
@@ -3143,6 +3155,12 @@ impl Render for Viewer {
             self.scroll_by(0.0, 0.0);
         }
         self.autoscroll(window);
+        if self.password.as_mut().is_some_and(|p| std::mem::take(&mut p.begins)) {
+            self.password_field.update(cx, |f, cx| {
+                f.set_text("", cx);
+                f.take_focus(window, cx);
+            });
+        }
         self.update_float(window);
         self.update_text(cx);
         self.note_line(window, cx);

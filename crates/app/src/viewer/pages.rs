@@ -85,6 +85,29 @@ fn renumber<T>(map: &mut HashMap<usize, T>, to: &HashMap<usize, usize>) -> Vec<T
     gone
 }
 
+/// Files whose pages are being added.
+pub(super) struct Adding {
+    done: Vec<Document>,
+    problems: Vec<String>,
+    rest: std::collections::VecDeque<Chosen>,
+    at: usize,
+    /// The file that was open, and how it was.
+    shown: Arc<()>,
+    from: Option<Arc<Document>>,
+}
+
+impl Adding {
+    /// The next one.
+    pub(super) fn name(&self) -> Option<&str> {
+        self.rest.front().map(|f| f.name.as_str())
+    }
+
+    /// Leaves the next one out.
+    pub(super) fn skip(&mut self) {
+        self.rest.pop_front();
+    }
+}
+
 impl Viewer {
     /// Follows pages to their new places. `came` says where each one was before.
     pub(super) fn renumber(&mut self, came: &[Option<usize>]) {
@@ -658,33 +681,48 @@ impl Viewer {
         if files.is_empty() {
             return;
         }
+        // Pages can move while the files are read.
+        let adding = Adding { done: vec![], problems: vec![], rest: files.into(), at, shown: self.versions.file(), from: self.document.clone() };
+        self.add_files(adding, String::new(), cx);
+    }
+
+    /// Opens the files one after the other, the first one with a password, and adds them at the end. Stops to ask for a password.
+    pub(super) fn add_files(&mut self, mut adding: Adding, password: String, cx: &mut Context<Self>) {
         let executor = cx.background_executor().clone();
-        let opened = async move {
-            let mut all = vec![];
-            for file in files {
-                crate::open::prepare(&file.data).await;
-                let document = executor.spawn(async move { crate::open::document(file.data, "", markup::read_picture).map(|o| o.0) });
-                all.push((file.name, document.await));
-            }
-            all
-        };
-        let shown = self.versions.file();
-        // Pages can move while the file is read.
-        let from = self.document.clone();
         cx.spawn(async move |this, cx| {
-            let opened = opened.await;
-            let _ = this.update(cx, |this, cx| {
-                if !Arc::ptr_eq(&shown, &this.versions.file()) {
-                    return;
-                }
-                let (mut others, mut problems) = (vec![], vec![]);
-                for (name, opened) in opened {
-                    match opened {
-                        Ok(other) => others.push(other),
-                        Err(e) if e.needs_password() => problems.push(format!("{name} is password protected, so it can't be added")),
-                        Err(e) => problems.push(format!("Could not open {name}: {}", e.0)),
+            let mut password = password;
+            let mut asks = None;
+            while let Some(file) = adding.rest.pop_front() {
+                crate::open::prepare(&file.data).await;
+                let with = std::mem::take(&mut password);
+                let tried = !with.is_empty();
+                let work = executor.spawn(async move {
+                    let opened = crate::open::document(file.data.clone(), &with, markup::read_picture).map(|o| o.0);
+                    (opened, file)
+                });
+                let (opened, file) = work.await;
+                match opened {
+                    Ok(other) => adding.done.push(other),
+                    Err(e) if e.needs_password() => {
+                        adding.rest.push_front(file);
+                        asks = Some(tried);
+                        break;
                     }
+                    Err(e) => adding.problems.push(format!("Could not open {}: {}", file.name, e.0)),
                 }
+            }
+            let _ = this.update(cx, |this, cx| {
+                if !Arc::ptr_eq(&adding.shown, &this.versions.file()) {
+                    this.password.take_if(|p| p.file.is_none());
+                    return cx.notify();
+                }
+                if let Some(wrong) = asks {
+                    this.password = Some(Password { file: None, adding: Some(adding), begins: true, wrong });
+                    return cx.notify();
+                }
+                this.password = None;
+                cx.notify();
+                let Adding { done: others, problems, at, from, .. } = adding;
                 if !problems.is_empty() {
                     this.say(problems.join(". "), cx);
                 }
