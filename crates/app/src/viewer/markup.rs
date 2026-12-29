@@ -2756,7 +2756,7 @@ impl Viewer {
             Some(Tool::Select) => {
                 let on = self.group.deep;
                 let deep = div().id("deep").h(px(30.0)).px(px(8.0)).flex().items_center().rounded(px(6.0));
-                let deep = deep.map(|d| if on { d.bg(t.pressed) } else { d.hover(|s| s.bg(t.hover)) }).child("Also text and pictures of the page");
+                let deep = deep.map(|d| if on { d.bg(t.pressed) } else { d.hover(|s| s.bg(t.hover)) }).child("Include page content");
                 Some(bar(t).child(deep.on_click(cx.listener(|this, _, _, cx| {
                     this.group.deep = !this.group.deep;
                     cx.notify();
@@ -2794,7 +2794,7 @@ impl Viewer {
             )
             .child(tool("form", "Add form field", Tool::Field, cx))
             .child(line())
-            .child(tool("select", "Select several", Tool::Select, cx))
+            .child(tool("select", "Select multiple", Tool::Select, cx))
             .child(tool("arrange", "Move elements", Tool::Arrange, cx));
         div().absolute().bottom(px(16.0)).w_full().flex().flex_col().items_center().gap(px(8.0)).children(options).children(figures).child(tools)
     }

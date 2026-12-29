@@ -2921,7 +2921,7 @@ impl Viewer {
         let file = self.password.as_ref().and_then(|p| p.file.as_ref());
         let name = file.map_or("this file", |f| f.file.name.as_str());
         let panel = Self::panel(t)
-            .child(Self::panel_title("Password needed"))
+            .child(Self::panel_title("Password required"))
             .child(
                 div()
                     .text_color(t.faint)

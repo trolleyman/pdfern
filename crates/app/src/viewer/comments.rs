@@ -212,12 +212,12 @@ fn small(id: impl Into<ElementId>, icon: &'static str, name: &'static str, on: b
 impl Comments {
     pub(super) fn new(cx: &mut Context<Viewer>) -> Comments {
         let field = cx.new(|cx| {
-            let mut field = Field::new("Answer", cx);
+            let mut field = Field::new("Reply", cx);
             field.multiline = true;
             field
         });
         let name = cx.new(|cx| {
-            let mut field = Field::new("Shown with your comments", cx);
+            let mut field = Field::new("Shown on your comments", cx);
             let system = author::system_name();
             if !system.is_empty() {
                 field.set_placeholder(system);
@@ -652,7 +652,7 @@ impl Viewer {
         let own = entry.clone();
         let toggle = has_words(c).then(|| {
             div().when(!done && !chosen, |d| d.invisible().group_hover("comment", |s| s.visible())).child(
-                small("done", "check", if done { "Mark as not done" } else { "Mark as done" }, done, t).on_click(cx.listener(move |this, _, _, cx| {
+                small("done", "check", if done { "Reopen" } else { "Resolve" }, done, t).on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.finish_answer(cx);
                     this.open_answer(cx);
@@ -712,7 +712,7 @@ impl Viewer {
 
     pub(super) fn draw_comments(&mut self, t: Theme, cx: &mut Context<Self>) -> AnyElement {
         if self.comments.rows.is_empty() {
-            let text = if self.comments.known.is_empty() { "No comments" } else { "All are done" };
+            let text = if self.comments.known.is_empty() { "No comments" } else { "All resolved" };
             let text = if self.comments.running.is_some() { "" } else { text };
             return div().p(px(14.0)).text_color(t.faint).child(text).into_any_element();
         }
@@ -804,7 +804,7 @@ impl Viewer {
         let done = c.is_done();
         let own = entry.clone();
         let toggle = has_words(c).then(|| {
-            small("card-done", "check", if done { "Mark as not done" } else { "Mark as done" }, done, t)
+            small("card-done", "check", if done { "Reopen" } else { "Resolve" }, done, t)
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_done(page, &own, cx)))
         });
         Some(div().h(px(22.0)).pl(px(2.0)).flex().items_center().gap(px(6.0)).child(who(&c.author, c.date, t)).children(toggle))
@@ -854,7 +854,7 @@ impl Viewer {
                 .child(field)
         };
         let send = || {
-            small("send-answer", "send", "Answer (Ctrl+Enter)", self.is_answering(cx), t)
+            small("send-answer", "send", "Reply (Ctrl+Enter)", self.is_answering(cx), t)
                 .size(px(28.0))
                 .on_click(cx.listener(|this, _, window, cx| this.send_answer(window, cx)))
         };

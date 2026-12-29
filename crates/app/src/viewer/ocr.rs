@@ -29,7 +29,7 @@ impl Viewer {
                         let work = work(document.clone(), progress.clone(), models, cx.background_executor().clone());
                         cx.background_executor().spawn(work).await
                     }
-                    None => Err("what is needed for it could not be loaded. Check your connection and try again.".into()),
+                    None => Err("the recognition data could not be loaded. Check your connection and try again.".into()),
                 };
                 // Not in the middle of dragging something.
                 while this.read_with(cx, |this, _| this.drag.is_some() || this.is_dragging_color()).unwrap_or(false) {

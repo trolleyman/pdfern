@@ -543,8 +543,8 @@ impl Document {
             (FieldKind::Radio, _) => "Choice 1".into(),
             (kind, _) => label.clone().map(|l| tidy(&l)).filter(|l| !l.is_empty()).unwrap_or_else(|| {
                 match kind {
-                    FieldKind::Tick => "Tick box 1",
-                    FieldKind::List => "List 1",
+                    FieldKind::Tick => "Checkbox 1",
+                    FieldKind::List => "Dropdown 1",
                     FieldKind::Signature => "Signature 1",
                     _ => "Text 1",
                 }
@@ -1032,7 +1032,7 @@ mod tests {
             let document = again(&document);
             check(&document);
             let setups = document.field_setups(on);
-            assert_eq!(setups.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Text 1", "Tick box 1", "List 1", "Signature 1"]);
+            assert_eq!(setups.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Text 1", "Checkbox 1", "Dropdown 1", "Signature 1"]);
             assert_eq!(setups[2].options, ["Red", "Bl\u{e5}"]);
             // And they can be filled in.
             let filled = document.fill(on, 0, Fill::Text("Zo\u{eb}")).unwrap();

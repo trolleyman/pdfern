@@ -229,7 +229,7 @@ impl Viewer {
                 // Better not signed than signed wrongly.
                 match check(&signature, parts) {
                     Some(checked) if checked.verdict == Verdict::Intact => Ok(signature),
-                    _ => Err("the certificate and its key do not work together".into()),
+                    _ => Err("the certificate and its private key do not match".into()),
                 }
             };
             let make = |mark: Option<pdfrond_pdf::SignatureMark>| {
@@ -299,9 +299,9 @@ impl Viewer {
                     let same = signed.iter().map(|s| &s.text).eq(this.signed.iter().map(|s| &s.text));
                     this.signed = signed;
                     if relocked && !same {
-                        this.say("The password was changed, which made the signature of the file invalid.", cx);
+                        this.say("Changing the password invalidated the signature.", cx);
                     } else if breaks {
-                        this.say("The damaged file was repaired, which made its signature invalid.", cx);
+                        this.say("Repairing the damaged file invalidated its signature.", cx);
                     }
                 }
             });
@@ -338,9 +338,9 @@ impl Viewer {
                     .child(div().flex_1().min_w_0().truncate().when(name.is_none(), |d| d.text_color(t.faint)).child(name.unwrap_or("A .p12 or .pfx file".into()))),
             )
             .when(file.is_some(), |d| {
-                d.child(label(if *wrong { "Wrong password" } else { "Password of the certificate" }))
+                d.child(label(if *wrong { "Wrong password" } else { "Certificate password" }))
                     .child(boxed(&self.certificate_field, t))
-                    .child(label("How it looks"))
+                    .child(label("Appearance"))
                     .child(Self::signature_choices(saved, *look, t, cx))
             })
             .child(

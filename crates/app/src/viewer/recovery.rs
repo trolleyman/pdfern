@@ -133,7 +133,7 @@ impl Viewer {
             let name = div().flex_1().min_w_0().truncate().child(left.about.name.clone());
             div().flex().gap_3().child(name).child(div().flex_none().text_color(t.faint).child(ago(left.when)))
         };
-        let text = if found.len() == 1 { "This file had changes that were not saved:" } else { "These files had changes that were not saved:" };
+        let text = if found.len() == 1 { "This file had unsaved changes:" } else { "These files had unsaved changes:" };
         let discard = text_button("discard-found", "Discard", false, t).on_click(cx.listener(|this, _, _, cx| {
             std::mem::take(&mut this.keeper.found).iter().for_each(Left::remove);
             cx.notify();
@@ -144,7 +144,7 @@ impl Viewer {
         }));
         let open = text_button("open-found", "Open", true, t).on_click(cx.listener(|this, _, window, cx| this.open_found(window, cx)));
         let panel = Self::panel(t)
-            .child(Self::panel_title("PDFrond did not close properly"))
+            .child(Self::panel_title("PDFrond closed unexpectedly"))
             .child(div().text_color(t.faint).child(text))
             .child(div().id("found").max_h(px(220.0)).overflow_y_scroll().flex().flex_col().gap_2().children(found.iter().map(row)))
             .child(div().pt_1().flex().gap_2().child(discard).child(div().flex_1()).child(later).child(open));

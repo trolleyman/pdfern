@@ -134,19 +134,19 @@ mod system {
                         ..Default::default()
                     };
                     if StartPage(printer) <= 0 {
-                        return Err("the printer does not answer".into());
+                        return Err("the printer is not responding".into());
                     }
                     SetStretchBltMode(printer, HALFTONE);
                     let bits = Some(pixels.as_ptr().cast());
                     let rows = StretchDIBits(printer, x, y, w, h, 0, 0, width as i32, height as i32, bits, &about, DIB_RGB_COLORS, SRCCOPY);
-                    if EndPage(printer) <= 0 || rows == 0 { Err("the printer does not answer".to_string()) } else { Ok(()) }
+                    if EndPage(printer) <= 0 || rows == 0 { Err("the printer is not responding".to_string()) } else { Ok(()) }
                 });
                 if let Err(e) = result {
                     AbortDoc(printer);
                     return Err(format!("Could not print page {}: {e}", page + 1));
                 }
             }
-            if EndDoc(printer) <= 0 { Err("Could not print: the printer does not answer".into()) } else { Ok(()) }
+            if EndDoc(printer) <= 0 { Err("Could not print: the printer is not responding".into()) } else { Ok(()) }
         }
     }
 

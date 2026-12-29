@@ -46,10 +46,10 @@ pub fn choose(files: Files, window: &Window, cx: &App) -> Task<Result<Option<Cho
 fn reason(e: &std::io::Error) -> String {
     use std::io::ErrorKind;
     match e.kind() {
-        ErrorKind::NotFound => "it is not there any more".into(),
-        ErrorKind::PermissionDenied => "you are not allowed to".into(),
+        ErrorKind::NotFound => "it no longer exists".into(),
+        ErrorKind::PermissionDenied => "permission denied".into(),
         ErrorKind::StorageFull => "the disk is full".into(),
-        ErrorKind::ReadOnlyFilesystem => "nothing can be changed there".into(),
+        ErrorKind::ReadOnlyFilesystem => "the location is read-only".into(),
         _ => e.to_string(),
     }
 }
@@ -343,7 +343,7 @@ mod desktop {
             };
             match shown.await {
                 Ok(()) | Err(ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled)) => Ok(()),
-                Err(ashpd::Error::Response(_)) => Err("Printing did not work".into()),
+                Err(ashpd::Error::Response(_)) => Err("Printing failed".into()),
                 Err(_) => Err("Could not show the print dialog".into()),
             }
         })

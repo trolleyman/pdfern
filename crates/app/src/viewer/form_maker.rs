@@ -14,8 +14,8 @@ const RED: u32 = 0xd3302f;
 
 const KINDS: [(FieldKind, &str, &str); 5] = [
     (FieldKind::Text, "field-text", "Text field"),
-    (FieldKind::Tick, "field-tick", "Tick box"),
-    (FieldKind::List, "field-list", "Choice list"),
+    (FieldKind::Tick, "field-tick", "Checkbox"),
+    (FieldKind::List, "field-list", "Dropdown"),
     (FieldKind::Radio, "field-radio", "Radio button"),
     (FieldKind::Signature, "sign", "Signature field"),
 ];
@@ -90,7 +90,7 @@ impl FormMaker {
         let name = cx.new(|cx| Field::new("Name", cx));
         let longest = cx.new(|cx| Field::new("Any", cx));
         let options = cx.new(|cx| {
-            let mut field = Field::new("One choice per line", cx);
+            let mut field = Field::new("One option per line", cx);
             field.multiline = true;
             field
         });
@@ -577,7 +577,7 @@ impl Viewer {
                         let (fields, them) = if count == 1 { ("field", "it") } else { ("fields", "them") };
                         this.say(format!("Added {count} {fields}. Undo removes {them}."), cx);
                     }
-                    Err(_) => this.say("Found no more lines or boxes to fill in", cx),
+                    Err(_) => this.say("No more fields detected", cx),
                 }
             });
         })
@@ -703,8 +703,8 @@ impl Viewer {
         });
         let second = match setup.kind {
             FieldKind::Text => {
-                let longest = div().flex().items_center().gap_2().pl(px(6.0)).child(label("Longest")).child(typed(&self.maker.longest, 52.0));
-                let lines = toggle("field-lines", "Several lines", setup.multiline, FieldChange::Multiline, cx);
+                let longest = div().flex().items_center().gap_2().pl(px(6.0)).child(label("Max length")).child(typed(&self.maker.longest, 52.0));
+                let lines = toggle("field-lines", "Multi-line", setup.multiline, FieldChange::Multiline, cx);
                 Some(row().children(size).child(line()).child(longest).child(line()).child(lines))
             }
             FieldKind::List => {
@@ -715,7 +715,7 @@ impl Viewer {
                         this.maker.options.focus_handle(cx).focus(window, cx);
                     }
                 }));
-                let options = div().flex().gap_2().pl(px(6.0)).child(label("Choices").pt(px(4.0))).child(options);
+                let options = div().flex().gap_2().pl(px(6.0)).child(label("Options").pt(px(4.0))).child(options);
                 Some(row().items_start().child(options).children(size))
             }
             FieldKind::Radio => {

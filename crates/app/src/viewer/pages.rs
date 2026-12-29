@@ -674,7 +674,7 @@ impl Viewer {
                 for (name, opened) in opened {
                     match opened {
                         Ok(other) => others.push(other),
-                        Err(e) if e.needs_password() => problems.push(format!("{name} needs a password, so it can't be added")),
+                        Err(e) if e.needs_password() => problems.push(format!("{name} is password protected, so it can't be added")),
                         Err(e) => problems.push(format!("Could not open {name}: {}", e.0)),
                     }
                 }
