@@ -17,6 +17,8 @@ mod platform;
 #[cfg(not(target_family = "wasm"))]
 mod recovery;
 mod settings;
+#[cfg(any(all(unix, not(target_os = "macos")), windows, test))]
+mod single;
 mod spelling;
 mod style;
 mod tabs;
@@ -195,16 +197,7 @@ fn follow_system(
             match asked {
                 macos::Asked::Open(path) => {
                     let file = cx.background_executor().spawn(async move { platform::read(&path) }).await;
-                    cx.update(|cx| {
-                        let front = cx.active_window().and_then(|w| w.downcast::<Tabs>());
-                        let window = front.or_else(|| cx.windows().into_iter().find_map(|w| w.downcast::<Tabs>()));
-                        let Some(window) = window else { return };
-                        let _ = window.update(cx, |tabs, window, cx| match file {
-                            Ok(file) => tabs.open(file, window, cx),
-                            Err(e) => tabs.say(e, cx),
-                        });
-                        cx.activate(true);
-                    });
+                    cx.update(|cx| open_asked(file, cx));
                 }
                 // Those with changes ask, and the last answer quits.
                 macos::Asked::Quit => cx.update(|cx| {
@@ -255,7 +248,16 @@ fn main() {
     pdfrond_pdf::set_named_fonts(platform::named_font);
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let bench = args.iter().any(|a| a == "--bench");
-    let file = args.iter().find(|a| !a.to_string_lossy().starts_with("--")).map(|p| platform::read(p.as_ref()));
+    let path = args.iter().find(|a| !a.to_string_lossy().starts_with("--")).map(std::path::PathBuf::from);
+    #[cfg(not(target_os = "macos"))]
+    let asked = {
+        let (send, asked) = futures_channel::mpsc::unbounded();
+        if !bench && single::hand_over(&path, move |a| drop(send.unbounded_send(a))) {
+            return;
+        }
+        asked
+    };
+    let file = path.map(|p| platform::read(&p));
     let app = gpui_platform::application().with_assets(style::Assets);
     #[cfg(target_os = "macos")]
     let asked = macos::listen(&app);
@@ -264,8 +266,43 @@ fn main() {
         #[cfg(target_os = "macos")]
         follow_system(window, asked, cx);
         #[cfg(not(target_os = "macos"))]
-        window.detach_and_log_err(cx);
+        {
+            window.detach_and_log_err(cx);
+            follow_starts(asked, cx);
+        }
     });
+}
+
+/// Opens what the system starts the program again for, in the window that was used last.
+#[cfg(not(any(target_os = "macos", target_family = "wasm")))]
+fn follow_starts(mut asked: futures_channel::mpsc::UnboundedReceiver<single::Asked>, cx: &mut App) {
+    use futures_util::StreamExt;
+    cx.spawn(async move |cx| {
+        while let Some(path) = asked.next().await {
+            let Some(path) = path else {
+                cx.update(|cx| open_window(None, false, cx).detach_and_log_err(cx));
+                continue;
+            };
+            let file = cx.background_executor().spawn(async move { platform::read(&path) }).await;
+            cx.update(|cx| open_asked(file, cx));
+        }
+    })
+    .detach();
+}
+
+/// Opens a file that the system asks for in the window that was used last.
+#[cfg(not(target_family = "wasm"))]
+fn open_asked(file: Result<Chosen, SharedString>, cx: &mut App) {
+    let front = cx.active_window().and_then(|w| w.downcast::<Tabs>());
+    let Some(window) = front.or_else(|| cx.windows().into_iter().find_map(|w| w.downcast::<Tabs>())) else { return };
+    let _ = window.update(cx, |tabs, window, cx| {
+        match file {
+            Ok(file) => tabs.open(file, window, cx),
+            Err(e) => tabs.say(e, cx),
+        }
+        window.activate_window();
+    });
+    cx.activate(true);
 }
 
 #[cfg(target_family = "wasm")]

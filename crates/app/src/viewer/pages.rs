@@ -10,6 +10,8 @@ pub(super) struct Picked {
     anchor: usize,
     /// Pages are being dragged to before this one.
     pub(super) gap: Option<usize>,
+    /// They come from another tab.
+    pub(super) awaited: bool,
     /// The menu is open, at this window position.
     menu: Option<Point<Pixels>>,
     /// The last press was in the sidebar, so the Delete key is meant for pages.

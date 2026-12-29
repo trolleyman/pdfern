@@ -22,6 +22,8 @@ const CAPTION_BUTTON: f32 = 46.0;
 const PULL: f32 = 30.0;
 /// How long a tab that is not in front keeps the pictures of its pages.
 const REST: Duration = Duration::from_secs(60);
+/// How long pages are held over a tab before it comes to the front.
+const HOVER: Duration = Duration::from_millis(400);
 /// How many closed files can be opened again.
 const CLOSED: usize = 20;
 
@@ -34,6 +36,12 @@ struct Held {
     at: Point<Pixels>,
     /// Whether it moved enough to be more than a click.
     moves: bool,
+}
+
+/// Pages on their way to another tab.
+struct Carried {
+    pages: std::sync::Arc<pdfrond_pdf::Document>,
+    at: Point<Pixels>,
 }
 
 struct Tab {
@@ -55,6 +63,9 @@ pub struct Tabs {
     /// Files whose tabs were closed, the last one at the end.
     closed: Vec<PathBuf>,
     held: Option<Held>,
+    carried: Option<Carried>,
+    /// The tab that pages are held over, and a number for each time that this changes.
+    hovered: (Option<EntityId>, usize),
     /// The bar is held, and moving the mouse moves the window.
     bar_held: bool,
     /// Whether the list of all tabs is open.
@@ -124,6 +135,8 @@ impl Tabs {
             focus: cx.focus_handle(),
             closed: vec![],
             held: None,
+            carried: None,
+            hovered: (None, 0),
             bar_held: false,
             listed: false,
             menu: None,
@@ -232,7 +245,7 @@ impl Tabs {
         self.empty_tab(window, cx).update(cx, |v, cx| v.load(file, window, cx));
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_family = "wasm"))]
     pub fn say(&mut self, message: SharedString, cx: &mut Context<Self>) {
         self.viewer().clone().update(cx, |v, cx| v.say(message, cx));
     }
@@ -469,6 +482,61 @@ impl Tabs {
         self.empty_tab(window, cx).update(cx, |v, cx| v.move_in(moved, cx));
     }
 
+    // Dragging pages to another tab
+
+    fn carry(&mut self, at: Point<Pixels>, slots: (f32, f32), window: &mut Window, cx: &mut Context<Self>) {
+        let (left, wide) = slots;
+        let in_bar = f32::from(at.y - frame::content(window).origin.y) < BAR;
+        let tab = ((f32::from(at.x) - left) / wide).floor();
+        let over = (in_bar && tab >= 0.0).then(|| self.all.get(tab as usize)).flatten().map(|t| t.view.entity_id());
+        let over = over.filter(|id| *id != self.viewer().entity_id());
+        if over != self.hovered.0 {
+            self.hovered = (over, self.hovered.1 + 1);
+            let number = self.hovered.1;
+            if over.is_some() {
+                cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor().timer(HOVER).await;
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        if this.hovered == (over, number) {
+                            this.carry_to(at, window, cx);
+                        }
+                    });
+                })
+                .detach();
+            }
+        }
+        if let Some(carried) = &mut self.carried {
+            carried.at = at;
+            self.viewer().clone().update(cx, |v, cx| v.await_pages(at, cx));
+            cx.notify();
+        }
+    }
+
+    /// Goes to the tab that pages are held over, and takes them along.
+    fn carry_to(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.hovered.0.and_then(|id| self.place(id)) else { return };
+        let front = self.viewer().clone();
+        let pages = match self.carried.take() {
+            Some(carried) => {
+                front.update(cx, |v, cx| v.take_pages(None, cx));
+                Some(carried.pages)
+            }
+            None if front.read(cx).is_dragging_pages() => front.update(cx, |v, cx| v.lend_pages(cx)),
+            None => None,
+        };
+        let Some(pages) = pages else { return };
+        self.activate(tab, window, cx);
+        self.carried = Some(Carried { pages, at });
+    }
+
+    fn put_down(&mut self, cx: &mut Context<Self>) {
+        self.hovered = (None, self.hovered.1 + 1);
+        if let Some(carried) = self.carried.take() {
+            self.viewer().clone().update(cx, |v, cx| v.take_pages(Some(carried.pages), cx));
+            cx.notify();
+        }
+    }
+
     // What is shown
 
     fn draw_tab(&self, i: usize, name: &str, wide: f32, shift: f32, t: Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -620,6 +688,25 @@ impl Tabs {
             .children(frame::buttons(false, window, t, cx, close))
             .children(frame::caption_buttons(CAPTION_BUTTON, window, t));
         // The whole bar follows a tab that is held, also outside of the window.
+        let carries = self.carried.is_some() || self.viewer().read(cx).is_dragging_pages() && self.all.len() > 1;
+        let bar = bar.when(carries, |d| {
+            let this = cx.entity();
+            let slots = (left, wide);
+            let paint = move |_: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
+                let moved = this.clone();
+                window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture {
+                        moved.update(cx, |this, cx| this.carry(e.position, slots, window, cx));
+                    }
+                });
+                window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture && e.button == MouseButton::Left {
+                        this.update(cx, |this, cx| this.put_down(cx));
+                    }
+                });
+            };
+            d.child(canvas(|_, _, _| (), paint).absolute())
+        });
         bar.when(self.held.is_some(), |d| {
             let this = cx.entity();
             let slots = (left, wide);
@@ -804,6 +891,12 @@ impl Render for Tabs {
             .on_action(cx.listener(|this, _: &CloseWindow, window, cx| this.close_window(window, cx)))
             .children(bar)
             .child(div().flex_1().min_h_0().w_full().child(front))
+            .children(self.carried.as_ref().map(|c| {
+                let count = c.pages.page_count();
+                let at = c.at - frame::content(window).origin;
+                let card = div().absolute().left(at.x + px(10.0)).top(at.y + px(12.0)).px_3().py_1().rounded(px(6.0)).bg(t.accent).text_color(white()).shadow_md();
+                card.child(if count == 1 { "1 page".to_string() } else { format!("{count} pages") })
+            }))
             .children(self.draw_popup(window, t, cx))
             .children(self.draw_question(t, cx));
         frame::around(content, window, t)

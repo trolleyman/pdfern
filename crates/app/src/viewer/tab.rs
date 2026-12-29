@@ -173,3 +173,44 @@ impl Viewer {
         cx.notify();
     }
 }
+
+/// Taking pages to another tab.
+impl Viewer {
+    pub fn is_dragging_pages(&self) -> bool {
+        matches!(self.drag, Some(Drag::Pages(..))) && self.picked.gap.is_some()
+    }
+
+    /// The pages that are being dragged, as a document of their own. Here they go back to their places.
+    pub fn lend_pages(&mut self, cx: &mut Context<Self>) -> Option<Arc<Document>> {
+        let pages = self.picked_pages();
+        let lent = self.document.as_ref()?.only_pages(&pages);
+        self.put_pages_back(cx);
+        match lent {
+            Ok(lent) => Some(lent.into()),
+            Err(e) => {
+                self.say(format!("Could not take the pages along: {}", e.0), cx);
+                None
+            }
+        }
+    }
+
+    /// Shows where pages of another tab would go.
+    pub fn await_pages(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.document.is_some() {
+            self.mouse = at;
+            self.picked.awaited = true;
+            self.aim();
+            cx.notify();
+        }
+    }
+
+    /// The pages are let go. Without a sidebar to choose a place in, they go after the page in view.
+    pub fn take_pages(&mut self, pages: Option<Arc<Document>>, cx: &mut Context<Self>) {
+        self.picked.awaited = false;
+        let gap = self.picked.gap.take().or_else(|| (!self.shows_sidebar()).then(|| self.current_page() + 1));
+        if let (Some(pages), Some(at), true) = (pages, gap, self.document.is_some()) {
+            self.place_pages(&pages, at, cx);
+        }
+        cx.notify();
+    }
+}

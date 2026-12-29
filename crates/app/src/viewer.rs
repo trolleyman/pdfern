@@ -3162,7 +3162,7 @@ impl Render for Viewer {
             self.certifying = None;
         }
         // A file that was dragged out of the window says no more.
-        if !cx.has_active_drag() && !matches!(self.drag, Some(Drag::Pages(..))) {
+        if !cx.has_active_drag() && !matches!(self.drag, Some(Drag::Pages(..))) && !self.picked.awaited {
             self.picked.gap = None;
         }
         self.pixels = window.scale_factor();
