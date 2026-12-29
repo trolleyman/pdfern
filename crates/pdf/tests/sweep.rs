@@ -1,6 +1,6 @@
 //! Goes through the whole downloaded corpus, which takes minutes. To be run when what it tests changes:
 //! `cargo test --profile fast -p pdfrond-pdf --test sweep -- --ignored --nocapture`. With `KEEP` as a folder, files are left there.
-use pdfrond_pdf::{Document, Level, Shrinker};
+use pdfrond_pdf::{Document, Facts, HeaderFooter, Level, Shrinker, Stamp, Watermark};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -135,5 +135,65 @@ fn smaller_everywhere() {
         println!("{name}\t{before}\t{sizes:?}\t{most:.1?}\t{took:.1} s");
         // Scans of thin lines come close to this, as they are drawn from other pixels. Wrong colours are far beyond it.
         if most.iter().any(|m| *m > 32.0) { Err(format!("looks different: {most:.1?}")) } else { Ok(()) }
+    });
+}
+
+/// Page numbers and a watermark on every file, and off again. Cropping, and back.
+#[test]
+#[ignore]
+fn running_everywhere() {
+    let facts = Facts { date: "29 December 2026", file: "a.pdf", time: "D:20261229120000Z" };
+    let texts = ["Quarterly", "", "", "", "{page} of {pages}", ""].map(str::to_string);
+    let lines = HeaderFooter { texts, size: 9.0, margin: 10.0, color: [255, 0, 0], pages: None, skip_first: false, start: 1 };
+    let stamp = Stamp::Text("DRAFT".into());
+    let mark = Watermark { stamp, size: 0.7, angle: 45.0, opacity: 0.4, color: [0, 0, 255], under: false, pages: None };
+    sweep(|name, document| {
+        // No free numbers, no sound list of pages, pages of 3 by 3 points, and three whose content can not be read to its end.
+        const LEFT_OUT: [&str; 6] =
+            ["bug1980958", "issue9105_other", "issue11878_reduced", "issue22487", "issue8798r", "poppler-90-0-fuzzed"];
+        if LEFT_OUT.contains(&name) {
+            return Ok(());
+        }
+        let pages = some_pages(document);
+        let look = |d: &Document| -> Vec<Vec<u8>> { pages.iter().map(|p| picture(d, *p, 0.5)).collect() };
+        let e = |e: pdfrond_pdf::Error| e.0;
+        // Those that came with the file go, so this is what it is like without.
+        let clean = document.with_header_footer(None, facts, None).map_err(e)?.with_watermark(None, facts, None).map_err(e)?;
+        let before = look(&clean);
+        let made = clean.with_header_footer(Some(&lines), facts, None).map_err(e)?.with_watermark(Some(&mark), facts, None).map_err(e)?;
+        let saved = made.save();
+        keep(name, &saved);
+        let again = document.reopen(saved).map_err(e)?;
+        if again.header_footer().as_ref() != Some(&lines) || again.watermark().is_none() {
+            return Err("settings are lost".into());
+        }
+        for page in &pages {
+            // The numbers are at the bottom of the page as it is displayed, before what annotations say.
+            let chars = again.text(*page).unwrap_or_default();
+            let wanted: Vec<String> = format!("{} of {}", page + 1, again.page_count()).chars().map(String::from).collect();
+            let (w, h) = again.page_size(*page);
+            let is_there = |c: &pdfrond_pdf::TextChar| c.turn == 0 && c.y > h - 25.0 && c.y < h && c.x > w / 2.0 - 60.0 && c.x < w / 2.0 + 60.0;
+            if !chars.windows(wanted.len()).any(|part| part.iter().zip(&wanted).all(|(c, w)| c.text == *w && is_there(c))) {
+                return Err(format!("no number on page {}", page + 1));
+            }
+        }
+        let gone = again.with_header_footer(None, facts, None).map_err(e)?.with_watermark(None, facts, None).map_err(e)?;
+        if let Some(i) = look(&gone).iter().zip(&before).position(|(a, b)| a != b) {
+            return Err(format!("page {} looks different afterwards", pages[i] + 1));
+        }
+        let page = pages[pages.len() / 2];
+        let (w, h) = document.whole_size(page);
+        let cropped = document.crop_pages(&[page], [w * 0.1, h * 0.1, w * 0.2, h * 0.1]).map_err(e)?;
+        let size = cropped.page_size(page);
+        if (size.0 - w * 0.7).abs() > 0.1 || (size.1 - h * 0.8).abs() > 0.1 {
+            return Err(format!("cropped to {size:?} from {w} x {h}"));
+        }
+        let back = document.reopen(cropped.save()).map_err(e)?.crop_pages(&[page], document.margins(page)).map_err(e)?;
+        // Boxes are rounded a little, which can change the edges of letters.
+        let (a, b) = (picture(&back, page, 0.5), picture(document, page, 0.5));
+        if a.len() != b.len() || a.iter().zip(&b).any(|(a, b)| a.abs_diff(*b) > 32) {
+            return Err("looks different after cropping and back".into());
+        }
+        Ok(())
     });
 }

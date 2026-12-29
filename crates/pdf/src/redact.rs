@@ -1088,7 +1088,7 @@ impl Document {
             let numbers;
             let mut found;
             (new, found, numbers) = new.redact_page(page, &own)?;
-            new = new.without_descriptions(page, &numbers);
+            new = new.without_descriptions(page, &numbers).without_settings(page);
             // The page is read again, in case something was missed.
             let left = |c: &crate::TextChar| own.iter().any(|a| {
                 let (x, y) = overlap(*a, [c.x, c.y, c.x + c.width, c.y + c.height]);

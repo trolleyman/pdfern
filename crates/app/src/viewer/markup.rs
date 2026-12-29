@@ -9,7 +9,7 @@ type Palette = [Rgb; 8];
 const LIGHT: Palette =
     [[255, 150, 140], [255, 176, 200], [255, 192, 120], [255, 214, 10], [155, 226, 138], [140, 226, 216], [156, 208, 255], [208, 184, 255]];
 /// For text and lines: black, white, red, orange, yellow, green, blue and purple.
-const STRONG: Palette =
+pub(super) const STRONG: Palette =
     [[26, 26, 26], [255, 255, 255], [211, 48, 47], [232, 116, 20], [240, 190, 0], [46, 125, 79], [31, 95, 191], [122, 63, 160]];
 /// Looks like the Helvetica that text boxes are saved with, and has the same widths.
 const TEXT_FONT: &str = if cfg!(target_os = "macos") {
@@ -678,7 +678,8 @@ impl Viewer {
     /// The document with the text box that is being typed.
     #[cfg(not(target_family = "wasm"))]
     pub(super) fn typed_version(&self) -> Option<Arc<Document>> {
-        self.markup.draft.as_ref().and_then(|d| d.version.clone()).or_else(|| self.document.clone())
+        let shown = || if self.beside.is_some() { self.base() } else { self.document.clone() };
+        self.markup.draft.as_ref().and_then(|d| d.version.clone()).or_else(shown)
     }
 
     /// Whether something is being typed or drawn that is not in the document yet.

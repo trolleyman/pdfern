@@ -28,6 +28,8 @@ pub struct Page {
     pub resources: Object,
     /// The visible box, normalised: x0, y0, x1, y1.
     pub crop: [f64; 4],
+    /// All of the page, also what is cut off.
+    pub media: [f64; 4],
     /// 0, 90, 180 or 270 clockwise.
     pub rotate: u16,
 }
@@ -700,7 +702,7 @@ impl File {
             .unwrap_or(media);
         let rotate = self.get(&merged, "Rotate").int().unwrap_or(0).rem_euclid(360) as u16 / 90 * 90;
         let num = if let Object::Ref(num, _) = node { Some(*num) } else { None };
-        pages.push(Page { num, dict: dict.clone(), resources: self.get(&merged, "Resources"), crop, rotate });
+        pages.push(Page { num, dict: dict.clone(), resources: self.get(&merged, "Resources"), crop, media, rotate });
     }
 }
 

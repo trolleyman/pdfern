@@ -11,32 +11,16 @@ Finished ones are ticked, and removed with the next release.
 
 It has to be safe to rely on:
 
-- [x] After a crash, offering the changes that were not saved. Not on the web, where the browser only warns before closing.
 - [ ] Windows: printing is written, and GitHub starts the app there with each change. Needs somebody with Windows to try both.
-- [x] Windows: no console next to the window, the icon of the app, and a portable version as a zip that keeps its settings next to
-  itself
 - [ ] Signing the installers: SignPath for Windows and an Apple developer account, both of which need the owner of the project
 
-What people open Acrobat for:
 
-- [x] Editing the text of a page: a double click with the Move tool, then typing. Paragraphs wrap again, and letters that the font in the
-  file does not have come from a similar one. Not for text from right to left, vertical text or fonts that do not say what their letters are.
-- [x] A list of comments in the sidebar, with replies, and comments can be resolved. To be tried with Acrobat, both ways.
-- [x] Giving a file a password, changing it, and taking it off. Preview on macOS does not open files whose password has accented
-  letters, though the file is right and other parts of macOS do.
-- [x] Compressing files: images with a lower resolution, and without what nothing uses any more. It shows the size first. Fonts stay whole.
-- [x] Redaction: text, pixels and lines in marked areas are taken out of the page, its forms, patterns, masks and hidden layers, and comments
-  and fields there go. Title, bookmarks and metadata that mention the text go too, and the file is written anew without its old version.
-  Fonts stay whole, so they can still show which letters the document uses. A document can't be saved while marks are not applied.
-- [x] Sums and formats in forms: the usual scripts that Acrobat writes itself and short formulas, not all of JavaScript
-- [x] Making forms to fill in, with a single tool in the bar at the bottom. To be tried in Acrobat.
-- [x] Export to Word, with headings, lists, tables, columns and footnotes. To be tried in Word itself. Drawings become pictures.
+To be tried by a person: comments, forms, headers and watermarks in Acrobat, both ways, a few exports in Word, and forms on turned pages in
+Preview. Known limits: Preview does not open files whose password has accented letters, and fonts stay whole after redaction, so they can
+still show which letters a document uses.
 
 Expected, but few would leave over them:
 
-- [ ] Page numbers, headers, footers and watermarks for all pages or some
-- [ ] Cropping pages, such as the edges of a scan
-- [x] The files opened last, on the empty window and in the File menu of macOS
 - [ ] Adding, changing and removing bookmarks and links
 - [ ] Recognising text in more languages than English
 - [ ] Spelling in text boxes outside of macOS. Linux and the web: the `spellbook` crate with SCOWL's dictionaries for British and American

@@ -985,7 +985,13 @@ impl<'a> Interpreter<'a> {
             return self.warn("form within itself");
         }
         self.open_forms.push(place);
+        // The letters of a watermark would get between those of the text when that is selected.
+        let is_watermark = self.text.is_some() && crate::running::compound(self.file, &form.dict).as_deref() == Some("Watermark");
+        let text = if is_watermark { self.text.take() } else { None };
         self.draw_form(form, outer);
+        if is_watermark {
+            self.text = text;
+        }
         self.open_forms.pop();
     }
 
@@ -1748,7 +1754,7 @@ impl<'a> Interpreter<'a> {
             b"Do" => {
                 let object = self.file.resolve(&named("XObject", operands));
                 let Some(stream) = object.stream() else { return StepKind::Other };
-                if self.is_hidden(stream.dict.raw("OC")) {
+                if self.is_hidden(stream.dict.raw("OC")) || crate::running::is_running(self.file, &stream.dict) {
                     return StepKind::Other;
                 }
                 if self.file.get(&stream.dict, "Subtype").name() != Some("Form") {

@@ -639,6 +639,24 @@ mod font_tests {
     use pdfrond_pdf::Document;
     use std::sync::Arc;
 
+    /// Headers and watermarks take letters that Helvetica lacks from fonts of the system, and draw joined ones as shapes.
+    #[test]
+    fn headers_in_other_scripts() {
+        pdfrond_pdf::set_system_fonts(super::system_font);
+        let facts = pdfrond_pdf::Facts { date: "", file: "", time: "D:20261229120000Z" };
+        let document = Document::blank(400.0, 300.0).unwrap();
+        let texts = ["\u{3A9}\u{17C} {page}", "\u{4E2D}", "\u{5E9}\u{5DC}\u{5D5}\u{5DD}", "\u{41F}\u{440}", "", ""].map(str::to_string);
+        let wanted = pdfrond_pdf::HeaderFooter { texts, size: 12.0, margin: 20.0, color: [0; 3], pages: None, skip_first: false, start: 1 };
+        let new = Document::open(document.with_header_footer(Some(&wanted), facts, None).unwrap().save()).unwrap();
+        let text: String = new.text(0).unwrap().iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(text, "\u{3A9}\u{17C} 1\u{4E2D}\u{41F}\u{440}");
+        // The third is Hebrew, on the right of the top.
+        let picture = new.render_area(0, 1.0, [340, 15, 50, 25]).unwrap();
+        assert!(picture.rgba.chunks_exact(4).filter(|p| p[0] < 128).count() > 20);
+        assert_eq!(new.header_footer(), Some(wanted));
+        assert!(new.with_header_footer(None, facts, None).unwrap().text(0).unwrap().is_empty());
+    }
+
     /// A letter that the font of a document lacks comes from the same one of the system, as part of the file.
     #[test]
     fn missing_letters_come_from_the_installed_font() {

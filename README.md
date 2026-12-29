@@ -12,7 +12,8 @@ Fast, open source, local-first PDF editor for desktop and web.
 - Highlights, comments with replies, drawing, shapes, text boxes and pictures
 - Edit the text of a page
 - Fill in forms, and make them
-- Reorder, rotate, delete and add pages
+- Reorder, rotate, crop, delete and add pages
+- Page numbers, headers, footers and watermarks
 - Move text, pictures and shapes, also to other pages
 - OCR for scans (English only)
 - Signatures: drawn, from a photo, or with a certificate

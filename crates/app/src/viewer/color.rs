@@ -53,11 +53,11 @@ fn from_rgb(c: Rgb) -> (f32, f32, f32) {
     (hue / 6.0, if most > 0.0 { range / most } else { 0.0 }, most)
 }
 
-fn number(c: Rgb) -> String {
+pub(super) fn number(c: Rgb) -> String {
     format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
 }
 
-fn from_number(text: &str) -> Option<Rgb> {
+pub(super) fn from_number(text: &str) -> Option<Rgb> {
     let digits = text.trim().trim_start_matches('#');
     let digits = match digits.len() {
         3 => digits.chars().flat_map(|c| [c, c]).collect(),

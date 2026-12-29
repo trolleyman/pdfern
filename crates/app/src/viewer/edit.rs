@@ -114,6 +114,14 @@ impl Viewer {
         }
     }
 
+    /// The same for one that changes the size of pages.
+    pub(super) fn preview_sizes(&mut self, new: Document, cx: &mut Context<Self>) {
+        let old = self.show_version(new.into(), false, cx);
+        if self.versions.before.is_none() {
+            self.versions.before = old;
+        }
+    }
+
     /// The version that a change still going on starts from.
     pub(super) fn base(&self) -> Option<Arc<Document>> {
         self.versions.before.clone().or_else(|| self.document.clone())
@@ -125,6 +133,10 @@ impl Viewer {
 
     /// Keeps the change that was going on, as one step to undo.
     pub(super) fn settle(&mut self, cx: &mut Context<Self>) {
+        // What a panel beside the pages shows only counts once it is applied.
+        if self.leave_beside(cx) {
+            return;
+        }
         let (Some(before), Some(document)) = (self.versions.before.take(), self.document.clone()) else { return };
         let changed: Vec<usize> = (0..document.page_count()).filter(|p| !document.same_page(&before, *p)).collect();
         for page in changed.iter().copied() {
@@ -166,6 +178,9 @@ impl Viewer {
     pub(super) fn undo(&mut self, cx: &mut Context<Self>) {
         if self.signing.is_some() {
             return self.undo_stroke(cx);
+        }
+        if self.leave_beside(cx) {
+            return;
         }
         self.finish_markup(cx);
         if let Some(version) = self.versions.undo.pop() {

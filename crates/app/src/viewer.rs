@@ -1,10 +1,12 @@
 //! The main window: page view, thumbnails, search, selection and the toolbar.
 mod about;
 mod arrange;
+mod beside;
 mod certificate;
 mod color;
 mod comments;
 mod compress;
+mod crop;
 #[cfg(target_os = "macos")]
 mod drag_out;
 mod edit;
@@ -23,6 +25,7 @@ mod redact;
 #[cfg(not(target_family = "wasm"))]
 mod recovery;
 mod password;
+mod running;
 mod signature;
 mod spelling;
 mod word;
@@ -39,7 +42,7 @@ use crate::style::{Look, Theme, bind, boxed, icon_button, options, text_button, 
 use gpui::{prelude::FluentBuilder, *};
 use pdfrond_pdf::{Bookmark, Document, Link, PageText, Target};
 use std::cell::Cell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -55,7 +58,7 @@ actions!(
         Open, Print, Find, FindNext, FindPrevious, CopyText, SelectAll, ZoomIn, ZoomOut, ActualSize, FitWidth, FitPage, OneColumn, TwoColumns, ThreeColumns, FourColumns, NewDocument, NewWindow, Quit, ToggleSidebar,
         LineUp, LineDown, ScrollLeft, ScrollRight, PageUp, PageDown, FirstPage, LastPage, Dismiss, Close, Back, Forward, Home, End, ToPage, DeleteAnnotations, ShowSettings,
         Highlight, Underline, TextBox, Markup, PastePicture, Remove, Save, SaveAs, SaveClean, SaveWord, SetPassword, Compress, Undo, Redo, RotateRight, RotateLeft, Confirm,
-        ShowAbout, ShowLicences, ShowSource, ShowDocument, Recognize, Redact, AddSignature, SignWithCertificate,
+        ShowAbout, ShowLicences, ShowSource, ShowDocument, Recognize, Redact, AddSignature, SignWithCertificate, AddPageNumbers, EditHeaderFooter, EditWatermark, CropPages,
         Bold, Italic, Hide, HideOthers, ShowAll, Minimize, ZoomWindow, FullScreen
     ]
 );
@@ -281,6 +284,8 @@ enum Drag {
     Markup,
     /// Moving pages in the sidebar, or only pressing on this one, from a position.
     Pages(usize, Point<Pixels>),
+    /// Moving the frame for cropping, on this page.
+    Crop(usize),
 }
 
 pub struct Viewer {
@@ -373,6 +378,8 @@ pub struct Viewer {
     locking: Option<password::Locking>,
     /// The panel that saves a compressed copy.
     compressing: Option<compress::Compressing>,
+    /// The panel beside the pages.
+    beside: Option<beside::Beside>,
     glide: pages::Glide,
     coast: Coast,
     arrange: arrange::Arrange,
@@ -547,6 +554,7 @@ impl Viewer {
             resizing: None,
             locking: None,
             compressing: None,
+            beside: None,
             glide: Default::default(),
             coast: Default::default(),
             arrange: Default::default(),
@@ -743,6 +751,7 @@ impl Viewer {
         self.resizing = None;
         self.locking = None;
         self.compressing = None;
+        self.beside = None;
         self.glide = Default::default();
         self.arrange.leave();
         self.maker.leave();
@@ -1073,7 +1082,7 @@ impl Viewer {
 
     /// Works out the size of the page area.
     fn measure(&mut self) {
-        self.view = ((self.content.0 - self.sidebar_width()).max(1.0), (self.content.1 - TOOLBAR).max(1.0));
+        self.view = ((self.content.0 - self.sidebar_width() - self.beside_width()).max(1.0), (self.content.1 - TOOLBAR).max(1.0));
     }
 
     fn origin(&self) -> (f32, f32) {
@@ -1506,6 +1515,10 @@ impl Viewer {
         self.focus.focus(window, cx);
         self.picked.active = false;
         self.aimed = self.point_on_page(e.position).0;
+        if self.beside.is_some() {
+            self.beside_down(cx);
+            return cx.notify();
+        }
         if !self.markup_down(e, window, cx) {
             let follows = e.click_count == 1 && !e.modifiers.shift && self.markup.tool.is_none();
             self.pressed_link =
@@ -1540,6 +1553,7 @@ impl Viewer {
         }
         match self.drag {
             Some(Drag::Markup) => self.markup_move(window, cx),
+            Some(Drag::Crop(page)) => self.drag_crop(page, cx),
             Some(_) => {
                 if let Some((_, start)) = &self.pressed_link {
                     // A slight movement still counts as a click.
@@ -1552,6 +1566,13 @@ impl Viewer {
                 #[cfg(target_os = "macos")]
                 self.drag_out(window, cx);
                 cx.notify();
+            }
+            None if self.beside.is_some() => {
+                let cursor = self.crop_cursor(cx);
+                if cursor != self.cursor {
+                    self.cursor = cursor;
+                    cx.notify();
+                }
             }
             None => {
                 let (page, x, y) = self.point_on_page(e.position);
@@ -1738,7 +1759,7 @@ impl Viewer {
                 let most = (*THUMB_COLUMNS.end() - 1) as f32;
                 self.set_thumb_columns((part * most).round() as usize + 1);
             }
-            Some(Drag::Markup) | None => {}
+            Some(Drag::Markup | Drag::Crop(_)) | None => {}
         }
     }
 
@@ -1761,11 +1782,14 @@ impl Viewer {
     }
 
     /// Whether a finger at a place drags something, or draws, rather than scrolls.
-    fn finger_drags(&mut self, at: Point<Pixels>, hold: Hold) -> bool {
+    fn finger_drags(&mut self, at: Point<Pixels>, hold: Hold, cx: &App) -> bool {
         if self.document.is_none() {
             return false;
         }
         self.mouse = at;
+        if self.beside.is_some() {
+            return hold == Hold::Touch && self.crop_cursor(cx).is_some_and(|c| c != CursorStyle::OpenHand);
+        }
         match (hold, self.markup.tool()) {
             // For these a tap has to stay one, or a phone would not show its keyboard.
             (_, Some(markup::Tool::Text | markup::Tool::Comment)) => false,
@@ -1779,7 +1803,7 @@ impl Viewer {
     fn select_word(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) -> bool {
         let (page, x, y) = self.point_on_page(at);
         let over = self.texts.get(&page).is_some_and(|t| t.is_over(x, y));
-        let Some(word) = self.unit_at(Unit::Word, at).filter(|_| over && self.markup.tool().is_none()) else { return false };
+        let Some(word) = self.unit_at(Unit::Word, at).filter(|_| over && self.markup.tool().is_none() && self.beside.is_none()) else { return false };
         self.mouse = at;
         self.selection = Some(word);
         self.drag = Some(Drag::Select(Unit::Word, word));
@@ -2240,7 +2264,7 @@ impl Viewer {
             .children(choices)
     }
 
-    fn draw_page(&mut self, page: usize, t: Theme) -> Div {
+    fn draw_page(&mut self, page: usize, t: Theme, cx: &App) -> Div {
         let (left, top) = self.place(page);
         let (w, h) = (self.sizes[page].0 * self.zoom, self.sizes[page].1 * self.zoom);
         let zoom = self.zoom;
@@ -2291,6 +2315,7 @@ impl Viewer {
         markup.extend(self.draw_making(page, t));
         markup.extend(self.draw_redactions(page));
         markup.extend(self.draw_certifying(page, t));
+        markup.extend(self.draw_crop(page, t, cx));
         let fields = self.draw_fields(page);
         div()
             .absolute()
@@ -3007,13 +3032,13 @@ impl Viewer {
             .size_full()
             // Below the other, as whatever is later comes first.
             .child(select.absolute().size_full())
-            .child(touch::handle(Hold::Touch, move |at, cx| now.update(cx, |this, _| this.finger_drags(at, Hold::Touch))))
-            .child(touch::handle(Hold::Long, move |at, cx| long.update(cx, |this, _| this.finger_drags(at, Hold::Long))))
+            .child(touch::handle(Hold::Touch, move |at, cx| now.update(cx, |this, cx| this.finger_drags(at, Hold::Touch, cx))))
+            .child(touch::handle(Hold::Long, move |at, cx| long.update(cx, |this, cx| this.finger_drags(at, Hold::Long, cx))))
     }
 
     fn draw_pages(&mut self, t: Theme, cx: &mut Context<Self>) -> Div {
         let visible = self.visible();
-        let pages: Vec<Div> = visible.map(|p| self.draw_page(p, t)).collect();
+        let pages: Vec<Div> = visible.map(|p| self.draw_page(p, t, cx)).collect();
         let bar = self.scrollbar().map(|(top, height)| {
             div()
                 .absolute()
@@ -3104,7 +3129,7 @@ impl Viewer {
         let typing = self.draw_typing(t, cx).or_else(|| self.draw_text_field());
         let form_menu = self.draw_form_menu(t, cx);
         let card = self.card(t, cx).or_else(|| self.text_card(t, cx)).or_else(|| self.arrange_card(t, cx)).or_else(|| self.group_card(t, cx));
-        let tools = (self.markup.open && self.document.is_some()).then(|| self.tools(t, cx));
+        let tools = (self.markup.open && self.document.is_some() && self.beside.is_none()).then(|| self.tools(t, cx));
         div()
             .relative()
             .flex_1()
@@ -3168,6 +3193,8 @@ impl Render for Viewer {
         self.autoscroll(window);
         self.update_float(window);
         self.update_text(cx);
+        self.note_line(window, cx);
+        self.show_beside(cx);
         self.request(cx);
         self.evict(window);
         Bench::tick(self, window, cx);
@@ -3298,6 +3325,9 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &RotateRight, _, cx| this.rotate(1, cx)))
             .on_action(cx.listener(|this, _: &RotateLeft, _, cx| this.rotate(-1, cx)))
             .on_action(cx.listener(|this, _: &Confirm, window, cx| {
+                if this.beside.is_some() && this.versions.asking.is_none() {
+                    return this.apply_beside(window, cx);
+                }
                 #[cfg(not(target_family = "wasm"))]
                 if this.versions.asking.is_none() {
                     return this.open_found(window, cx);
@@ -3356,6 +3386,13 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &SaveClean, _, cx| this.save_clean(cx)))
             .on_action(cx.listener(|this, _: &SetPassword, window, cx| this.open_locking(window, cx)))
             .on_action(cx.listener(|this, _: &Compress, _, cx| this.open_compressing(cx)))
+            .on_action(cx.listener(|this, _: &AddPageNumbers, window, cx| this.open_header_footer(true, window, cx)))
+            .on_action(cx.listener(|this, _: &EditHeaderFooter, window, cx| this.open_header_footer(false, window, cx)))
+            .on_action(cx.listener(|this, _: &EditWatermark, window, cx| this.open_watermark(window, cx)))
+            .on_action(cx.listener(|this, _: &CropPages, window, cx| {
+                let pages = this.picked_pages();
+                this.open_crop(if pages.len() > 1 { pages } else { vec![] }, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &SaveWord, _, cx| this.save_word(cx)))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(cx.listener(|this, _: &LineUp, _, cx| this.nudge(0.0, -60.0, cx)))
@@ -3389,7 +3426,7 @@ impl Render for Viewer {
                 if this.settings_open {
                     return this.toggle_settings(window, cx);
                 }
-                if this.close_page_size(window, cx) || this.close_locking(window, cx) || this.close_compressing(window, cx) || this.put_pages_back(cx) || this.leave_markup(window, cx) {
+                if this.close_page_size(window, cx) || this.close_locking(window, cx) || this.close_compressing(window, cx) || this.close_beside(window, cx) || this.put_pages_back(cx) || this.leave_markup(window, cx) {
                     return;
                 }
                 this.selection = None;
@@ -3429,6 +3466,7 @@ impl Render for Viewer {
                     .flex()
                     .children(beside_pages)
                     .child(self.draw_pages(t, cx))
+                    .children(self.draw_beside(t, cx))
                     .children(over)
                     .when(self.shows_sidebar(), |d| d.child(self.draw_sidebar_edge(cx))),
             )

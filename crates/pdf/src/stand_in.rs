@@ -116,7 +116,7 @@ pub(crate) struct StandIn {
     object: Option<(usize, Vec<(u32, Object)>)>,
 }
 
-fn standard_dict(name_of: &str) -> Dict {
+pub(crate) fn standard_dict(name_of: &str) -> Dict {
     dict([("Type", name("Font")), ("Subtype", name("Type1")), ("BaseFont", name(name_of)), ("Encoding", name("WinAnsiEncoding"))])
 }
 
