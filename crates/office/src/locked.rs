@@ -48,7 +48,8 @@ impl<'a> Files<'a> {
             tables.extend(list[..sector - 4].chunks_exact(4).filter_map(|c| number(c, 0)));
             more = number(list, sector - 4)?;
         }
-        for table in tables.into_iter().filter(|t| *t < END) {
+        // Each sector has a place of its own, so there can not be more of them than fit.
+        for table in tables.into_iter().filter(|t| *t < END).take(data.len() / sector) {
             let entries: Vec<u32> = files.at(table)?.chunks_exact(4).filter_map(|c| number(c, 0)).collect();
             files.next.extend(entries);
         }
@@ -67,7 +68,7 @@ impl<'a> Files<'a> {
     fn chain(&self, mut sector: u32) -> Vec<u8> {
         let mut out = vec![];
         // A damaged one can go around in a circle.
-        for _ in 0..=self.next.len() {
+        for _ in 0..=self.next.len().min(self.data.len() / self.sector) {
             let Some(part) = self.at(sector).filter(|_| sector < END) else { break };
             out.extend(part);
             sector = self.next.get(sector as usize).copied().unwrap_or(END);
@@ -192,7 +193,7 @@ pub fn unlock(data: &[u8], password: &str) -> Result<Option<Vec<u8>>> {
     let content = package.get(8..).ok_or_else(damaged)?;
     let version = number(&info, 0).ok_or_else(damaged)?;
     let mut out = match (version & 0xFFFF, version >> 16) {
-        (4, 4) => unlock_agile(&info[8..], content, password)?,
+        (4, 4) => unlock_agile(info.get(8..).ok_or_else(damaged)?, content, password)?,
         (2..=4, 2) => unlock_standard(&info, content, password)?,
         _ => return Err(Error("it is locked in a way that PDFrond can't open".into())),
     };

@@ -41,6 +41,21 @@ pub fn has_unsaved() -> bool {
     UNSAVED.lock().is_ok_and(|all| !all.is_empty())
 }
 
+/// Gives a file what another has besides its content, such as the tags of the Finder.
+pub fn copy_attributes(from: &std::path::Path, to: &std::path::Path) {
+    use std::os::unix::ffi::OsStrExt;
+    unsafe extern "C" {
+        fn copyfile(from: *const c_char, to: *const c_char, state: *mut c_void, flags: u32) -> i32;
+    }
+    // COPYFILE_ACL and COPYFILE_XATTR.
+    const FLAGS: u32 = 1 | 1 << 2;
+    let path = |p: &std::path::Path| std::ffi::CString::new(p.as_os_str().as_bytes()).ok();
+    if let (Some(from), Some(to)) = (path(from), path(to)) {
+        // SAFETY: both are strings that end with a zero, and no state is allowed. It is no loss if there is nothing to copy.
+        unsafe { copyfile(from.as_ptr(), to.as_ptr(), std::ptr::null_mut(), FLAGS) };
+    }
+}
+
 pub fn set_quitting(quitting: bool) {
     QUITTING.store(quitting, Relaxed);
 }

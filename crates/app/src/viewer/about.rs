@@ -112,17 +112,28 @@ impl Viewer {
         }
     }
 
-    fn change_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The title that is being typed, if it is another one than before.
+    pub(super) fn typed_title(&self, cx: &App) -> Option<String> {
         let title = self.title_field.read(cx).text().trim().to_string();
-        if let Some(document) = self.document.clone().filter(|d| d.title().unwrap_or_default() != title) {
+        let before = self.document.as_ref()?.title().unwrap_or_default();
+        (self.titling && before.trim() != title).then_some(title)
+    }
+
+    fn change_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keep_title(cx);
+        self.titling = false;
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Puts the title that is being typed in the document.
+    pub(super) fn keep_title(&mut self, cx: &mut Context<Self>) {
+        if let (Some(title), Some(document)) = (self.typed_title(cx), self.document.clone()) {
             match document.with_title(&title) {
                 Ok(new) => self.edit(new, cx),
                 Err(e) => self.say(format!("Could not change the title: {}", e.0), cx),
             }
         }
-        self.titling = false;
-        self.focus.focus(window, cx);
-        cx.notify();
     }
 
     /// Rows of the list: a heading and PDFrond, then another heading and everything else.

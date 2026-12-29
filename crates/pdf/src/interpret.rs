@@ -24,7 +24,7 @@ pub struct Cache {
     glyphs: RwLock<HashMap<GlyphKey, Option<Arc<GlyphBitmap>>>>,
 }
 
-/// The font's address, the glyph, its scaling, and its position within a pixel.
+/// The font's number, the glyph, its scaling, and its position within a pixel.
 type GlyphKey = (usize, u32, [u32; 4], u8);
 
 /// Glyph coverage, placed relative to the whole pixel holding the glyph origin.
@@ -209,6 +209,8 @@ pub struct Interpreter<'a> {
     state: State,
     stack: Vec<State>,
     depth: u32,
+    /// The forms that are being drawn, by where their content is.
+    open_forms: Vec<usize>,
     operators: u64,
 }
 
@@ -377,6 +379,7 @@ impl<'a> Interpreter<'a> {
             state,
             stack: Vec::new(),
             depth: 0,
+            open_forms: vec![],
             operators: 0,
         }
     }
@@ -676,7 +679,7 @@ impl<'a> Interpreter<'a> {
         let (sx, sy) = (qx.rem_euclid(4), qy.rem_euclid(4));
         let scaling = [em.sx, em.ky, em.kx, em.sy];
         // Rounding hides the float noise that would make each occurrence look unique.
-        let key = (Arc::as_ptr(font) as usize, id, scaling.map(|v| ((v * 1e6).round() / 1e6 + 0.0).to_bits()), (sx * 4 + sy) as u8);
+        let key = (font.number, id, scaling.map(|v| ((v * 1e6).round() / 1e6 + 0.0).to_bits()), (sx * 4 + sy) as u8);
         let known = self.cache.glyphs.read().unwrap().get(&key).cloned();
         let bitmap = known.unwrap_or_else(|| {
             let place = Transform::from_row(em.sx, em.ky, em.kx, em.sy, sx as f32 / 4.0, sy as f32 / 4.0);
@@ -905,6 +908,20 @@ impl<'a> Interpreter<'a> {
         if self.depth >= MAX_NESTING || self.is_hidden(form.dict.raw("OC")) {
             return;
         }
+        let place = match &form.data {
+            crate::object::Data::File(range) => range.start,
+            crate::object::Data::Owned(data) => data.as_ptr() as usize,
+        };
+        // One that draws itself would never end.
+        if self.open_forms.contains(&place) {
+            return self.warn("form within itself");
+        }
+        self.open_forms.push(place);
+        self.draw_form(form, outer);
+        self.open_forms.pop();
+    }
+
+    fn draw_form(&mut self, form: &Stream, outer: &Dict) {
         let group = self.file.get(&form.dict, "Group");
         let transparent = group.dict().is_some_and(|g| self.file.get(g, "S").name() == Some("Transparency"));
         let s = &self.state;
@@ -1556,4 +1573,46 @@ fn inline_end(data: &[u8], start: usize) -> usize {
         }
     }
     data.len()
+}
+
+#[cfg(test)]
+mod odd_files {
+    use crate::Document;
+
+    fn draws(content: &str, objects: &str) {
+        let file = format!(
+            "%PDF-1.7\n1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj 2 0 obj <</Type/Pages/Count 1/Kids[3 0 R]>> endobj\n\
+             3 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 90 90]/Contents 4 0 R/Resources<</ColorSpace<</S[/Separation]>>/XObject<</X 5 0 R>>>>>> endobj\n\
+             4 0 obj <</Length {}>> stream\n{content}\nendstream endobj\n{objects}\ntrailer <</Root 1 0 R/Size 7>>",
+            content.len()
+        );
+        let document = Document::open(file.into_bytes()).unwrap();
+        assert!(document.render(0, 1.0).is_ok());
+    }
+
+    #[test]
+    fn small_damaged_files_do_no_harm() {
+        draws("/S cs 1 scn 0 0 9 9 re f", "");
+        let image = |entries: &str| {
+            draws("9 0 0 9 0 0 cm /X Do", &format!("5 0 obj <</Type/XObject/Subtype/Image{entries}/Length 2>> stream\nab\nendstream endobj"));
+        };
+        image("/Width 1/Height 1/BitsPerComponent 8/ColorSpace[/DeviceN[]/DeviceRGB<</FunctionType 2/Domain[0 1]/N 1>>]");
+        image("/Width 1/Height 4000000000000000000/BitsPerComponent 8/ColorSpace/DeviceGray");
+        image("/Width 8/Height 100000000000000/BitsPerComponent 1/ColorSpace/DeviceGray/Filter/CCITTFaxDecode/DecodeParms<</Columns 8/K -1>>");
+        draws(
+            "9 0 0 9 0 0 cm /X Do",
+            "5 0 obj <</Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray/SMask 6 0 R/Length 1>> stream\na\nendstream endobj\n\
+             6 0 obj <</Type/XObject/Subtype/Image/Width 1/BitsPerComponent 1/ColorSpace/DeviceGray/Filter/CCITTFaxDecode/Length 0>> stream\n\nendstream endobj",
+        );
+    }
+
+    #[test]
+    fn a_form_within_itself_ends() {
+        let start = std::time::Instant::now();
+        draws(
+            "/X Do",
+            "5 0 obj <</Type/XObject/Subtype/Form/BBox[0 0 9 9]/Resources<</XObject<</X 5 0 R>>>>/Length 17>> stream\n/X Do /X Do /X Do\nendstream endobj",
+        );
+        assert!(start.elapsed().as_secs() < 5);
+    }
 }

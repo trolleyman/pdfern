@@ -196,6 +196,8 @@ mod desktop {
         if let Some(old) = old {
             new.as_file().set_permissions(old)?;
         }
+        #[cfg(target_os = "macos")]
+        crate::macos::copy_attributes(&path, new.path());
         new.as_file().sync_all()?;
         new.persist(path)?;
         Ok(())

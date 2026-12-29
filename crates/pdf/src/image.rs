@@ -57,7 +57,12 @@ fn samples(file: &File, stream: &Stream, early: Early, warn: &mut dyn FnMut(&str
     let bits = if bits == 0 { 8 } else { bits };
     let pixels = width.checked_mul(height)?;
     let by = if pixels > HUGE && early.channels.is_some() {
-        let least = (1..).find(|by| width.div_ceil(*by) * height.div_ceil(*by) <= MOST).unwrap_or(1);
+        // A damaged file can name any size, so this can not go through all of them.
+        let (mut low, mut least) = (0, pixels);
+        while least - low > 1 {
+            let middle = low + (least - low) / 2;
+            if width.div_ceil(middle) * height.div_ceil(middle) <= MOST { least = middle } else { low = middle }
+        }
         (early.factor)(width, height).max(least)
     } else {
         1
@@ -180,7 +185,7 @@ fn samples(file: &File, stream: &Stream, early: Early, warn: &mut dyn FnMut(&str
             // On damage, keep the rows decoded so far.
             let _ = hayro_ccitt::decode(&data, &mut rows, &settings);
             let h = if height == 0 { rows.0.len() / columns } else { height };
-            rows.0.resize(columns.checked_mul(h)?, 255 - rows.2);
+            rows.0.resize(columns.checked_mul(h).filter(|n| *n <= MAX_PIXELS)?, 255 - rows.2);
             Some(plain(columns, h, 1, 8, rows.0))
         }
         other => {
@@ -298,7 +303,7 @@ fn gray(
     factor: &dyn Fn(usize, usize) -> usize,
     warn: &mut dyn FnMut(&str),
 ) -> Option<(Vec<u8>, usize, usize)> {
-    let s = samples(file, stream, Early { factor, channels: Some(1) }, warn)?;
+    let s = samples(file, stream, Early { factor, channels: Some(1) }, warn).filter(|s| s.width > 0 && s.height > 0)?;
     let decode = file.numbers(&either(file, &stream.dict, "Decode", "D"));
     let (d0, d1) = if let [a, b, ..] = decode[..] { (a, b) } else { (0.0, 1.0) };
     let max = ((1u32 << s.bits) - 1) as f64;
@@ -351,7 +356,7 @@ pub fn decode(
     // The numbers of a palette have no averages, and those of a mask made from colours have to be exact.
     let averages = !matches!(given, Some(Space::Indexed { .. }) | None) && file.get(dict, "Mask").array().is_none();
     let channels = given.as_ref().filter(|_| averages).map(Space::components);
-    let mut s = samples(file, stream, Early { factor: &factor, channels }, warn)?;
+    let mut s = samples(file, stream, Early { factor: &factor, channels }, warn).filter(|s| s.width > 0 && s.height > 0)?;
     let (w, h) = (s.width, s.height);
     let mut space = match given {
         Some(g) if s.components == 0 || g.components() == s.components => g,

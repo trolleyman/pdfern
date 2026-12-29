@@ -183,6 +183,10 @@ impl Unpredict {
         }
         let (colors, bits, columns) = (get("Colors", 1).min(64), get("BitsPerComponent", 8).min(16), get("Columns", 1));
         let row = (colors * bits * columns).div_ceil(8);
+        // No real picture is that wide, but a damaged file can say so.
+        if row > 1 << 26 {
+            return None;
+        }
         Some(Unpredict { png: predictor != 2, colors, bits, columns, row, above: vec![0; row], waiting: vec![] })
     }
 

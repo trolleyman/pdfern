@@ -52,7 +52,7 @@ For v0.1.2. Finished ones are ticked, and removed with the next release.
 - [ ] Pictures in Word and PowerPoint files that are drawings (wmf, emf)
 - [x] While a page is drawn, a blurred one is shown if possible. Only if there is none for more than half a second, dots say that it is coming.
 - [x] A review of the wording of menus, tooltips and messages
-- [ ] A review of the code for bugs
+- [x] A review of the code for bugs, and fixes for what it found
 - [x] Pasting with the keyboard on the web does not ask for permission
 - [x] The keys in tooltips and menus have the symbols of a Mac there, also on the web
 - [ ] Dragging pages out of the sidebar gives a PDF of them: to the Finder, other programs, and other windows

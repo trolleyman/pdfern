@@ -171,6 +171,8 @@ struct Vertical {
 }
 
 pub struct Font {
+    /// Tells it from all others, for as long as the app runs.
+    pub number: usize,
     encoder: Encoder,
     program: Option<Program>,
     pub type3: Option<Type3>,
@@ -266,6 +268,8 @@ impl Font {
             _ => Self::simple(file, dict),
         };
         font.to_unicode = to_unicode;
+        static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        font.number = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         font
     }
 
@@ -434,6 +438,7 @@ impl Font {
             }
         }
         Font {
+            number: 0,
             encoder: Encoder::Simple { glyphs, widths, stretch },
             program,
             type3: None,
@@ -459,6 +464,7 @@ impl Font {
             .map(|i| usize::try_from(i - first).ok().and_then(|j| given.get(j)).map_or(0.0, |w| (*w * matrix[0] * 1000.0) as f32))
             .collect();
         Font {
+            number: 0,
             encoder: Encoder::Simple { glyphs: (0..256).collect(), widths, stretch: vec![1.0; 256] },
             program: None,
             type3: Some(Type3 { matrix, resources: file.get(dict, "Resources"), procs }),
@@ -565,6 +571,7 @@ impl Font {
             }
         }
         Font {
+            number: 0,
             missing_cjk,
             encoder: Encoder::Composite {
                 by_cid: collection.is_some(),

@@ -675,6 +675,8 @@ impl Viewer {
         // A picture is not where its document is saved.
         self.path = file.path.filter(|_| !picture);
         self.message = None;
+        // It was for the other document.
+        self.titling = false;
         self.retitle(window);
         self.generation += 1;
         self.lay_out(&document);

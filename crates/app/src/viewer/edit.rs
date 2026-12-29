@@ -114,15 +114,34 @@ impl Viewer {
 
     /// Keeps the change that was going on, as one step to undo.
     pub(super) fn settle(&mut self, cx: &mut Context<Self>) {
-        let (Some(before), Some(document)) = (self.versions.before.take(), &self.document) else { return };
+        let (Some(before), Some(document)) = (self.versions.before.take(), self.document.clone()) else { return };
         let changed: Vec<usize> = (0..document.page_count()).filter(|p| !document.same_page(&before, *p)).collect();
-        for page in changed {
+        for page in changed.iter().copied() {
             self.stale_texts.insert(page);
             self.redraw_page(page);
+        }
+        if self.search.open {
+            self.search_again(&changed, &document.clone(), cx);
         }
         self.versions.undo.push(before);
         self.versions.redo.clear();
         cx.notify();
+    }
+
+    /// Looks once more for what is searched on pages that changed.
+    fn search_again(&mut self, changed: &[usize], document: &Document, cx: &App) {
+        let query = self.search_field.read(cx).text().to_string();
+        for page in changed.iter().copied() {
+            self.search.hits.remove(&page);
+            self.search.places.remove(&page);
+            let (hits, places) = find_on(&document.page_text(page), &query);
+            if !hits.is_empty() {
+                self.search.hits.insert(page, hits);
+                self.search.places.insert(page, places);
+            }
+        }
+        let hits = &self.search.hits;
+        self.search.current = self.search.current.filter(|(p, i)| hits.get(p).is_some_and(|h| *i < h.len()));
     }
 
     /// Goes back to before the change that was going on.
@@ -289,18 +308,7 @@ impl Viewer {
         if self.search.running.is_some() || self.search.open && changed.len() > 20 {
             self.start_search(cx);
         } else if self.search.open {
-            let query = self.search_field.read(cx).text().to_string();
-            for page in changed {
-                self.search.hits.remove(&page);
-                self.search.places.remove(&page);
-                let (hits, places) = find_on(&new.page_text(page), &query);
-                if !hits.is_empty() {
-                    self.search.hits.insert(page, hits);
-                    self.search.places.insert(page, places);
-                }
-            }
-            let hits = &self.search.hits;
-            self.search.current = self.search.current.filter(|(p, i)| hits.get(p).is_some_and(|h| *i < h.len()));
+            self.search_again(&changed, &new, cx);
         }
         cx.notify();
         Some(old)
@@ -334,6 +342,12 @@ impl Viewer {
     }
 
     pub(super) fn save(&mut self, elsewhere: bool, after: Option<After>, window: &mut Window, cx: &mut Context<Self>) {
+        // As if the mouse was let go. What is dragged would go on from its old place otherwise.
+        if let Some(Drag::Markup) = self.drag {
+            self.drag = None;
+            self.markup_up(window, cx);
+        }
+        self.keep_title(cx);
         let typing = self.pause_typing(cx);
         let document = self.document.clone().filter(|_| !self.versions.saving);
         let needed = elsewhere || self.can_save(cx);
@@ -384,14 +398,25 @@ impl Viewer {
                             this.unless_modified(after, window, cx);
                         }
                     }
-                    Ok(None) => {}
-                    Err(e) => this.say(e, cx),
+                    Ok(None) => this.stay_open(waiting.is_some()),
+                    Err(e) => {
+                        this.stay_open(waiting.is_some());
+                        this.say(e, cx);
+                    }
                 }
                 cx.notify();
             });
         })
         .detach();
         cx.notify();
+    }
+
+    /// The document was not saved, so whatever waited for that does not happen, such as quitting.
+    fn stay_open(&self, _waited: bool) {
+        #[cfg(target_os = "macos")]
+        if _waited {
+            crate::macos::set_quitting(false);
+        }
     }
 
     pub(super) fn retitle(&self, window: &mut Window) {

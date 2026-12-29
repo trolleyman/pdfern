@@ -492,9 +492,13 @@ impl Space {
                 Some(Space::Indexed { base: nested(1)?.into(), table: table.into() })
             }
             "Separation" | "DeviceN" => {
-                let names = file.resolve(&array[1]);
+                let names = file.resolve(array.get(1)?);
                 let function = Function::new(file, array.get(3)?, 0)?.into();
-                Some(Space::Tint { inputs: names.array().map_or(1, <[_]>::len), alternate: nested(2)?.into(), function })
+                let inputs = names.array().map_or(1, <[_]>::len);
+                if inputs == 0 {
+                    return None;
+                }
+                Some(Space::Tint { inputs, alternate: nested(2)?.into(), function })
             }
             "Pattern" => Some(Space::Pattern(nested(1).map(Arc::new))),
             _ => Space::new(file, &array[0], resources, depth + 1),

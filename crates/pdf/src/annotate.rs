@@ -5,6 +5,7 @@ use crate::font::{shaped, text_width, win_ansi_byte};
 use crate::links::{decode_text, displayed};
 use crate::object::{Data, Dict, Object, Stream};
 use crate::{Document, Error, font::Font, page_transform};
+use std::collections::HashSet;
 use std::fmt::Write;
 use std::sync::Arc;
 use tiny_skia::{PathSegment, Point, Transform};
@@ -1839,36 +1840,56 @@ impl Document {
     /// A version without anything that was added to its pages, and how many things that were. Links, form fields and attached
     /// files stay, and so does what the file asks not to change.
     pub fn remove_annotations(&self) -> Result<(Document, usize), Error> {
+        let (new, count, _) = self.stripped()?.ok_or(Error("there are none".into()))?;
+        Ok((new, count))
+    }
+
+    /// The same, or `None` if there is nothing to remove. Also the numbers of the objects that are on no page any more.
+    fn stripped(&self) -> Result<Option<(Document, usize, Vec<u32>)>, Error> {
         const KINDS: [&str; 14] = [
             "Highlight", "Underline", "Squiggly", "StrikeOut", "Text", "FreeText", "Ink", "Stamp", "Square", "Circle", "Line",
             "Polygon", "PolyLine", "Caret",
         ];
         let mut version: Option<Document> = None;
         let mut count = 0;
+        let mut gone = vec![];
+        let number = |o: &Object| if let Object::Ref(num, _) = o { Some(*num) } else { None };
         for page in 0..self.page_count() {
             let now = version.as_ref().unwrap_or(self);
+            let list = now.file.get(&now.page(page)?.dict, "Annots").array().unwrap_or_default().to_vec();
             let shown = now.annotations(page);
-            let kept: Vec<usize> = shown.iter().filter(|a| a.locked).map(|a| a.id).collect();
-            let mut edit = Edit::new(now, page)?;
-            let before = edit.annotations.len();
-            let goes = |a: &Object| {
+            let mut kept: HashSet<usize> = shown.iter().filter(|a| a.locked).map(|a| a.id).collect();
+            let locked = kept.len();
+            // Pop-ups and answers go with what they belong to, and answers can have answers.
+            loop {
+                let owners: HashSet<u32> = kept.iter().filter_map(|id| number(list.get(*id)?)).collect();
+                let belongs = |a: &Object| {
+                    let a = now.file.resolve(a);
+                    a.dict().is_some_and(|d| ["Parent", "IRT"].iter().any(|k| number(d.raw(k)).is_some_and(|n| owners.contains(&n))))
+                };
+                let more: Vec<usize> = (0..list.len()).filter(|id| !kept.contains(id) && belongs(&list[*id])).collect();
+                if more.is_empty() {
+                    break;
+                }
+                kept.extend(more);
+            }
+            let goes = |(id, a): (usize, &Object)| {
                 let a = now.file.resolve(a);
-                a.dict().is_some_and(|d| {
-                    let kind = now.file.get(d, "Subtype");
-                    // Pop-ups and answers belong to something else.
-                    kind.name().is_some_and(|k| KINDS.contains(&k) || kept.is_empty() && k == "Popup")
-                })
+                let kind = a.dict().map(|d| now.file.get(d, "Subtype")).unwrap_or_default();
+                !kept.contains(&id) && kind.name().is_some_and(|k| KINDS.contains(&k) || k == "Popup")
             };
-            let list = std::mem::take(&mut edit.annotations);
-            edit.annotations = list.into_iter().enumerate().filter(|(id, a)| kept.contains(id) || !goes(a)).map(|(_, a)| a).collect();
-            if edit.annotations.len() == before {
+            let leaving: HashSet<usize> = list.iter().enumerate().filter(|a| goes(*a)).map(|(id, _)| id).collect();
+            if leaving.is_empty() {
                 continue;
             }
-            count += shown.len() - kept.len();
+            let mut edit = Edit::new(now, page)?;
+            gone.extend(leaving.iter().filter_map(|id| number(&list[*id])));
+            edit.annotations = list.into_iter().enumerate().filter(|(id, _)| !leaving.contains(id)).map(|(_, a)| a).collect();
+            count += shown.len() - locked;
             let new = edit.done();
             version = Some(new);
         }
-        version.map(|v| (v, count)).ok_or(Error("there are none".into()))
+        Ok(version.map(|v| (v, count, gone)))
     }
 
     /// A version in which something lies higher or lower, and its new id. None if it is there already.
@@ -1922,9 +1943,10 @@ impl Document {
 
     /// A copy without annotations, of which nothing is left in its file either.
     pub fn without_annotations(&self) -> Result<Document, Error> {
-        let data = match self.remove_annotations() {
-            Ok((new, _)) => new.file.save_anew(),
-            Err(_) => self.file.save_anew(),
+        let data = match self.stripped()? {
+            // Other parts of the file can still refer to them, such as what it says about its structure.
+            Some((new, _, gone)) => new.with(gone.into_iter().map(|num| (num, Object::Null))).file.save_anew(),
+            None => self.file.save_anew(),
         };
         self.reopen(data)
     }
@@ -2332,6 +2354,47 @@ mod tests {
         let (cleared, count) = page.remove_annotations().unwrap();
         assert_eq!((count, cleared.annotations(0).len(), page.annotations(0).len()), (2, 0, 2));
         assert!(Document::open(cleared.save()).unwrap().annotations(0).is_empty());
+    }
+
+    fn page_with(annotations: &str, more: &str) -> Document {
+        let file = format!(
+            "%PDF-1.7\n1 0 obj <</Type/Catalog/Pages 2 0 R/StructTreeRoot 9 0 R>> endobj 2 0 obj <</Type/Pages/Count 1/Kids[3 0 R]>> endobj\n\
+             3 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 300 200]/Annots[{annotations}]>> endobj\n{more}\ntrailer <</Root 1 0 R/Size 12>>"
+        );
+        Document::open(file.into_bytes()).unwrap()
+    }
+
+    #[test]
+    fn nothing_is_left_of_what_was_deleted() {
+        let holds = |d: &Document, text: &str| d.save().windows(text.len()).any(|w| w == text.as_bytes());
+        // The pop-up and the structure of the document still refer to it, and a locked one with its answer stays.
+        let page = page_with(
+            "4 0 R 5 0 R 6 0 R 7 0 R",
+            "4 0 obj <</Type/Annot/Subtype/Text/Rect[10 10 30 30]/Contents(Secret)/Popup 5 0 R>> endobj\n\
+             5 0 obj <</Type/Annot/Subtype/Popup/Rect[10 10 30 30]/Parent 4 0 R>> endobj\n\
+             6 0 obj <</Type/Annot/Subtype/Text/Rect[50 10 70 30]/F 64/Contents(Locked)>> endobj\n\
+             7 0 obj <</Type/Annot/Subtype/Text/Rect[50 10 70 30]/IRT 6 0 R/Contents(Answer)>> endobj\n\
+             9 0 obj <</Type/StructTreeRoot/K<</S/Annot/K<</Type/OBJR/Obj 4 0 R>>>>>> endobj",
+        );
+        let clean = page.without_annotations().unwrap();
+        assert!(holds(&page, "Secret") && !holds(&clean, "Secret"));
+        assert!(holds(&clean, "Locked") && holds(&clean, "Answer"));
+    }
+
+    #[test]
+    fn a_copy_that_would_keep_annotations_is_refused() {
+        let comment = "<</Type/Annot/Subtype/Text/Rect[10 10 30 30]/Contents(Secret)>>";
+        let with = |annotations: &str| {
+            let file = format!(
+                "%PDF-1.7\n1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj\n\
+                 2 0 obj <</Type/Pages/Count 2/Kids[3 0 R <</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]{annotations}>>]>> endobj\n\
+                 3 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 300 200]/Annots[{comment}]>> endobj\ntrailer <</Root 1 0 R/Size 4>>"
+            );
+            Document::open(file.into_bytes()).unwrap()
+        };
+        // The second page can not be changed. That only matters if there is something on it.
+        assert!(with("").without_annotations().unwrap().annotations(0).is_empty());
+        assert!(with(&format!("/Annots[{comment}]")).without_annotations().is_err());
     }
 
     #[test]

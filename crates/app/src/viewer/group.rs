@@ -42,6 +42,11 @@ impl Group {
         self.marks.len() + self.items.iter().map(|i| i.rects.len()).sum::<usize>()
     }
 
+    /// Ends whatever the mouse was doing.
+    pub(super) fn let_go(&mut self) {
+        (self.band, self.held, self.moved) = (None, None, None);
+    }
+
     pub(super) fn clear(&mut self) -> bool {
         let was = !self.is_empty() || self.band.is_some();
         *self = Group { deep: self.deep, ..Default::default() };

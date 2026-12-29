@@ -635,6 +635,9 @@ impl Viewer {
 
     /// Whether something is being typed or drawn that is not in the document yet.
     pub(super) fn has_unfinished(&self, cx: &App) -> bool {
+        if self.typed_title(cx).is_some() {
+            return true;
+        }
         if let Some(draft) = &self.markup.draft {
             return draft.differs(self.markup.field.read(cx).text());
         }
@@ -1234,7 +1237,10 @@ impl Viewer {
             }
         }
         match was {
-            Some(Drag::Markup) => self.abandon(cx),
+            Some(Drag::Markup) => {
+                self.group.let_go();
+                self.abandon(cx);
+            }
             Some(Drag::Select(..)) => self.selection = None,
             Some(Drag::Pages(..)) => {
                 self.put_pages_back(cx);
