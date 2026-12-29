@@ -471,10 +471,12 @@ mod web {
         }
         export function on_file_drop(callback) {
             addEventListener("drop", async (event) => {
-                const file = event.dataTransfer?.files[0];
-                if (!file) return;
+                const files = [...(event.dataTransfer?.files ?? [])];
+                if (!files.length) return;
                 event.preventDefault();
-                callback(file.name, new Uint8Array(await file.arrayBuffer()));
+                const [x, y] = [event.clientX, event.clientY];
+                const read = async (file) => [file.name, new Uint8Array(await file.arrayBuffer())];
+                callback(x, y, await Promise.all(files.map(read)));
             }, true);
         }
     "#)]
@@ -486,7 +488,7 @@ mod web {
         fn show_tab();
         /// Whether the browser should ask before leaving the page.
         pub fn set_unsaved(unsaved: bool);
-        fn on_file_drop(callback: &Closure<dyn FnMut(String, Vec<u8>)>);
+        fn on_file_drop(callback: &Closure<dyn FnMut(f32, f32, js_sys::Array)>);
         fn on_pasted(callback: &Closure<dyn FnMut(String, Vec<u8>)>);
         #[wasm_bindgen(js_name = on_two_fingers)]
         fn listen_to_two_fingers(callback: &Closure<dyn FnMut(f32, f32, f32, f32, f32)>);
@@ -500,6 +502,16 @@ mod web {
         show_tab();
     }
 
+    /// Files that came as pairs of a name and content.
+    fn files_of(files: js_sys::Array) -> Vec<Chosen> {
+        let file = |file: JsValue| {
+            let pair: js_sys::Array = file.unchecked_into();
+            let data = js_sys::Uint8Array::new(&pair.get(1)).to_vec();
+            Chosen { name: pair.get(0).as_string().unwrap_or_default(), path: None, data, stamp: None }
+        };
+        files.to_vec().into_iter().map(file).collect()
+    }
+
     pub fn choose_some(files: Files, several: bool, _: &Window, cx: &App) -> Task<Result<Vec<Chosen>, SharedString>> {
         let pictures = PICTURES.map(|p| format!(".{p}")).join(",");
         let accept = match files {
@@ -510,12 +522,7 @@ mod web {
         let promise = choose_files(&accept, several);
         cx.foreground_executor().spawn(async move {
             let Ok(value) = JsFuture::from(promise).await else { return Err("Could not read the file".into()) };
-            let files = value.unchecked_into::<js_sys::Array>().to_vec().into_iter().map(|file| {
-                let pair: js_sys::Array = file.unchecked_into();
-                let data = js_sys::Uint8Array::new(&pair.get(1)).to_vec();
-                Chosen { name: pair.get(0).as_string().unwrap_or_default(), path: None, data, stamp: None }
-            });
-            Ok(files.collect())
+            Ok(files_of(value.unchecked_into()))
         })
     }
 
@@ -558,9 +565,9 @@ mod web {
         closure.forget();
     }
 
-    /// Calls `f` for every file dropped on the page.
-    pub fn on_drop(f: impl FnMut(String, Vec<u8>) + 'static) {
-        let closure = Closure::new(f);
+    /// Calls `f` for files dropped on the page, with where that was.
+    pub fn on_drop(mut f: impl FnMut(f32, f32, Vec<Chosen>) + 'static) {
+        let closure = Closure::new(move |x: f32, y: f32, files: js_sys::Array| f(x, y, files_of(files)));
         on_file_drop(&closure);
         closure.forget();
     }

@@ -136,8 +136,8 @@ impl Viewer {
     /// Lets nothing happen to pages that are dragged back into the window they are from.
     pub(super) fn ignore_own(&mut self, cx: &Context<Self>) {
         let own = |path: &PathBuf| cx.try_global::<Carried>().is_some_and(|c| c.from == cx.entity_id() && c.path == *path);
-        if self.dropping.as_ref().is_some_and(own) {
-            self.dropping = None;
+        if self.dropping.iter().any(own) {
+            self.dropping.clear();
             self.picked.gap = None;
         }
     }

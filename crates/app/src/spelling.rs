@@ -3,6 +3,10 @@
 //! For the others, `check` and `suggest` in the `system` module at the end are to be filled in, and `AVAILABLE` set.
 pub use system::{AVAILABLE, LEARNS, check, learn, suggest};
 
+/// How sure the system has to be that a text is not in the language of the user. Words with mistakes look like many others.
+#[cfg(target_os = "macos")]
+const SURE: f64 = 0.95;
+
 /// Moves ranges that count in UTF-16, as systems do, to bytes. Those that are not within the text are left out.
 #[cfg(any(target_os = "macos", test))]
 fn to_bytes(text: &str, ranges: &[std::ops::Range<usize>]) -> Vec<std::ops::Range<usize>> {
@@ -24,9 +28,6 @@ mod system {
     pub const AVAILABLE: bool = true;
     /// Whether it can be taught words.
     pub const LEARNS: bool = true;
-
-    /// NSTextCheckingTypeSpelling.
-    const SPELLING: u64 = 2;
 
     /// NSRange.
     #[repr(C)]
@@ -53,53 +54,80 @@ mod system {
         }
     }
 
+    // The class below is in there.
+    #[link(name = "NaturalLanguage", kind = "framework")]
+    unsafe extern "C" {}
+
+    /// The language to check a text in: that of the user, unless it is clearly another one. The checker would guess by itself, but
+    /// then takes `Teh` for a word, as it is one somewhere.
+    fn language(checker: &AnyObject, text: &AnyObject) -> Retained<AnyObject> {
+        // SAFETY: with objects that are checked or never null.
+        unsafe {
+            let own: Retained<AnyObject> = msg_send![checker, language];
+            let guesses: Option<Retained<AnyObject>> = {
+                let recognizer: Retained<AnyObject> = msg_send![class!(NLLanguageRecognizer), new];
+                let _: () = msg_send![&*recognizer, processString: text];
+                msg_send![&*recognizer, languageHypothesesWithMaximum: 1usize]
+            };
+            let Some(guesses) = guesses else { return own };
+            let names: Retained<AnyObject> = msg_send![&*guesses, allKeys];
+            let name: Option<Retained<AnyObject>> = msg_send![&*names, firstObject];
+            let Some(name) = name else { return own };
+            let about: Retained<AnyObject> = msg_send![&*guesses, objectForKey: &*name];
+            let sure: f64 = msg_send![&*about, doubleValue];
+            // It says `en`, where the user may have `en_GB`.
+            let same: bool = msg_send![&*own, hasPrefix: &*name];
+            let known: Retained<AnyObject> = msg_send![checker, availableLanguages];
+            let is_known: bool = msg_send![&*known, containsObject: &*name];
+            if sure >= super::SURE && !same && is_known { name } else { own }
+        }
+    }
+
     /// The words that may be wrong.
     pub fn check(text: &str) -> Vec<Range<usize>> {
         let Some(checker) = checker() else { return vec![] };
         // `string` leaves zeros out, which would move what is after them.
         let words = string(&text.replace('\0', " "));
         let mut found = vec![];
-        // SAFETY: on the main thread. The range is that of the whole text, and what is not wanted back can be null.
+        let language = language(&checker, &words);
+        // SAFETY: on the main thread. It starts within the text, and what is not wanted back can be null.
         unsafe {
             let length: usize = msg_send![&*words, length];
-            let results: Option<Retained<AnyObject>> = msg_send![
-                &*checker,
-                checkString: &*words,
-                range: Span { start: 0, length },
-                types: SPELLING,
-                options: std::ptr::null::<AnyObject>(),
-                inSpellDocumentWithTag: 0isize,
-                orthography: std::ptr::null_mut::<*mut AnyObject>(),
-                wordCount: std::ptr::null_mut::<isize>()
-            ];
-            let Some(results) = results else { return vec![] };
-            let count: usize = msg_send![&*results, count];
-            for i in 0..count {
-                let result: Retained<AnyObject> = msg_send![&*results, objectAtIndex: i];
-                // It may also say what language the text is in.
-                let kind: u64 = msg_send![&*result, resultType];
-                if kind != SPELLING {
-                    continue;
+            let mut at = 0;
+            while at < length {
+                let next: Span = msg_send![
+                    &*checker,
+                    checkSpellingOfString: &*words,
+                    startingAt: at as isize,
+                    language: &*language,
+                    wrap: false,
+                    inSpellDocumentWithTag: 0isize,
+                    wordCount: std::ptr::null_mut::<isize>()
+                ];
+                // Without one, it has no length and may be anywhere.
+                if next.length == 0 || next.start < at || next.start >= length {
+                    break;
                 }
-                let Span { start, length } = msg_send![&*result, range];
-                found.push(start..start.saturating_add(length));
+                at = next.start.saturating_add(next.length);
+                found.push(next.start..at);
             }
         }
         super::to_bytes(text, &found)
     }
 
-    /// What a wrong word could be, the likeliest first.
-    pub fn suggest(word: &str) -> Vec<String> {
+    /// What a wrong word of a text could be, the likeliest first.
+    pub fn suggest(word: &str, text: &str) -> Vec<String> {
         let Some(checker) = checker() else { return vec![] };
+        let language = language(&checker, &string(&text.replace('\0', " ")));
         let word = string(word);
-        // SAFETY: on the main thread. The range is that of the whole word. Without a language it is that of the user.
+        // SAFETY: on the main thread. The range is that of the whole word.
         unsafe {
             let length: usize = msg_send![&*word, length];
             let guesses: Option<Retained<AnyObject>> = msg_send![
                 &*checker,
                 guessesForWordRange: Span { start: 0, length },
                 inString: &*word,
-                language: std::ptr::null::<AnyObject>(),
+                language: &*language,
                 inSpellDocumentWithTag: 0isize
             ];
             let Some(guesses) = guesses else { return vec![] };
@@ -137,8 +165,8 @@ mod system {
         vec![]
     }
 
-    /// What a wrong word could be, the likeliest first.
-    pub fn suggest(_word: &str) -> Vec<String> {
+    /// What a wrong word of a text could be, the likeliest first.
+    pub fn suggest(_word: &str, _text: &str) -> Vec<String> {
         vec![]
     }
 

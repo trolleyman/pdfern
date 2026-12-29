@@ -645,11 +645,6 @@ impl Viewer {
         .detach();
     }
 
-    #[cfg(not(target_family = "wasm"))]
-    pub(super) fn insert(&mut self, file: Chosen, at: usize, cx: &mut Context<Self>) {
-        self.insert_all(vec![file], at, cx);
-    }
-
     /// Adds the pages of files, one after the other, as one step to undo.
     pub(super) fn insert_all(&mut self, files: Vec<Chosen>, at: usize, cx: &mut Context<Self>) {
         if files.is_empty() {

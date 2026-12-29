@@ -147,7 +147,7 @@ impl Viewer {
         let field = self.markup.field().read(cx);
         let hit = |w: &&Range<usize>| field.rects((*w).clone()).iter().any(|r| r.contains(&at));
         let Some(word) = self.spelling.wrong.iter().find(hit).cloned() else { return };
-        let mut guesses = field.text().get(word.clone()).map(spelling::suggest).unwrap_or_default();
+        let mut guesses = field.text().get(word.clone()).map(|w| spelling::suggest(w, field.text())).unwrap_or_default();
         guesses.truncate(GUESSES);
         let with = (field.selection(), self.scroll, self.zoom);
         self.spelling.menu = Some(Menu { at: e.position, word, guesses, with });
@@ -217,7 +217,7 @@ impl Viewer {
                     this.spelling.ignore(&word);
                 })))
                 .when(spelling::LEARNS, |d| {
-                    d.child(row(("learn", 0), "Learn spelling".into()).on_click(cx.listener(move |this, _, _, cx| {
+                    d.child(row(("learn", 0), "Add to dictionary".into()).on_click(cx.listener(move |this, _, _, cx| {
                         spelling::learn(&learnt);
                         this.spelling.forget();
                         cx.notify();

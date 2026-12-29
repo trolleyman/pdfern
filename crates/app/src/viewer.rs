@@ -413,7 +413,7 @@ pub struct Viewer {
     /// When the zoom last changed, as one gesture is many small changes.
     zoomed: Option<Instant>,
     /// A file being dragged over the window.
-    dropping: Option<PathBuf>,
+    dropping: Vec<PathBuf>,
     /// When the view last scrolled because of a selection past its edge.
     autoscrolled: Option<Instant>,
     pub bench: Option<Bench>,
@@ -556,7 +556,7 @@ impl Viewer {
             history: vec![],
             future: vec![],
             zoomed: None,
-            dropping: None,
+            dropping: vec![],
             autoscrolled: None,
             bench: None,
             _subscriptions: subscriptions,
@@ -1568,34 +1568,79 @@ impl Viewer {
 
     fn open_dropped(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let gap = self.picked.gap.take();
-        let Some(path) = self.dropping.take() else { return };
+        let paths = std::mem::take(&mut self.dropping);
+        if paths.is_empty() {
+            return;
+        }
         #[cfg(target_os = "macos")]
-        if self.drop_carried(&path, gap, window, cx) {
+        if let [path] = &paths[..]
+            && self.drop_carried(path, gap, window, cx)
+        {
             return;
         }
         // On the web, the page itself listens for files.
         #[cfg(target_family = "wasm")]
-        let _ = (path, gap, window, cx);
+        let _ = (paths, gap, window, cx);
         #[cfg(not(target_family = "wasm"))]
         {
-            let from = path.clone();
-            let read = cx.background_executor().spawn(async move { platform::read(&from) });
+            let read = |path: PathBuf| {
+                let file = platform::read(&path)?;
+                // Of another PDFrond that runs. Nothing may be saved there, as it will be deleted.
+                #[cfg(target_os = "macos")]
+                if crate::macos::drag::is_ours(&path) {
+                    return Ok(Chosen { path: None, stamp: None, ..file });
+                }
+                Ok::<_, SharedString>(file)
+            };
+            let read = cx.background_executor().spawn(async move { paths.into_iter().map(read).collect::<Vec<_>>() });
             cx.spawn_in(window, async move |this, cx| {
-                let read = read.await;
-                let _ = this.update_in(cx, |this, window, cx| match read {
-                    #[cfg(target_os = "macos")]
-                    Ok(file) if gap.is_none() && crate::macos::drag::is_ours(&path) => {
-                        // Of another PDFrond that runs. Nothing may be saved there, as it will be deleted.
-                        this.dropped(Chosen { path: None, stamp: None, ..file }, window, cx)
+                let (mut files, mut problems) = (vec![], vec![]);
+                for file in read.await {
+                    match file {
+                        Ok(file) => files.push(file),
+                        Err(e) => problems.push(e.to_string()),
                     }
-                    Ok(file) => match gap {
-                        Some(at) => this.insert(file, at, cx),
-                        None => this.dropped(file, window, cx),
-                    },
-                    Err(e) => this.say(e, cx),
+                }
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if !problems.is_empty() {
+                        this.say(problems.join(". "), cx);
+                    }
+                    this.drop_files(files, gap, window, cx);
                 });
             })
             .detach();
+        }
+    }
+
+    /// Files dropped at a place in the web page.
+    #[cfg(target_family = "wasm")]
+    pub fn dropped_at(&mut self, at: Point<Pixels>, files: Vec<Chosen>, window: &mut Window, cx: &mut Context<Self>) {
+        self.mouse = at;
+        self.aim();
+        let gap = self.picked.gap.take();
+        self.drop_files(files, gap, window, cx);
+    }
+
+    /// Adds dropped files between the pages of the sidebar, or opens them if they were dropped elsewhere.
+    fn drop_files(&mut self, mut files: Vec<Chosen>, gap: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(at) = gap.filter(|_| self.document.is_some()) {
+            return self.insert_all(files, at, cx);
+        }
+        if files.is_empty() {
+            return;
+        }
+        // One window has one document, so the others get their own. A browser would not allow that.
+        let more = files.split_off(1);
+        for file in files {
+            self.dropped(file, window, cx);
+        }
+        #[cfg(target_family = "wasm")]
+        if !more.is_empty() {
+            self.say("Only the first file was opened. Drop the others in the sidebar to add their pages.", cx);
+        }
+        #[cfg(not(target_family = "wasm"))]
+        for file in more {
+            cx.defer(move |cx| crate::open_window(Some(Ok(file)), false, cx).detach_and_log_err(cx));
         }
     }
 
@@ -3290,7 +3335,7 @@ impl Render for Viewer {
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.alt_since = None))
             .when(!cfg!(any(target_os = "macos", target_family = "wasm")), |d| d.on_modifiers_changed(cx.listener(Self::alt_tapped)))
             .on_drag_move(cx.listener(|this, e: &DragMoveEvent<ExternalPaths>, _, cx| {
-                this.dropping = e.drag(cx).paths().first().cloned();
+                this.dropping = e.drag(cx).paths().to_vec();
                 this.mouse = e.event.position;
                 this.aim();
                 #[cfg(target_os = "macos")]

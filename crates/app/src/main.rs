@@ -115,10 +115,10 @@ fn open_window(file: Option<Result<Chosen, SharedString>>, bench: bool, cx: &mut
                         let _ = window.clone().update(|window, cx| this.update(cx, |v, cx| v.pasted_on_page(text, picture, window, cx)));
                     }
                 });
-                platform::on_drop(move |name, data| {
+                platform::on_drop(move |x, y, files| {
                     let this = this.clone();
                     let _ = window.clone().update(|window, cx| {
-                        this.update(cx, |v, cx| v.dropped(Chosen { name, path: None, data, stamp: None }, window, cx))
+                        this.update(cx, |v, cx| v.dropped_at(point(px(x), px(y)), files, window, cx))
                     });
                 });
             }
