@@ -88,7 +88,7 @@ impl Document {
     }
 
     /// A value that fields get from those they belong to, or from the whole form.
-    fn inherited(&self, widget: &Dict, key: &str) -> Object {
+    pub(crate) fn inherited(&self, widget: &Dict, key: &str) -> Object {
         let mut now = widget.clone();
         for _ in 0..DEEPEST {
             let value = self.file.get(&now, key);

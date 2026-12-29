@@ -12,6 +12,7 @@ mod group;
 mod markup;
 pub mod menu;
 mod ocr;
+mod page_size;
 mod pages;
 mod signature;
 mod spelling;
@@ -351,6 +352,8 @@ pub struct Viewer {
     /// Chosen pages that are being dragged out of the window.
     #[cfg(target_os = "macos")]
     leaving: Option<drag_out::Leaving>,
+    /// The panel for the size of pages.
+    resizing: Option<page_size::Resizing>,
     glide: pages::Glide,
     coast: Coast,
     arrange: arrange::Arrange,
@@ -512,6 +515,7 @@ impl Viewer {
             picked: Default::default(),
             #[cfg(target_os = "macos")]
             leaving: None,
+            resizing: None,
             glide: Default::default(),
             coast: Default::default(),
             arrange: Default::default(),
@@ -697,6 +701,7 @@ impl Viewer {
         self.fields.clear();
         self.form_menu = None;
         self.picked = Default::default();
+        self.resizing = None;
         self.glide = Default::default();
         self.arrange.leave();
         self.certifying = None;
@@ -1696,7 +1701,7 @@ impl Viewer {
         if self.over_thumbs() {
             return self.pinch_thumbs(larger.max(0.01).ln() * 4.0, cx);
         }
-        let covered = self.settings_open || self.signing.is_some() || self.about.is_some() || self.password.is_some() || self.is_small() && self.sidebar_over;
+        let covered = self.settings_open || self.signing.is_some() || self.about.is_some() || self.resizing.is_some() || self.password.is_some() || self.is_small() && self.sidebar_over;
         if self.document.is_none() || covered || x < 0.0 || y < 0.0 {
             return;
         }
@@ -3193,6 +3198,7 @@ impl Render for Viewer {
         let recognition = self.draw_recognition(t, cx);
         let certifying = self.certificate_panel(t, cx);
         let about = self.about_panel(t, cx);
+        let page_size = self.page_size_panel(t, cx);
         let asking = self.versions.asking.is_some().then(|| self.save_panel(t, cx));
         #[cfg(target_os = "macos")]
         crate::macos::set_unsaved(cx.entity_id().as_u64(), self.is_modified(cx));
@@ -3312,7 +3318,7 @@ impl Render for Viewer {
                 if this.settings_open {
                     return this.toggle_settings(window, cx);
                 }
-                if this.put_pages_back(cx) || this.leave_markup(window, cx) {
+                if this.close_page_size(window, cx) || this.put_pages_back(cx) || this.leave_markup(window, cx) {
                     return;
                 }
                 this.selection = None;
@@ -3364,6 +3370,7 @@ impl Render for Viewer {
             .children(spelling_menu)
             .children(certifying)
             .children(about)
+            .children(page_size)
             .children(recognition)
             .children(asking)
             .children(self.menu_backdrop(cx))

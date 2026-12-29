@@ -42,7 +42,7 @@ For v0.1.2. Finished ones are ticked, and removed with the next release.
   So nothing jumps while adding text boxes or shapes.
 - [x] Text boxes grow with their text. A click makes one that is as wide as its text, up to the edge of the page, where it goes on in a new
   line. Dragging one out, or dragging one of its sides, gives it a fixed width, and a double click on a side undoes that. This needs no setting, and which it is stays in the file.
-- [ ] The size of a page, from its menu in the sidebar: usual sizes or any other, with what is on it larger or smaller to fit, or as it is.
+- [x] The size of a page, from its menu in the sidebar: usual sizes or any other, with what is on it larger or smaller to fit, or as it is.
   Pictures become small pages, for one.
 - [x] The tool for moving also takes what was added: text boxes, shapes, drawings, pictures and comments
 - [x] After scrolling far away and back, a shape that is moved can still be seen at its old place for a while

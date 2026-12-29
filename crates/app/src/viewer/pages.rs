@@ -766,7 +766,7 @@ impl Viewer {
                 },
             ))
         };
-        const SIZE: (f32, f32) = (220.0, 300.0);
+        const SIZE: (f32, f32) = (220.0, 328.0);
         let x = (f32::from(at.x) - self.corner.0).min(self.content.0 - SIZE.0 - 8.0).max(4.0);
         let y = (f32::from(at.y) - self.corner.1).min(self.content.1 - SIZE.1 - 8.0).max(4.0);
         let delete = if many { format!("Delete {} pages", pages.len()) } else { "Delete page".into() };
@@ -791,10 +791,11 @@ impl Viewer {
                 }))
                 .child(row("turn-right", "rotate", "Rotate right".into(), true, Box::new(|this, _, cx| this.rotate_picked(1, cx))))
                 .child(row("turn-left", "rotate-left", "Rotate left".into(), true, Box::new(|this, _, cx| this.rotate_picked(-1, cx))))
+                .child(row("page-size", "fit-page", "Page size...".into(), true, Box::new(|this, w, cx| this.open_page_size(w, cx))))
                 .child(row("blank-before", "page-add", "Add blank page before".into(), true, Box::new(move |this, _, cx| this.add_blank(first, cx))))
                 .child(row("blank-after", "page-add", "Add blank page after".into(), true, Box::new(move |this, _, cx| this.add_blank(last + 1, cx))))
-                .child(row("add-before", "page-before", "Add file before...".into(), true, Box::new(move |this, w, cx| this.add_pages(first, w, cx))))
-                .child(row("add-after", "page-after", "Add file after...".into(), true, Box::new(move |this, w, cx| this.add_pages(last + 1, w, cx))))
+                .child(row("add-before", "page-before", "Add files before...".into(), true, Box::new(move |this, w, cx| this.add_pages(first, w, cx))))
+                .child(row("add-after", "page-after", "Add files after...".into(), true, Box::new(move |this, w, cx| this.add_pages(last + 1, w, cx))))
                 .child(div().h(px(1.0)).mx_2().my(px(4.0)).flex_none().bg(t.line))
                 .child(row("delete-pages", "delete", delete, true, Box::new(|this, _, cx| this.delete_picked(cx))))
                 .child(row("delete-before", "delete", "Delete pages before".into(), first > 0, Box::new(move |this, _, cx| this.delete_these((0..first).collect(), cx))))

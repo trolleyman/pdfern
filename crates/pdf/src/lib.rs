@@ -12,6 +12,7 @@ mod image;
 mod interpret;
 mod layer;
 mod links;
+mod page_size;
 mod pages;
 pub mod object;
 mod parser;
