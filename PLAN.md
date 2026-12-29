@@ -49,7 +49,7 @@ For v0.1.2. Finished ones are ticked, and removed with the next release.
 - [x] The tool for moving also takes lines and shapes that are part of a page. So far it only knows text and pictures.
 - [x] And it takes things to other pages
 - [x] Adding pages from several files at once, chosen in one dialog
-- [ ] Pictures in Word and PowerPoint files that are drawings (wmf, emf)
+- [x] Pictures in Word and PowerPoint files that are drawings (wmf, emf)
 - [x] While a page is drawn, a blurred one is shown if possible. Only if there is none for more than half a second, dots say that it is coming.
 - [x] A review of the wording of menus, tooltips and messages
 - [x] A review of the code for bugs, and fixes for what it found
