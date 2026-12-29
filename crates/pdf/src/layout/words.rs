@@ -78,6 +78,7 @@ fn plain(text: &str) -> String {
             '\u{FB05}' | '\u{FB06}' => out.push_str("st"),
             '\u{200B}' | '\u{FEFF}' | '\u{FFFE}' | '\u{FFFF}' => {}
             c if c.is_control() && !c.is_whitespace() => {}
+            '\u{FE80}'..='\u{FEFC}' => arabic(c, &mut out),
             c => out.push(c),
         }
     }
@@ -101,6 +102,22 @@ fn accented(accent: char, letter: char) -> Option<char> {
     to.chars().nth(from.chars().position(|c| c == letter)?)
 }
 
+/// The letter itself for one of its shapes at the start, middle or end of a word, as nobody types those either.
+fn arabic(c: char, out: &mut String) {
+    // Where the shapes of each letter start.
+    const STARTS: [(u32, &str); 40] = [
+        (0xFE80, "\u{621}"), (0xFE81, "\u{622}"), (0xFE83, "\u{623}"), (0xFE85, "\u{624}"), (0xFE87, "\u{625}"), (0xFE89, "\u{626}"),
+        (0xFE8D, "\u{627}"), (0xFE8F, "\u{628}"), (0xFE93, "\u{629}"), (0xFE95, "\u{62A}"), (0xFE99, "\u{62B}"), (0xFE9D, "\u{62C}"),
+        (0xFEA1, "\u{62D}"), (0xFEA5, "\u{62E}"), (0xFEA9, "\u{62F}"), (0xFEAB, "\u{630}"), (0xFEAD, "\u{631}"), (0xFEAF, "\u{632}"),
+        (0xFEB1, "\u{633}"), (0xFEB5, "\u{634}"), (0xFEB9, "\u{635}"), (0xFEBD, "\u{636}"), (0xFEC1, "\u{637}"), (0xFEC5, "\u{638}"),
+        (0xFEC9, "\u{639}"), (0xFECD, "\u{63A}"), (0xFED1, "\u{641}"), (0xFED5, "\u{642}"), (0xFED9, "\u{643}"), (0xFEDD, "\u{644}"),
+        (0xFEE1, "\u{645}"), (0xFEE5, "\u{646}"), (0xFEE9, "\u{647}"), (0xFEED, "\u{648}"), (0xFEEF, "\u{649}"), (0xFEF1, "\u{64A}"),
+        (0xFEF5, "\u{644}\u{622}"), (0xFEF7, "\u{644}\u{623}"), (0xFEF9, "\u{644}\u{625}"), (0xFEFB, "\u{644}\u{627}"),
+    ];
+    let at = STARTS.partition_point(|s| s.0 <= c as u32);
+    out.push_str(STARTS[at.max(1) - 1].1);
+}
+
 pub(crate) fn is_wide(c: char) -> bool {
     matches!(c as u32, 0x2E80..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFFEF | 0x20000..=0x3FFFF)
 }
@@ -114,6 +131,8 @@ pub(crate) fn is_backward(c: char) -> bool {
 pub(crate) fn words(letters: &[(Letter, Style, Option<Tag>)], frame: &Frame, walls: &[(f32, f32, f32)]) -> Vec<Word> {
     let mut words: Vec<Word> = vec![];
     let mut open = false;
+    // The letters of the last word, for those that are read from right to left.
+    let mut parts: Vec<(f32, String, Run)> = vec![];
     // Where the last letter ends.
     let mut edge = 0.0f32;
     // Where each letter is, to notice those that are drawn twice to look bold, or with a shadow.
@@ -153,7 +172,7 @@ pub(crate) fn words(letters: &[(Letter, Style, Option<Tag>)], frame: &Frame, wal
         if let Some(last) = words.last_mut().filter(|_| open) {
             let end = &last.runs[last.runs.len() - 1];
             let high = size.max(end.size);
-            let back = text.chars().all(is_backward) && last.text.chars().any(is_backward);
+            let back = text.chars().chain(last.text.chars()).any(is_backward);
             // Some files draw these letters in the order of reading, and others from left to right.
             let gap = if back && x1 < last.rect[0] + 0.3 * size { last.rect[0] - x1 } else { x0 - last.rect[2] };
             let level = (base - end.base).abs() < 0.08 * high;
@@ -161,13 +180,7 @@ pub(crate) fn words(letters: &[(Letter, Style, Option<Tag>)], frame: &Frame, wal
             let beside = (base - end.base).abs() < 0.65 * high && (size < 0.9 * end.size || end.size < 0.9 * size || (base - last.base).abs() < 0.08 * high);
             let wall = walls.iter().any(|(x, top, bottom)| *x > last.rect[2] - 0.2 * size && *x < x0 + 0.2 * size && *top < base - 0.3 * size && *bottom > base - 0.3 * size);
             if (level || beside) && gap < JOINED * high && gap > -0.35 * high && !wall && last.artifact == letter.artifact {
-                if back && x0 > last.rect[2] - 0.3 * size {
-                    last.runs.iter_mut().for_each(|r| r.at += text.len());
-                    if last.runs[0].style == *style { last.runs[0].at = 0 } else { last.runs.insert(0, run) }
-                    last.text.insert_str(0, &text);
-                    last.rect = union(last.rect, rect);
-                    continue;
-                }
+                parts.push((x0, text.clone(), run.clone()));
                 if end.style != *style || !level || (end.size - size).abs() > 0.02 * high {
                     last.runs.push(Run { at: last.text.len(), ..run });
                 }
@@ -187,13 +200,38 @@ pub(crate) fn words(letters: &[(Letter, Style, Option<Tag>)], frame: &Frame, wal
             }
         }
         edge = x1;
+        backwards(&mut words, &mut parts);
+        parts.push((x0, text.clone(), run.clone()));
         words.push(Word { text, runs: vec![run], rect, base, size, space: false, tag: *tag, artifact: letter.artifact, picture: None });
         open = true;
     }
+    backwards(&mut words, &mut parts);
     for word in &mut words {
         settle(word);
     }
     words
+}
+
+/// Puts the letters of the last word in the order of reading, if it is written from right to left.
+fn backwards(words: &mut [Word], parts: &mut Vec<(f32, String, Run)>) {
+    let mut parts = std::mem::take(parts);
+    let Some(word) = words.last_mut().filter(|w| w.text.chars().any(is_backward)) else { return };
+    // Numbers and other letters within it still run from left to right.
+    parts.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let forward = |p: &(f32, String, Run)| p.1.chars().all(|c| c.is_alphanumeric() && !is_backward(c));
+    let mut at = 0;
+    while at < parts.len() {
+        let end = at + parts[at..].iter().take_while(|p| forward(p)).count();
+        parts[at..end].reverse();
+        at = end + 1;
+    }
+    (word.text, word.runs) = (String::new(), vec![]);
+    for (_, text, run) in parts {
+        if word.runs.last().is_none_or(|r| r.style != run.style || r.base != run.base) {
+            word.runs.push(Run { at: word.text.len(), ..run });
+        }
+        word.text.push_str(&text);
+    }
 }
 
 /// Gives a word the line and size that most of it has.

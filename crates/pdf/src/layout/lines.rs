@@ -73,6 +73,12 @@ impl Line {
             }
             words.extend(segment.words);
         }
+        // The words of a justified line can be far apart, but then all of them are.
+        let apart = |w: &[Word]| if backward { w[0].rect[0] - w[1].rect[2] } else { w[1].rect[0] - w[0].rect[2] };
+        let (least, most) = words.windows(2).map(apart).fold((f32::MAX, 0.0f32), |(l, m), g| (l.min(g), m.max(g)));
+        if words.len() > 3 && least > 0.6 * most {
+            gaps.clear();
+        }
         Line { words, gaps, rect, base, size, backward }
     }
 
@@ -187,6 +193,12 @@ fn turn_around(words: &mut [Word]) {
     words.sort_by(|a, b| b.rect[0].total_cmp(&a.rect[0]));
     // Numbers and words of other languages among them still run from left to right.
     let forward = |w: &Word| !w.text.chars().any(is_backward) && w.text.chars().any(char::is_alphanumeric);
+    // The full stop after a number is to its left, and comes after it.
+    for word in words.iter_mut().filter(|w| forward(w) && w.runs.len() == 1) {
+        let count = word.text.chars().take_while(|c| matches!(c, '.' | ',' | ':' | ';' | '!')).map(char::len_utf8).sum::<usize>();
+        let rest = word.text.split_off(count);
+        word.text.insert_str(0, &rest);
+    }
     let mut at = 0;
     while at < words.len() {
         let end = at + words[at..].iter().take_while(|w| forward(w)).count();

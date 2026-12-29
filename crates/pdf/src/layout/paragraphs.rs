@@ -82,6 +82,33 @@ impl Context {
     }
 }
 
+/// Puts large letters at the start of a text, which go over several lines, back into its first word.
+fn drop_caps(segments: &mut Vec<Segment>) {
+    let mut at = 0;
+    while at < segments.len() {
+        let cap = &segments[at];
+        let r = cap.rect;
+        let single = cap.words.len() == 1 && cap.words[0].text.chars().count() <= 2 && cap.words[0].text.starts_with(char::is_uppercase);
+        let beside = |s: &Segment| s.size * 1.8 < cap.size && s.rect[0] > r[2] - 3.0 && s.rect[0] < r[2] + 1.2 * s.size && s.base > r[1] && s.base < cap.base + 0.5 * s.size;
+        let first = (0..segments.len()).filter(|i| single && *i != at && beside(&segments[*i])).min_by(|a, b| segments[*a].base.total_cmp(&segments[*b].base));
+        let lines = segments.iter().filter(|s| single && beside(s)).count();
+        // The first line is at its top.
+        let Some(first) = first.filter(|i| lines > 1 && segments[*i].base < r[1] + 0.65 * (cap.base - r[1])) else {
+            at += 1;
+            continue;
+        };
+        let text = cap.words[0].text.clone();
+        for s in segments.iter_mut().filter(|s| s.rect[0] > r[2] - 3.0 && s.rect[0] < r[2] + 1.2 * s.size && s.base > r[1] && s.base < r[3]) {
+            s.rect[0] = r[0];
+            s.words[0].rect[0] = r[0];
+        }
+        let word = &mut segments[first].words[0];
+        word.runs.iter_mut().skip(1).for_each(|run| run.at += text.len());
+        word.text.insert_str(0, &text);
+        segments.remove(at);
+    }
+}
+
 /// Puts the pieces of lines at the same height together.
 fn rows(segments: Vec<Segment>) -> Vec<Vec<Segment>> {
     let mut segments = segments;
@@ -127,6 +154,7 @@ pub(crate) fn blocks(leaf: Leaf, place: Place, cx: &Context) -> Vec<Block> {
             Item::Table(t) => pieces.push(Piece::Table(t)),
         }
     }
+    drop_caps(&mut segments);
     let mut rows = rows(segments);
     let mut floats: Vec<Placed> = vec![];
     pictures.sort_by(|a, b| a.rect[1].total_cmp(&b.rect[1]));

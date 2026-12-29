@@ -490,7 +490,7 @@ fn headings(document: &Document, out: &mut Layout, _: &Context) {
                 _ => {}
             }
             let length = words.chars().count();
-            if length > 200 || p.origin.lines > 4 || p.tabs.iter().any(|t| t.leader == super::Leader::Dots) {
+            if length > 200 || p.origin.lines > 4 || words.contains("___") || p.tabs.iter().any(|t| t.leader == super::Leader::Dots) {
                 continue;
             }
             // Bookmarks sometimes leave out the number, or the words before it.
