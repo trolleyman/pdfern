@@ -1551,12 +1551,8 @@ impl<'a> Interpreter<'a> {
         let (fill, stroke) = (filled.then(|| of(&s.fill)), drawn.then(|| (of(&s.stroke), s.width * scale)));
         let (ctm, clip) = (s.ctm, s.clip.rect);
         let opaque = filled && s.fill_alpha > 0.99 && s.blend == BlendMode::SourceOver && s.soft.is_none() && matches!(s.fill, Ink::Solid(_));
-        let cover = path.clone().transform(ctm).filter(|p| opaque && is_rect(p)).map(|p| p.bounds());
         if let Some(record) = self.record.as_mut().filter(|_| filled || drawn) {
-            record.path(path, ctm, clip, fill, stroke);
-            if let Some(b) = cover.filter(|b| b.width() > 3.0 && b.height() > 3.0) {
-                record.covers.push((record.letters.len(), intersect([b.left(), b.top(), b.right(), b.bottom()], clip)));
-            }
+            record.path(path, ctm, clip, fill, stroke, opaque);
         }
     }
 

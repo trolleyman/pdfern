@@ -130,7 +130,9 @@ pub(crate) fn take(pages: &mut [Page], body: f32, edges_of: &dyn Fn(usize) -> (f
     let whole: Vec<bool> = all.iter().enumerate().map(|(i, e)| {
         let edge = if e.top { e.base / pages[e.page].size.1 } else { 1.0 - e.base / pages[e.page].size.1 };
         let outer = by_page[e.page].iter().filter(|o| all[**o].top == e.top && all[**o].order < e.order).all(|o| found[*o]);
-        found[i] && outer && (count > 3 || e.order < 2 && edge < 0.12 && (e.apart || e.order == 0 && by_page[e.page].iter().any(|o| found[*o] && all[*o].top == e.top && all[*o].order == 1 && all[*o].apart)))
+        // Between them and the text there is a gap, which may be further on.
+        let ends = by_page[e.page].iter().any(|o| found[*o] && all[*o].top == e.top && all[*o].order >= e.order && all[*o].apart);
+        found[i] && outer && ends && (count > 3 || e.order < 2 && edge < 0.12 && (e.apart || e.order == 0 && by_page[e.page].iter().any(|o| found[*o] && all[*o].top == e.top && all[*o].order == 1 && all[*o].apart)))
     }).collect();
     let mut keep = whole.iter();
     all.retain(|_| *keep.next().unwrap_or(&false));

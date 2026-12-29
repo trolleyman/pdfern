@@ -162,7 +162,8 @@ impl Record {
         }
     }
 
-    pub fn path(&mut self, path: &Path, ctm: Transform, clip: [f32; 4], fill: Option<[u8; 3]>, stroke: Option<([u8; 3], f32)>) {
+    /// `opaque` if nothing shows through its filling.
+    pub fn path(&mut self, path: &Path, ctm: Transform, clip: [f32; 4], fill: Option<[u8; 3]>, stroke: Option<([u8; 3], f32)>, opaque: bool) {
         if self.points > MOST * 10 || self.drawn.len() > MOST {
             return;
         }
@@ -173,6 +174,10 @@ impl Record {
         let seen = bounds.iter().all(|v| v.is_finite()) && bounds[2] >= bounds[0] - 0.01 && bounds[3] >= bounds[1] - 0.01;
         if lines.is_empty() || !seen {
             return;
+        }
+        let straight = |w: &[(f32, f32)]| (w[0].0 - w[1].0).abs() < 0.1 || (w[0].1 - w[1].1).abs() < 0.1;
+        if opaque && lines.len() == 1 && lines[0].len() == 5 && lines[0].windows(2).all(straight) && bounds[2] - bounds[0] > 3.0 && bounds[3] - bounds[1] > 3.0 {
+            self.covers.push((self.letters.len(), bounds));
         }
         let (stroke, width) = stroke.map_or((None, 0.0), |(c, w)| (Some(c), w));
         self.drawn.push(Drawn { lines, bounds, fill, stroke, width, annotation: self.annotation });

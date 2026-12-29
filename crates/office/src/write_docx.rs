@@ -849,3 +849,79 @@ pub fn write_docx(layout: &Layout) -> Result<Vec<u8>> {
     }
     Ok(zip.finish().map_err(|e| failed(e.to_string()))?.into_inner())
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::package::tests::{relations, zipped};
+    use pdfrond_pdf::Document;
+    use pdfrond_pdf::layout::{Block, Kind, Layout, Paragraph};
+    use std::io::Read;
+
+    const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+
+    fn text(p: &Paragraph) -> String {
+        p.content.iter().filter_map(|i| if let pdfrond_pdf::layout::Inline::Text(t, _) = i { Some(t.as_str()) } else { None }).collect()
+    }
+
+    fn part(file: &[u8], name: &str) -> String {
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(file)).unwrap();
+        let mut out = String::new();
+        zip.by_name(name).unwrap().read_to_string(&mut out).unwrap();
+        out
+    }
+
+    /// From a Word file to a PDF and back twice.
+    fn there_and_back(body: &str, styles: &str) -> (Layout, Vec<u8>, Layout) {
+        let related = relations(&[("rId1", "styles", "styles.xml")]);
+        let file = zipped(&[
+            ("_rels/.rels", &relations(&[("rId1", "officeDocument", "word/document.xml")])),
+            ("word/document.xml", &format!("<w:document xmlns:w=\"{W}\"><w:body>{body}</w:body></w:document>")),
+            ("word/styles.xml", &format!("<w:styles xmlns:w=\"{W}\">{styles}</w:styles>")),
+            ("word/_rels/document.xml.rels", &related),
+        ]);
+        let layout = |file: &[u8]| Document::open(crate::to_pdf(file, &[]).unwrap()).unwrap().layout();
+        let first = layout(&file);
+        let made = super::write_docx(&first).unwrap();
+        let second = layout(&made);
+        (first, made, second)
+    }
+
+    #[test]
+    fn a_word_file_comes_back() {
+        let p = |look: &str, text: &str| format!("<w:p><w:pPr>{look}</w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>");
+        let cell = |text: &str| format!("<w:tc><w:tcPr><w:tcW w:w=\"2000\" w:type=\"dxa\"/></w:tcPr>{}</w:tc>", p("", text));
+        let borders: String = ["top", "left", "bottom", "right", "insideH", "insideV"].iter().map(|n| format!("<w:{n} w:val=\"single\" w:sz=\"8\"/>")).collect();
+        let table = format!(
+            "<w:tbl><w:tblPr><w:tblBorders>{borders}</w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w=\"2000\"/><w:gridCol w:w=\"2000\"/></w:tblGrid>\
+             <w:tr>{}{}</w:tr><w:tr>{}{}</w:tr></w:tbl>",
+            cell("Plant"), cell("Colour"), cell("Rose"), cell("Red &amp; white")
+        );
+        let long = "The garden behind the old house had been left to itself for many years, and the roses had climbed over the wall. ".repeat(4);
+        let body = [p("<w:pStyle w:val=\"H\"/>", "Gardens"), p("", &long), table, p("", "The end.")].concat();
+        let styles = "<w:style w:type=\"paragraph\" w:styleId=\"H\"><w:name w:val=\"heading 1\"/><w:rPr><w:b/><w:sz w:val=\"40\"/></w:rPr></w:style>";
+        let (first, made, second) = there_and_back(&body, styles);
+        for layout in [&first, &second] {
+            let blocks: Vec<&Block> = layout.sections.iter().flat_map(|s| &s.blocks).filter(|b| !matches!(b, Block::Paragraph(p) if p.content.is_empty())).collect();
+            let [Block::Paragraph(title), Block::Paragraph(prose), Block::Table(table), Block::Paragraph(end)] = blocks[..] else { panic!("{blocks:?}") };
+            assert!(title.kind != Kind::Text && prose.kind == Kind::Text);
+            assert_eq!([text(title), text(prose), text(end)], ["Gardens", long.trim(), "The end."]);
+            let cells: Vec<String> = table.rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.blocks).map(|b| if let Block::Paragraph(p) = b { text(p) } else { String::new() }).collect();
+            assert_eq!(cells, ["Plant", "Colour", "Rose", "Red & white"]);
+        }
+        // Everything has a type, and all parts can be read.
+        let types = part(&made, "[Content_Types].xml");
+        for name in ["document", "styles", "settings", "fontTable"] {
+            let xml = part(&made, &format!("word/{name}.xml"));
+            assert!(types.contains(&format!("/word/{name}.xml")) && roxmltree::Document::parse(&xml).is_ok(), "{name}");
+        }
+    }
+
+    #[test]
+    fn odd_characters_do_no_harm() {
+        assert_eq!(super::escape("a\u{0}<b>\u{FFFE}&\"\u{1F600}"), "a&lt;b&gt;&amp;&quot;\u{1F600}");
+        assert_eq!([super::twips(f32::NAN), super::twips(1e9)], [0, 31680]);
+        assert_eq!([[255, 255, 0], [255, 240, 150], [150, 255, 160], [255, 160, 160]].map(super::highlight), ["yellow", "yellow", "green", "red"]);
+        let made = super::write_docx(&Layout::default()).unwrap();
+        assert!(roxmltree::Document::parse(&part(&made, "word/document.xml")).is_ok());
+    }
+}

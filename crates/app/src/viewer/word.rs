@@ -1,4 +1,4 @@
-//! Saving the document as a Word file.
+//! Exporting the document to Word.
 use super::*;
 use pdfrond_pdf::layout::{Layout, Reader};
 use std::time::Duration;
@@ -7,10 +7,10 @@ use std::time::Duration;
 fn remarks(layout: &Layout) -> Option<String> {
     let pages = |n: usize| if n == 1 { "1 page".to_string() } else { format!("{n} pages") };
     if layout.pages > 0 && layout.only_pictures == layout.pages {
-        return Some("It only has pictures. Recognise text first to get text that can be edited.".into());
+        return Some("This PDF only contains images. Recognise text first to get editable text.".into());
     }
     let count = layout.unreadable;
-    (count > 0).then(|| format!("The PDF does not say which letters {} {}, so there are pictures instead.", pages(count), if count == 1 { "has" } else { "have" }))
+    (count > 0).then(|| format!("Characters on {} have no Unicode mapping, so they were exported as images.", pages(count)))
 }
 
 async fn convert(document: Arc<Document>, executor: BackgroundExecutor) -> Result<(Vec<u8>, Option<String>), String> {
@@ -44,7 +44,7 @@ impl Viewer {
                 }
             };
             let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            let _ = this.update(cx, |this, cx| this.say(format!("Making {name}..."), cx));
+            let _ = this.update(cx, |this, cx| this.say(format!("Exporting {name}..."), cx));
             let executor = cx.background_executor().clone();
             let work = executor.clone().spawn(async move {
                 let (data, remarks) = convert(document, executor).await?;
@@ -52,8 +52,8 @@ impl Viewer {
                 Ok::<_, String>(remarks)
             });
             let message = match work.await {
-                Ok(remarks) => [Some(format!("Saved {name}.")), remarks].into_iter().flatten().collect::<Vec<_>>().join(" "),
-                Err(e) => format!("Could not save {name}: {e}"),
+                Ok(remarks) => [Some(format!("Exported {name}.")), remarks].into_iter().flatten().collect::<Vec<_>>().join(" "),
+                Err(e) => format!("Could not export {name}: {e}"),
             };
             let _ = this.update(cx, |this, cx| this.say(message, cx));
         })

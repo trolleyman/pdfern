@@ -276,6 +276,15 @@ pub(crate) fn finish(document: &Document, mut pages: Vec<Page>, shared: Shared) 
     super::notes::notes(&mut out, &heights);
     lists(&mut out);
     out.sections.retain(|s| !s.blocks.is_empty());
+    // Word has no comments in headers, and those in notes would only be in the way.
+    let running = [&mut out.header, &mut out.footer].into_iter().flat_map(|r| r.all.iter_mut().chain(r.even.iter_mut().flatten()));
+    for p in running.chain(out.notes.iter_mut().flat_map(|n| &mut n.paragraphs)) {
+        p.content.iter_mut().for_each(|i| if let Inline::Text(_, s) | Inline::PageNumber(s) = i { s.comment = None });
+    }
+    if out.sections.is_empty() {
+        // Nothing on it, but still a page.
+        out.sections.push(Section { size: document.page_size(0), margins: [72.0; 4], blocks: vec![Block::Paragraph(Paragraph::default())], ..Default::default() });
+    }
     let light = out.header.all.iter().flat_map(|p| &p.content).any(|i| matches!(i, Inline::Picture { .. }));
     for section in &mut out.sections {
         darken(&mut section.blocks, &|p| light || covered.contains(&p.origin.page), false);
