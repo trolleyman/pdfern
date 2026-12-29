@@ -7,6 +7,7 @@ mod color;
 mod drag_out;
 mod edit;
 mod float;
+mod form_maker;
 mod forms;
 mod group;
 mod markup;
@@ -357,6 +358,7 @@ pub struct Viewer {
     glide: pages::Glide,
     coast: Coast,
     arrange: arrange::Arrange,
+    maker: form_maker::FormMaker,
     certifying: Option<certificate::Certifying>,
     /// The certificate signatures of the document.
     signed: Vec<certificate::Signed>,
@@ -519,6 +521,7 @@ impl Viewer {
             glide: Default::default(),
             coast: Default::default(),
             arrange: Default::default(),
+            maker: form_maker::FormMaker::new(window, cx),
             certifying: None,
             signed: vec![],
             recognition: None,
@@ -704,6 +707,7 @@ impl Viewer {
         self.resizing = None;
         self.glide = Default::default();
         self.arrange.leave();
+        self.maker.leave();
         self.certifying = None;
         if let Some(summary) = certificate::summary(&signed) {
             self.message = Some(summary.into());
@@ -1812,7 +1816,7 @@ impl Viewer {
     }
 
     fn copy(&mut self, _: &CopyText, _: &mut Window, cx: &mut Context<Self>) {
-        if self.copy_pages(cx) {
+        if self.copy_field(cx) || self.copy_pages(cx) {
             return;
         }
         let (Some((a, b)), Some(document)) = (self.selected(), self.document.clone()) else { return };
@@ -2236,6 +2240,7 @@ impl Viewer {
         let mut markup = self.draw_markup(page, t);
         markup.extend(self.draw_arranging(page, t));
         markup.extend(self.draw_group(page, t));
+        markup.extend(self.draw_making(page, t));
         markup.extend(self.draw_certifying(page, t));
         let fields = self.draw_fields(page);
         div()
@@ -3161,6 +3166,7 @@ impl Render for Viewer {
                 .bottom(px(match () {
                     _ if !self.markup.open => 20.0,
                     _ if self.markup.tool.is_none() => 68.0,
+                    _ if self.has_field_bar() => 212.0,
                     _ => 118.0,
                 }))
                 .left(px(beside))

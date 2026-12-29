@@ -92,6 +92,10 @@ impl Viewer {
 
     /// Tints what can be filled in, so that it can be found.
     pub(super) fn draw_fields(&mut self, page: usize) -> Vec<Div> {
+        if self.is_making_forms() {
+            // It shows them in its own way.
+            return vec![];
+        }
         let zoom = self.zoom;
         let fields = self.form_fields(page);
         let tint = |f: &FormField| {

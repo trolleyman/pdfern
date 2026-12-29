@@ -63,10 +63,12 @@ fn label(chars: &[TextChar], [l, t, r, b]: [f32; 4], kind: FieldKind) -> Option<
     let line = (t - 3.0, b.min(t + 20.0) + 3.0);
     let beside = || upright().filter(|c| (line.0..=line.1).contains(&middle(c)));
     let after = || words(beside().filter(|c| c.x >= r - 1.0).collect(), r, 24.0, false);
-    let before = || words(beside().filter(|c| c.x + c.width <= l + 2.0).collect(), l, 40.0, true);
+    let before = || words(beside().filter(|c| c.x + c.width <= l + 2.0).collect(), l, 120.0, true);
     let above = || {
-        let near = |c: &&TextChar| (t - 16.0..t + 1.0).contains(&middle(c)) && c.x >= l - 4.0;
-        words(upright().filter(near).collect(), l, 24.0, false)
+        let near = |c: &&TextChar| (t - 32.0..t + 1.0).contains(&middle(c)) && c.x >= l - 4.0 && c.x < r;
+        // Of several lines, the last one.
+        let last = upright().filter(near).max_by(|a, b| middle(a).total_cmp(&middle(b)))?;
+        words(upright().filter(near).filter(|c| (middle(c) - middle(last)).abs() < last.height * 0.4).collect(), l, 24.0, false)
     };
     match kind {
         FieldKind::Tick | FieldKind::Radio => after().or_else(before),
@@ -149,7 +151,9 @@ impl Document {
             let divides = line[2] - line[0] > 0.6 * wide && label(&chars, rect, FieldKind::Tick).or(label(&chars, rect, FieldKind::Text)).is_none();
             if rect[1] > 0.0 && !is_side && !divides && is_empty(rect) && !taken.iter().any(|t| touches(*t, rect)) {
                 taken.push(rect);
-                found.push(FieldSetup { outline: false, ..FieldSetup::new(FieldKind::Text, rect) });
+                let signs = label(&chars, rect, FieldKind::Text).is_some_and(|l| l.to_lowercase().contains("signature"));
+                let kind = if signs { FieldKind::Signature } else { FieldKind::Text };
+                found.push(FieldSetup { outline: false, ..FieldSetup::new(kind, rect) });
             }
         }
         Ok(found)
