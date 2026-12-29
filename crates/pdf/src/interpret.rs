@@ -442,6 +442,10 @@ impl<'a> Interpreter<'a> {
             if flags & (1 << 1 | 1 << 5) != 0
                 || self.file.get(a, "Subtype").name() == Some("Popup")
                 || self.is_hidden(a.raw("OC"))
+                // Answers show with their comment. The other parts of a group are on the page as usual.
+                || self.file.get(a, "Subtype").name() == Some("Text")
+                    && self.file.get(a, "IRT").dict().is_some()
+                    && self.file.get(a, "RT").name() != Some("Group")
             {
                 continue;
             }

@@ -176,6 +176,32 @@ impl PageText {
             .collect()
     }
 
+    /// The words under some rectangles, such as those of a highlight, on one line.
+    pub fn under(&self, rects: &[Rect]) -> String {
+        let rects: Vec<Rect> = rects.iter().map(|r| turn_rect(*r, 4 - self.turn)).collect();
+        let mut out = String::new();
+        let mut last = 0;
+        for line in &self.lines {
+            let near = |r: &&Rect| r[1] < line.rect[3] && r[3] > line.rect[1];
+            let near: Vec<&Rect> = rects.iter().filter(near).collect();
+            if near.is_empty() {
+                continue;
+            }
+            for i in line.chars.clone() {
+                let r = self.chars[i].rect;
+                let (x, y) = ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0);
+                if near.iter().any(|n| x >= n[0] && x <= n[2] && y >= n[1] && y <= n[3]) {
+                    if last != i {
+                        out.push(' ');
+                    }
+                    out.push_str(self.slice(i..i + 1));
+                    last = i + 1;
+                }
+            }
+        }
+        out.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
     /// Finds `query` ignoring case, with any whitespace matching any other.
     pub fn find(&self, query: &str) -> Vec<Range<usize>> {
         let fold = |c: char| c.to_lowercase().map(|c| if c.is_whitespace() { ' ' } else { c }).collect::<Vec<_>>();
@@ -246,6 +272,14 @@ mod tests {
         assert_eq!(p.slice(p.word(33.0, 5.0)), "big");
         assert_eq!(p.slice(p.line(33.0, 15.0)), "again");
         assert_eq!(PageText::default().position(1.0, 1.0), 0);
+    }
+
+    #[test]
+    fn words_under_marks() {
+        let p = page(&["Hello big world", "again and on"]);
+        assert_eq!(p.under(&[[29.0, 0.0, 75.0, 10.0], [0.0, 12.0, 26.0, 22.0]]), "big world again");
+        assert_eq!(p.under(&[[0.0, 0.0, 26.0, 10.0], [50.0, 0.0, 75.0, 10.0]]), "Hello world");
+        assert_eq!(p.under(&[[0.0, 40.0, 75.0, 50.0]]), "");
     }
 
     #[test]

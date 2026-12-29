@@ -10,6 +10,9 @@ use std::fmt::Write;
 use std::sync::Arc;
 use tiny_skia::{PathSegment, Point, Transform};
 
+mod replies;
+pub use replies::{Answer, Byline, Comment, State, Status, read_date};
+
 pub type Rgb = [u8; 3];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1411,7 +1414,7 @@ impl Document {
         let subtype = self.file.get(a, "Subtype");
         let kind = match subtype.name()? {
             // Answers belong to what they answer.
-            _ if a.has("IRT") => return None,
+            _ if self.is_answer(a) => return None,
             "Popup" | "Link" | "Widget" => return None,
             "Highlight" => Kind::Mark(Mark::Highlight),
             "Underline" | "Squiggly" => Kind::Mark(Mark::Underline),
@@ -1468,7 +1471,7 @@ impl Document {
             shape: line.or_else(|| form.filter(|_| kind != Kind::Drawing).and_then(|f| self.shape(page, &f.dict, rect))).unwrap_or(Shape::new(rect)),
             grows: a.has(GROWS),
             faces: if kind == Kind::Text { self.faces(a, &text("Contents")) } else { vec![] },
-            text: text("Contents"),
+            text: if kind == Kind::Text { text("Contents") } else { self.said(a) },
             author: text("T"),
             color,
             text_size,
@@ -1729,16 +1732,8 @@ impl Document {
                 }
                 let (from, to) = (edit.to_page((0.0, 0.0)), edit.to_page((x, y)));
                 let by = [to.0 - from.0, to.1 - from.1];
-                let shift = |v: &Object| numbers(self.file.numbers(v).iter().enumerate().map(|(i, v)| *v as f32 + by[i % 2]));
-                for key in ["Rect", "QuadPoints", "L", "Vertices", "CL"] {
-                    if a.has(key) {
-                        let moved = shift(a.raw(key));
-                        a.0.insert(key.into(), moved);
-                    }
-                }
-                if let Some(strokes) = self.file.get(&a, "InkList").array() {
-                    a.0.insert("InkList".into(), Object::Array(Arc::new(strokes.iter().map(shift).collect())));
-                }
+                edit.shift(&mut a, by);
+                edit.shift_group(id, by);
             }
             Change::Shape(shape) => {
                 if !shape.is_valid() {
@@ -1922,12 +1917,18 @@ impl Document {
         }
         let object = self.file.resolve(Edit::new(self, page)?.annotations.get(id).ok_or_else(missing)?);
         let mut own = object.dict().ok_or_else(missing)?.clone();
+        let old = Edit::new(self, page)?;
+        let (number, followers) = (if let Object::Ref(num, _) = old.annotations[id] { Some(num) } else { None }, old.followers(id));
         let without = self.remove_annotation(page, id)?;
         let mut edit = Edit::new(&without, to)?;
         own.0.insert("P".into(), Object::Ref(edit.num, without.file.generation(edit.num)));
-        // Its pop-up was for the other page.
+        // Its pop-up was for the other page. What it says can be in there.
+        if !own.has("Contents") && !now.text.is_empty() {
+            own.0.insert("Contents".into(), string(&now.text));
+        }
         own.0.remove("Popup");
         let id = edit.put(None, own);
+        edit.put_followers(followers, number, id);
         let there = edit.done();
         let now_there = there.annotations(to).into_iter().find(|a| a.id == id).ok_or_else(missing)?;
         let change = match now.kind {
