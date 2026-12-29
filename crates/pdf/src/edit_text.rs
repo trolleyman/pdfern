@@ -62,11 +62,18 @@ struct Cell {
     size: f32,
     /// A hyphen that only divides a word at the end of a line.
     divides: bool,
+    /// A space much wider than others, as after the number of a heading. It keeps its width.
+    wide: bool,
 }
 
 impl Cell {
     fn is_space(&self) -> bool {
         self.text != "\n" && !self.text.is_empty() && self.text.chars().all(char::is_whitespace)
+    }
+
+    /// Whether it gets wider or narrower with its line.
+    fn stretches(&self) -> bool {
+        self.is_space() && !self.wide
     }
 
     fn is_break(&self) -> bool {
@@ -429,6 +436,7 @@ impl Passage {
                 dy: 0.0,
                 size: 0.0,
                 divides: false,
+                wide: false,
             },
             doubles: vec![],
             held: vec![],
@@ -463,7 +471,7 @@ impl Passage {
                     if gap > GAP * last.size.min(letter.size) && !last.is_space() && !letter.text.trim().is_empty() {
                         let (x, size, step, dy) = (last.x + last.width, last.size, last.step, last.dy);
                         let id = self.original.len();
-                        let space = Cell { text: " ".into(), id, step, line: at, ink: Ink::None, width: gap, kern: 0.0, x, dy, size, changed: Changed::default(), divides: false };
+                        let space = Cell { text: " ".into(), id, step, line: at, ink: Ink::None, width: gap, kern: 0.0, x, dy, size, changed: Changed::default(), divides: false, wide: false };
                         self.original.push(space);
                     } else {
                         last.kern = gap;
@@ -482,6 +490,7 @@ impl Passage {
                     dy: letter.y - y,
                     size: letter.size,
                     divides: false,
+                    wide: false,
                 });
             }
             let cells = &self.original[start..];
@@ -567,6 +576,14 @@ impl Passage {
         let drawn = self.original.iter().filter(|c| c.is_space() && c.ink != Ink::None).count();
         self.gaps = self.original.iter().filter(|c| c.is_space()).count() > 2 * drawn;
 
+        for line in &self.lines {
+            let inner = |i: &usize| self.original[*i].is_space() && *i + 1 < line.cells.end;
+            let long = |i: usize| (self.original[i + 1].x - self.original[i].x) / self.original[i].size.max(0.01);
+            let spaces: Vec<usize> = line.cells.clone().filter(inner).collect();
+            let usual = if spaces.len() > 2 { median(spaces.iter().map(|i| long(*i)).collect()).unwrap_or(self.space) } else { 1.2 * self.space };
+            let wide: Vec<usize> = spaces.into_iter().filter(|i| long(*i) > 1.7 * usual.max(self.space)).collect();
+            wide.into_iter().for_each(|i| self.original[i].wide = true);
+        }
         self.widen(document, size);
 
         // Which lines go on below.
@@ -843,7 +860,7 @@ impl Passage {
 
     /// A new letter that looks like another one.
     fn cell(&mut self, document: &Document, c: char, like: &Cell) -> Cell {
-        let mut cell = Cell { text: c.into(), id: NEW, kern: 0.0, width: 0.0, ink: Ink::None, divides: false, ..like.clone() };
+        let mut cell = Cell { text: c.into(), id: NEW, kern: 0.0, width: 0.0, ink: Ink::None, divides: false, wide: false, ..like.clone() };
         if c == '\n' || c.is_control() && c != '\t' {
             return cell;
         }
@@ -1096,7 +1113,7 @@ impl Passage {
             return 0.0;
         }
         let kern = if i + 1 < self.cells.len() && self.goes_on(i + 1) { cell.kern } else { 0.0 };
-        if cell.is_space() && (self.align == Align::Justified || cell.id == NEW) {
+        if cell.stretches() && (self.align == Align::Justified || cell.id == NEW) {
             return self.space * cell.size;
         }
         cell.width + kern
@@ -1122,7 +1139,7 @@ impl Passage {
     /// How long some cells are without the spaces at their end, with the other spaces as narrow as they may be.
     fn long(&self, cells: Range<usize>, tight: f32) -> f32 {
         let end = cells.clone().rev().find(|i| !self.cells[*i].is_space() && !self.cells[*i].is_break()).map_or(cells.start, |i| i + 1);
-        let inner = |i: usize| self.advance(i) * if self.cells[i].is_space() { tight } else { 1.0 };
+        let inner = |i: usize| self.advance(i) * if self.cells[i].stretches() { tight } else { 1.0 };
         (cells.start..end).map(|i| if i + 1 == end { self.cells[i].width } else { inner(i) }).sum()
     }
 
@@ -1278,19 +1295,19 @@ impl Passage {
                     Align::Right => self.lines[beside].right - long,
                     _ => left,
                 };
-                let spaces: f32 = (at..last).filter(|i| self.cells[*i].is_space()).map(|i| self.advance(i)).sum();
+                let spaces: f32 = (at..last).filter(|i| self.cells[*i].stretches()).map(|i| self.advance(i)).sum();
                 let more = self.right - left - long;
                 let stretch = if self.align == Align::Justified && spaces > 0.0 && (!ends || more < 0.0) { (1.0 + more / spaces).clamp(0.5, 5.0) } else { 1.0 };
                 let mut x = left;
                 for i in at..end {
                     places[i] = x;
                     let plain = stretch == 1.0 && i + 1 < end && self.goes_on(i + 1) && self.cells[i].is_plain();
-                    x += if plain && !(self.cells[i].is_space() && self.align == Align::Justified) {
+                    x += if plain && !(self.cells[i].stretches() && self.align == Align::Justified) {
                         self.cells[i + 1].x - self.cells[i].x
                     } else if i + 1 == last {
                         self.cells[i].width
                     } else {
-                        self.advance(i) * if self.cells[i].is_space() { stretch } else { 1.0 }
+                        self.advance(i) * if self.cells[i].stretches() { stretch } else { 1.0 }
                     };
                 }
                 let right = if last > at { places[last - 1] + self.cells[last - 1].width } else { left };

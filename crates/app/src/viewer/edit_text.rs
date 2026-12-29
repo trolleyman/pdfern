@@ -27,6 +27,7 @@ pub(super) struct TextEdit {
     slow: bool,
     /// What was already said about its letters.
     told: (bool, bool),
+    note: Option<SharedString>,
     /// Where the cursor and what is selected are, as corners in points on the page, and the colour of the letters there.
     cursor: Option<[Spot; 2]>,
     selected: Vec<[Spot; 4]>,
@@ -97,6 +98,7 @@ impl Viewer {
                     shown: None,
                     slow: false,
                     told: (false, false),
+                    note: None,
                     cursor: None,
                     selected: vec![],
                     ink: [0; 3],
@@ -228,10 +230,14 @@ impl Viewer {
         let made = edit.passage.written(&edit.base);
         let borrowed = !edit.passage.borrowed().is_empty() && !std::mem::replace(&mut edit.told.0, true);
         let lacking = edit.passage.lacking().last().copied().filter(|_| !std::mem::replace(&mut edit.told.1, true));
-        if let Some(c) = lacking {
-            self.say(format!("There is no font for \u{201C}{c}\u{201D} here, so the page shows a question mark"), cx);
-        } else if borrowed {
-            self.say("The font in the file does not have all of these letters. They come from a similar one.", cx);
+        let note: Option<SharedString> = if let Some(c) = lacking {
+            Some(format!("There is no font for \u{201C}{c}\u{201D} here, so the page shows a question mark").into())
+        } else {
+            borrowed.then(|| "Some letters come from a similar font, as the one in the file does not have them".into())
+        };
+        if let Some(note) = note {
+            edit.note = Some(note.clone());
+            self.say(note, cx);
         }
         match made {
             Ok(new) => self.preview(new, cx),
@@ -245,6 +251,10 @@ impl Viewer {
     pub(super) fn finish_text(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(mut edit) = self.typed.now.take() else { return false };
         self.drag = None;
+        // It was about the typing.
+        if edit.note.is_some() && self.message == edit.note {
+            self.message = None;
+        }
         if edit.passage.is_changed() {
             self.settle(cx);
         } else {

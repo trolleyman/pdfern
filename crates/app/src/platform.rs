@@ -276,6 +276,22 @@ mod desktop {
         load_font(id)
     }
 
+    /// Finds an installed font by the name that a document has for it, as `pdfrond_pdf::plain_name` writes it.
+    pub fn named_font(name: &str) -> Option<SystemFont> {
+        // Some names leave out that a font is upright, others have it.
+        let is_it = |f: &&fontdb::FaceInfo| {
+            let own = pdfrond_pdf::plain_name(&f.post_script_name);
+            own == name || own.strip_suffix("roman").or(own.strip_suffix("normal")) == Some(name)
+        };
+        let exact = FONTS.faces().find(is_it);
+        // The upright one of a family can have any name.
+        let family = |f: &&fontdb::FaceInfo| {
+            let plain = f.style == fontdb::Style::Normal && f.weight == fontdb::Weight::NORMAL && f.stretch == fontdb::Stretch::Normal;
+            plain && f.families.iter().any(|(n, _)| pdfrond_pdf::plain_name(n) == name)
+        };
+        load_font(exact.or_else(|| FONTS.faces().find(family))?.id)
+    }
+
     static FONTS: LazyLock<fontdb::Database> = LazyLock::new(|| {
         let mut fonts = fontdb::Database::new();
         fonts.load_system_fonts();
@@ -584,3 +600,44 @@ mod web {
 }
 #[cfg(target_family = "wasm")]
 pub use web::*;
+
+#[cfg(all(test, target_os = "macos"))]
+mod font_tests {
+    use pdfrond_pdf::Document;
+    use std::sync::Arc;
+
+    /// A letter that the font of a document lacks comes from the same one of the system, as part of the file.
+    #[test]
+    fn missing_letters_come_from_the_installed_font() {
+        pdfrond_pdf::set_system_fonts(super::system_font);
+        pdfrond_pdf::set_named_fonts(super::named_font);
+        assert!(super::named_font("arialbold").is_some() && super::named_font("timesnewroman").is_some());
+        let content = "BT /F 10 Tf 20 100 Td (abc) Tj ET";
+        let file = format!(
+            "%PDF-1.7\n1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj 2 0 obj <</Type/Pages/Count 1/Kids[3 0 R]>> endobj\n\
+             3 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 300 200]/Contents 4 0 R/Resources<</Font<</F 5 0 R>>>>>> endobj\n\
+             4 0 obj <</Length {}>> stream\n{content}\nendstream endobj\n\
+             5 0 obj <</Type/Font/Subtype/TrueType/BaseFont/Arial-BoldMT/Encoding/WinAnsiEncoding/FirstChar 97/LastChar 99/Widths[556 611 556]>> endobj\n\
+             trailer <</Root 1 0 R/Size 6>>",
+            content.len()
+        );
+        let document = Document::open(file.into_bytes()).unwrap();
+        let items = Arc::new(document.items(0).unwrap());
+        let mut passage = document.passage(0, &items, (22.0, 98.0)).unwrap().unwrap();
+        passage.retype(&document, "abxc \u{3A9}\u{17C}\u{4E2D}", 13);
+        assert!(passage.lacking().is_empty());
+        let saved = passage.written(&document).unwrap().save();
+        assert!(saved.windows(5).any(|w| w == b"Arial") && saved.windows(9).any(|w| w == b"FontFile2"));
+        assert!(saved.len() < 60_000, "{} bytes", saved.len());
+        let new = Document::open(saved).unwrap();
+        assert_eq!(new.page_text(0).find("abxc \u{3A9}\u{17C}\u{4E2D}").len(), 1);
+        // The letters are there to see: as many dark pixels as the four from the system need.
+        let dark = |d: &Document| d.render(0, 3.0).unwrap().rgba.chunks_exact(4).filter(|p| p[0] < 100).count();
+        assert!(dark(&new) > 2 * dark(&document));
+        // The next time, the letters of that font are used.
+        let items = Arc::new(new.items(0).unwrap());
+        let mut again = new.passage(0, &items, (22.0, 98.0)).unwrap().unwrap();
+        again.retype(&new, "abxxc \u{3A9}\u{17C}\u{4E2D}", 4);
+        assert!(again.written(&new).is_ok());
+    }
+}
