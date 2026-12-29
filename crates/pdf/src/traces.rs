@@ -327,6 +327,10 @@ impl Traced {
             ])
             .0,
         );
+        if simple && kinds.iter().all(|k| k.outline.is_none()) {
+            // The program is damaged, and readers show a font of their own instead, as they should go on to do.
+            descriptor.0.remove("FontFile3");
+        }
         let descriptor = add(Object::Dict(descriptor.into()));
         let whole = if simple {
             let mut widths = [0.0f32; 256];
