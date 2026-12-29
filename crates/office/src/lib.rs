@@ -4,6 +4,7 @@ mod docx;
 mod drawing;
 mod lines;
 mod locked;
+mod metafile;
 mod numbering;
 mod package;
 mod pptx;

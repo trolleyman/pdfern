@@ -14,6 +14,7 @@ Fonts that the computer lacks are replaced by similar ones.
 | `table.rs` | Tables: how high rows are, borders, and splitting rows between pages |
 | `numbering.rs` | Numbers and bullets of lists as text |
 | `drawing.rs` | DrawingML: shapes, fills, lines and pictures, which both formats share |
+| `metafile.rs` | WMF and EMF pictures as drawings, and BMP |
 | `chart.rs` | Charts, from the values that the file keeps next to them |
 | `locked.rs` | Files with a password |
 | `docx.rs` | Word: reads the styles, lists, text, tables and drawings into pieces, and puts these on pages |
