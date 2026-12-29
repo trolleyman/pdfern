@@ -7,7 +7,8 @@ on:
   workflow_dispatch:
 concurrency:
   group: check-${{ github.ref }}
-  cancel-in-progress: true
+  # On main each run may finish, as the Macs are slow to come. Only the newest of those that wait is kept.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 jobs:
