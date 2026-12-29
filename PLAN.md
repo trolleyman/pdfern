@@ -4,66 +4,38 @@ What is done, what comes next, and why things are the way they are. For what PDF
 
 **Status (29 December 2026): steps 1 to 9 are finished on Linux, and most of them were tried on macOS.** What comes next is in the list below.
 
-## Being worked on
+## Next
 
-For v0.1.2. Finished ones are ticked, and removed with the next release.
+Finished ones are ticked, and removed with the next release. In about this order:
 
-- [x] Shapes: boxes, also with round corners, ovals, triangles, lines and arrows, with a colour and width for the line and a colour for the
-  inside. A bar above the tools has them.
-- [x] Choosing several things, with Shift or a tool with a rectangle, to move, delete or colour them together. The tool can also choose the
-  text and pictures that are part of the page.
-- [x] Moving text of a page takes its highlights, underlines and strike outs along. Deleting it deletes them too.
-- [x] The window for colours closes when the page is pressed
-- [x] PowerPoint and Word files: open them as a PDF, drop them in as pages, and add them to the end of one, all as with pictures
-- [x] Look through the real files in `corpus/pptx` and `corpus/docx`: all of their text is there, and those looked at look right
-- [x] Word, PowerPoint and picture files in the corpus, with some of each in `corpus/major`
-- [x] One to four pages in a row, in the menu for the view
-- [x] A button that switches between fitting the page and its width, and both in the menu for the zoom
-- [x] The page number as `1 / 14`, in a box as wide as the largest number needs
-- [x] Several thumbnails in a row in the sidebar: a slider below them, Ctrl and the wheel, or a pinch. Not tried by hand yet, above all
-  dragging pages with several in a row.
-- [x] No button for saving as something else in the toolbar. The menu still has it.
-- [x] File > New, for a document with one empty page
-- [x] File > Save a copy without annotations, of which nothing is left in the copy either
-- [x] Shorter names in menus and tooltips
-- [x] Back and forward include changes of the zoom
-- [x] File > New window. On the web it opens a tab.
-- [x] Copying and pasting the pages chosen in the sidebar, also between windows
-- [x] Adding a blank page: before or after one from its menu, or at the end with a button, without asking anything
-- [x] Finding text: mark the thumbnails of pages with matches, with how many, and show where each match is as small ticks along the scroll bar
-- [x] Word and PowerPoint files with a password. The PDF that is made of one has none.
-- [x] Fonts for Word and PowerPoint files on the web: Liberation, Carlito and Caladea, fetched when the first such file is opened
-- [x] Deleting every page leaves one empty page, rather than an error
-- [x] Several thumbnails in a row: each row only as high as its own tallest page
-- [x] The order of things: Move to top, Move up, Move down, Move to bottom
-- [x] The highlighter can be wider than 100
-- [x] Options of tools: Line and Fill to the left of the colours, corners to the right of the width, and all rows start at the left
-- [x] What is chosen has its options in the bar at the bottom while the tool for such things is in use, and only otherwise beside it.
-  So nothing jumps while adding text boxes or shapes.
-- [x] Text boxes grow with their text. A click makes one that is as wide as its text, up to the edge of the page, where it goes on in a new
-  line. Dragging one out, or dragging one of its sides, gives it a fixed width, and a double click on a side undoes that. This needs no setting, and which it is stays in the file.
-- [x] The size of a page, from its menu in the sidebar: usual sizes or any other, with what is on it larger or smaller to fit, or as it is.
-  Pictures become small pages, for one.
-- [x] The tool for moving also takes what was added: text boxes, shapes, drawings, pictures and comments
-- [x] After scrolling far away and back, a shape that is moved can still be seen at its old place for a while
-- [x] The tool for moving also takes lines and shapes that are part of a page. So far it only knows text and pictures.
-- [x] And it takes things to other pages
-- [x] Adding pages from several files at once, chosen in one dialog
-- [x] Pictures in Word and PowerPoint files that are drawings (wmf, emf)
-- [x] While a page is drawn, a blurred one is shown if possible. Only if there is none for more than half a second, dots say that it is coming.
-- [x] A review of the wording of menus, tooltips and messages
-- [x] A review of the code for bugs, and fixes for what it found
-- [x] Pasting with the keyboard on the web does not ask for permission
-- [x] The keys in tooltips and menus have the symbols of a Mac there, also on the web
-- [x] Several files dropped at once are all added, or each opened in a window of its own
-- [x] Dragging pages out of the sidebar gives a PDF of them: to the Finder, other programs, and other windows. Only on macOS, as GPUI has no way to start such a drag on Linux and Windows.
-- [x] Spelling in text boxes on macOS: words that may be wrong are underlined, with suggestions on a right click
-- [ ] Spelling elsewhere. Linux and the web: the `spellbook` crate with SCOWL's dictionaries for British and American English, about 190 KB each
-  and free to use. The web fetches one with the first text box. Windows: its own `ISpellChecker`, which needs no dictionary.
-- [x] v0.1.2 with everything above, and new screenshots in `docs`
-- [ ] New screenshots on the website too, as the toolbar changed
+- [ ] Printing on Windows, which only shows a message there
+- [ ] Spelling in text boxes outside of macOS. Linux and the web: the `spellbook` crate with SCOWL's dictionaries for British and American
+  English, about 190 KB each and free to use. The web fetches one with the first text box. Windows: its own `ISpellChecker`, which needs
+  no dictionary.
+- [ ] Editing the text of a page: a double click with the Move tool, then typing. The text is found already. The hard part is letters that
+  the font in the file does not have, for which a similar font has to come in.
+- [ ] After a crash, offering the changes that were not saved
+- [ ] Making a file smaller: large pictures with fewer pixels, and leaving out what nothing uses any more. It says how much smaller first.
+- [ ] Giving a file a password, changing it, and taking it off
+- [ ] Blacking out text and pictures so that they are really gone: from the page, the text for searching, comments, the title and earlier
+  versions in the file. Needs a test that looks for the words in the saved bytes, as a mistake would show what somebody meant to hide.
+
+Smaller ones, in no order:
+
+- [ ] A list of comments in the sidebar, with the answers to them. Answers do not show at all so far.
+- [ ] Page numbers, headers, footers and watermarks for all pages or some
+- [ ] Cropping pages, such as the edges of a scan
+- [ ] The files opened last, on the empty window and in the File menu
+- [ ] Adding, changing and removing bookmarks and links
+- [ ] Saving pages as pictures
+
+Around the app:
+
 - [ ] Signing the installers: SignPath for Windows and an Apple developer account, both of which need the owner of the project
-- [ ] Rename the local folder to `pdfrond`, where it still has its old name
+- [ ] A release makes the installer for Apple's own chips on an Intel Mac if GitHub has no other free. Written, and being tried.
+
+Large ones, not for now: making forms to fill in, comparing two PDFs, saving as Word, and measuring. Nothing with accounts, a cloud or
+AI, as everything stays on the user's computer.
 
 ### Plan: signatures
 
