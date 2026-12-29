@@ -19,8 +19,8 @@ It has to be safe to rely on:
 
 What people open Acrobat for:
 
-- [ ] Editing the text of a page: a double click with the Move tool, then typing. The text is found already. The hard part is letters that
-  the font in the file does not have, for which a similar font has to come in.
+- [x] Editing the text of a page: a double click with the Move tool, then typing. Paragraphs wrap again, and letters that the font in the
+  file does not have come from a similar one. Not for text from right to left, vertical text or fonts that do not say what their letters are.
 - [x] A list of comments in the sidebar, with replies, and comments can be resolved. To be tried with Acrobat, both ways.
 - [x] Giving a file a password, changing it, and taking it off. Preview on macOS does not open files whose password has accented
   letters, though the file is right and other parts of macOS do.

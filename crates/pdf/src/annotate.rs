@@ -670,11 +670,15 @@ impl<'a> Edit<'a> {
                 Mark::Highlight => {
                     let _ = writeln!(
                         content,
-                        "{:.3} {:.3} m {:.3} {:.3} l {:.3} {:.3} l {:.3} {:.3} l h f",
+                        "{:.3} {:.3} m {:.3} {:.3} l {:.3} {:.3} l {:.3} {:.3} l h",
                         tl.0, tl.1, tr.0, tr.1, br.0, br.1, bl.0, bl.1
                     );
                 }
             }
+        }
+        if mark == Mark::Highlight {
+            // All at once, as it would be darker where two of them overlap.
+            content.push_str("f\n");
         }
         let rect = bounds(quads.iter().flatten().copied());
         annotation.0.insert("QuadPoints".into(), numbers(quads.iter().flatten().flat_map(|p| [p.0, p.1])));
@@ -1767,6 +1771,19 @@ impl Document {
             }
             _ => return Err(Error("it can't be changed like this".into())),
         }
+        edit.put(Some(id), a);
+        Ok(edit.done())
+    }
+
+    /// A version in which a highlight or the like is on other parts of the page, as its text moved. `turn` is which way that runs.
+    pub(crate) fn remark(&self, page: usize, id: usize, parts: &[[f32; 4]], turn: u8) -> Result<Document, Error> {
+        let mut edit = Edit::new(self, page)?;
+        let missing = || Error("it is not there any more".into());
+        let object = self.file.resolve(edit.annotations.get(id).ok_or_else(missing)?);
+        let mut a = object.dict().ok_or_else(missing)?.clone();
+        let now = self.annotation(edit.page, id, &a).ok_or_else(missing)?;
+        let Kind::Mark(mark) = now.kind else { return Err(missing()) };
+        edit.mark(&mut a, mark, parts, turn, now.color);
         edit.put(Some(id), a);
         Ok(edit.done())
     }

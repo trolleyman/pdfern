@@ -269,6 +269,8 @@ pub(super) enum Kept {
     Marks(Mark, Vec<[f32; 4]>, u8, Ink),
     Text(TextLook, String),
     Float(float::Float),
+    /// Part of the page, in pixels at a scale.
+    Part(Arc<RenderImage>, [u32; 4], f32),
 }
 
 /// Text that was being typed when the document was saved.
@@ -665,6 +667,7 @@ impl Viewer {
     pub(super) fn complete_markup(&mut self, cx: &mut Context<Self>) {
         self.keep_typed(cx);
         self.markup.action = None;
+        self.finish_text(cx);
         self.finish_strokes(cx);
         self.finish_editing(cx);
         self.settle(cx);
@@ -678,7 +681,7 @@ impl Viewer {
 
     /// Whether something is being typed or drawn that is not in the document yet.
     pub(super) fn has_unfinished(&self, cx: &App) -> bool {
-        if self.typed_title(cx).is_some() || self.is_typing_setting() || self.is_answering(cx) {
+        if self.typed_title(cx).is_some() || self.is_typing_setting() || self.is_answering(cx) || self.has_typed_over() {
             return true;
         }
         if let Some(draft) = &self.markup.draft {
@@ -690,6 +693,7 @@ impl Viewer {
 
     /// Like `complete_markup`, and returns how to go on typing afterwards.
     pub(super) fn pause_typing(&mut self, cx: &mut Context<Self>) -> Option<Typing> {
+        self.pause_text(cx);
         let field = self.markup.field.read(cx);
         let (text, selection) = (field.text().to_string(), field.selection());
         let (before, draft) = (self.markup.editing.clone(), self.markup.draft.clone());
@@ -713,6 +717,7 @@ impl Viewer {
     }
 
     pub(super) fn resume_typing(&mut self, typing: Option<Typing>, window: &mut Window, cx: &mut Context<Self>) {
+        self.resume_text(window, cx);
         let Some(Typing { editing, text, selection, draft, answer }) = typing else { return };
         if let Editing::Form(page, id) = editing {
             let Some(field) = self.form_field(page, id) else { return };
@@ -737,6 +742,9 @@ impl Viewer {
 
     /// Gives the focus back to the text box being typed in, or else to the pages.
     pub(super) fn refocus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focus_text(window, cx) {
+            return;
+        }
         let focus = if self.markup.draft.is_some() { self.markup.field.focus_handle(cx) } else { self.focus.clone() };
         focus.focus(window, cx);
     }
@@ -760,6 +768,7 @@ impl Viewer {
 
     /// Gives the focus back to the pages when nothing is being typed.
     pub(super) fn leave_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_text(window, cx);
         if self.markup.editing.is_none() && (self.markup.field.read(cx).is_focused(window) || self.comments.fields()[0].read(cx).is_focused(window)) {
             self.focus.focus(window, cx);
         }
@@ -769,6 +778,10 @@ impl Viewer {
     pub(super) fn leave_markup(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.form_menu.take().is_some() || self.close_page_menu() {
             cx.notify();
+            return true;
+        }
+        if self.finish_text(cx) {
+            self.focus.focus(window, cx);
             return true;
         }
         // While something is dragged, it goes back.
@@ -968,7 +981,7 @@ impl Viewer {
         let Some(draft) = &self.markup.draft else { return };
         let zoom = self.zoom;
         let rows = draft.rows.iter().map(|r| r.places.iter().map(|(i, x)| (*i, px(x * zoom))).collect()).collect();
-        let guide = Some(Arc::new(Placed { rows, row: px(draft.size * LINE * zoom) }));
+        let guide = Some(Arc::new(Placed { rows, row: px(draft.size * LINE * zoom), tops: vec![] }));
         self.markup.field.update(cx, |f, _| {
             if f.guide != guide {
                 f.guide = guide;
@@ -1332,6 +1345,9 @@ impl Viewer {
             self.maker_down(e, cx);
             return true;
         }
+        if self.text_down(e, window, cx) {
+            return true;
+        }
         let (page, x, y) = self.point_on_page(e.position);
         let at = self.local(e.position);
         let near = |p: Spot| (p.0 - at.0).hypot(p.1 - at.1) <= REACH;
@@ -1459,7 +1475,7 @@ impl Viewer {
             Some(Tool::Arrange) if added => self.arrange.leave(),
             Some(Tool::Arrange) => {
                 self.markup.chosen = None;
-                self.arrange_down(page, (x, y), e.click_count, cx);
+                self.arrange_down(page, (x, y), e.click_count, window, cx);
                 return true;
             }
             Some(Tool::Draw) if inside => {
@@ -1551,6 +1567,9 @@ impl Viewer {
     pub(super) fn markup_move(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_making_forms() {
             return self.maker_move(cx);
+        }
+        if self.text_drag(window, cx) {
+            return;
         }
         if self.is_arranging() && self.markup.action.is_none() {
             return self.arrange_move(cx);
@@ -1690,6 +1709,9 @@ impl Viewer {
     pub(super) fn markup_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_making_forms() {
             return self.maker_up(cx);
+        }
+        if self.text_up() {
+            return cx.notify();
         }
         if self.is_arranging() && self.markup.action.is_none() {
             return self.arrange_up(cx);
@@ -2039,7 +2061,11 @@ impl Viewer {
     }
 
     pub(super) fn retire_kept(&mut self, gone: Vec<(usize, u64, u8, Kept)>) {
-        self.retired.extend(gone.into_iter().flat_map(|k| if let Kept::Float(f) = k.3 { f.into_images().collect() } else { vec![] }));
+        self.retired.extend(gone.into_iter().flat_map(|k| match k.3 {
+            Kept::Float(f) => f.into_images().collect(),
+            Kept::Part(image, ..) => vec![image],
+            _ => vec![],
+        }));
     }
 
     pub(super) fn is_keeping(&self) -> bool {
@@ -2063,6 +2089,7 @@ impl Viewer {
                 });
                 div().absolute().size_full().children(bars).into_any_element()
             }
+            Kept::Part(image, area, scale) => self.draw_part(image, *area, *scale),
             Kept::Float(float) => div().absolute().size_full().overflow_hidden().children(float.draw(zoom, self.pixels)).children(float.draw_above(zoom, self.pixels)).into_any_element(),
             Kept::Text(look, text) => {
                 let line = div().w_full().map(|d| match look.align {
@@ -2364,6 +2391,9 @@ impl Viewer {
 
     /// Makes text bold, or else italic, or takes that away. For what is chosen, if there is something and nothing is said about it.
     pub(super) fn toggle_face(&mut self, chosen: Option<bool>, bold: bool, cx: &mut Context<Self>) {
+        if self.toggle_text_face(bold, cx) {
+            return;
+        }
         let text = self.markup.draft.is_some() || self.chosen().is_some_and(|(_, a)| a.kind == Kind::Text);
         if chosen.is_none() && !text && self.markup.tool != Some(Tool::Text) {
             return;
@@ -3113,7 +3143,7 @@ fn crop(shape: &Shape, (sx, sy): Spot, to: Spot) -> Shape {
 }
 
 /// Areas with four corners over a page.
-fn areas(corners: Vec<[Spot; 4]>, color: Hsla) -> AnyElement {
+pub(super) fn areas(corners: Vec<[Spot; 4]>, color: Hsla) -> AnyElement {
     canvas(
         |_, _, _| (),
         move |area, _, window, _| {

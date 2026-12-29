@@ -6,6 +6,7 @@ mod content;
 mod crypt;
 mod document;
 mod fields;
+mod edit_text;
 mod filter;
 mod find_fields;
 mod font;
@@ -24,6 +25,7 @@ mod scripts;
 mod shading;
 mod shrink;
 mod sign;
+mod stand_in;
 mod tables;
 mod words;
 
@@ -31,8 +33,9 @@ pub use annotate::{Annotation, Change, Face, Family, Figure, Kind, LINE, Mark, N
 pub use annotate::{Answer, Byline, Comment, State, Status, read_date};
 pub use content::{Item, ItemKind, Items, Rework};
 pub use fields::{FieldChange, FieldKind, FieldSetup};
+pub use edit_text::{Looks, Passage, PassageRow, Restyle};
 pub use forms::{Fill, FormField, Input};
-pub use font::{Script, SystemFont, Wanted, set_system_fonts};
+pub use font::{Script, SystemFont, Wanted, plain_name, set_named_fonts, set_system_fonts};
 pub use layer::Word;
 pub use links::{Bookmark, Link, Target};
 pub use shrink::{Level, Shrinker};

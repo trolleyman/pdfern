@@ -1,7 +1,7 @@
 //! Changing what a page itself draws: moving, resizing, turning and removing its text, pictures and shapes, and taking them to other pages.
 //! This rewrites only the operators involved, and leaves the rest of the page's content as it is.
 use crate::annotate::{Shape, apply, bounds, compressed};
-use crate::interpret::{self, Step, StepKind};
+use crate::interpret::{self, Shown, Step, StepKind};
 use crate::object::{Dict, Object, Stream};
 use crate::{Document, Error, TextChar, page_transform};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -65,8 +65,11 @@ impl Item {
 /// What a page draws, in the order of drawing.
 pub struct Items {
     pub list: Vec<Item>,
-    data: Vec<u8>,
-    steps: Vec<Step>,
+    pub(crate) data: Vec<u8>,
+    pub(crate) steps: Vec<Step>,
+    /// The glyphs of these operators, and the characters that they and what is within forms stand for.
+    pub(crate) shown: Vec<Shown>,
+    pub(crate) chars: Vec<TextChar>,
     /// Where each operator draws something.
     rects: BTreeMap<usize, [f32; 4]>,
 }
@@ -100,7 +103,7 @@ impl Piece {
     }
 }
 
-fn union(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+pub(crate) fn union(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
 }
 
@@ -207,7 +210,7 @@ fn within(ctm: Transform, effect: Transform) -> Option<Transform> {
     Some(ctm.invert()?.pre_concat(effect).pre_concat(ctm))
 }
 
-fn write_matrix(t: Transform) -> String {
+pub(crate) fn write_matrix(t: Transform) -> String {
     [t.sx, t.ky, t.kx, t.sy, t.tx, t.ty].map(|v| if v.abs() < 1e-7 { "0".to_string() } else { format!("{v:.7}") }).join(" ")
 }
 
@@ -215,13 +218,24 @@ impl Document {
     /// The text, pictures and shapes that the page itself draws. Those inside of a form are one picture with it.
     pub fn items(&self, index: usize) -> Result<Items, Error> {
         let page = self.page(index)?;
+        self.items_from(index, |run| run.trace(page))
+    }
+
+    /// The same for what a form draws, which is there because of an operator of what is around it.
+    pub(crate) fn items_of_form(&self, index: usize, around: &Items, step: usize, form: &Stream, outer: &Dict) -> Result<Items, Error> {
+        let StepKind::Picture { ctm, .. } = around.steps[step].kind else { return Err(refused()) };
+        self.items_from(index, |run| run.trace_form(form, ctm, outer))
+    }
+
+    fn items_from(&self, index: usize, trace: impl FnOnce(&mut interpret::Interpreter) -> Vec<u8>) -> Result<Items, Error> {
+        let page = self.page(index)?;
         let (w, h) = self.page_size(index);
         let size = (w.ceil() as u32, h.ceil() as u32);
         let mut run = interpret::Interpreter::new(&self.file, &self.cache, size, page_transform(page, 1.0));
         run.text = Some(vec![]);
         run.steps = Some(vec![]);
-        let data = run.trace(page);
-        let (chars, steps) = (run.text.unwrap_or_default(), run.steps.unwrap_or_default());
+        let data = trace(&mut run);
+        let (chars, steps, shown) = (run.text.unwrap_or_default(), run.steps.unwrap_or_default(), run.shown);
 
         let mut pieces = vec![];
         let mut list = vec![];
@@ -316,7 +330,7 @@ impl Document {
             list.push(Item { kind: ItemKind::Text, rect, shape: Shape::new(rect), text, lines, outline: Default::default() });
         }
         list.extend(shapes.into_iter().map(|s| s.1));
-        Ok(Items { list, data, steps, rects })
+        Ok(Items { list, data, steps, rects, shown, chars })
     }
 
     /// Whether a page is a picture of text rather than text: a scan, which nobody has recognised yet.
@@ -411,7 +425,7 @@ impl Document {
     }
 }
 
-fn refused() -> Error {
+pub(crate) fn refused() -> Error {
     Error("it is stored in a way that can't be edited".into())
 }
 
@@ -511,6 +525,17 @@ fn kind_of(op: &[u8]) -> Option<&'static str> {
 }
 
 impl Items {
+    /// Whether text that is not drawn is at a point, like the words of a scan.
+    pub(crate) fn is_unseen_at(&self, (x, y): (f32, f32)) -> bool {
+        self.steps.iter().any(|s| match &s.kind {
+            StepKind::Show { chars, mode: 3, .. } => {
+                let at = |c: &TextChar| x >= c.x && x <= c.x + c.width && y >= c.y && y <= c.y + c.height;
+                self.chars.get(chars.clone()).unwrap_or_default().iter().any(at)
+            }
+            _ => false,
+        })
+    }
+
     /// The same operators in what is on the page after they were changed, and where they draw now.
     pub fn follow(&self, chosen: &[usize], new: &Items) -> Option<(Vec<usize>, [f32; 4])> {
         // Changing them neither adds nor removes any, nor does it change their order.
