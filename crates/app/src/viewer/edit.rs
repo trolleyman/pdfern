@@ -166,6 +166,7 @@ impl Viewer {
     /// Shows an older or newer version, and what is different in it.
     fn go_to_version(&mut self, new: Arc<Document>, cx: &mut Context<Self>) -> Option<Arc<Document>> {
         self.arrange_release();
+        self.group.clear();
         self.forget_kept();
         let old = self.show_version(new.clone(), false, cx)?;
         let came = new.pages_from(&old);
@@ -203,6 +204,7 @@ impl Viewer {
         let mut tops: Vec<f32> = vec![];
         if came.len() != old.page_count() || came.iter().enumerate().any(|(i, was)| *was != Some(i)) {
             self.drop_float();
+            self.group.clear();
             tops = (0..=old.page_count()).map(|p| self.thumb_top(p)).collect();
             self.renumber(&came);
             self.forget_kept();

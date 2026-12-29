@@ -36,6 +36,30 @@ pub enum Kind {
 pub enum Figure {
     Box,
     Oval,
+    Triangle,
+    /// From the middle of the left side of its shape to that of the right one, as is the next.
+    Line,
+    Arrow,
+}
+
+impl Figure {
+    /// Whether it goes from one point to another, rather than around something.
+    pub fn is_line(self) -> bool {
+        matches!(self, Figure::Line | Figure::Arrow)
+    }
+
+    /// How long the head of an arrow is, for the width of its line.
+    fn head(width: f32) -> f32 {
+        4.0 * width + 4.0
+    }
+
+    /// The shape of a line between two points.
+    pub fn between(self, a: (f32, f32), b: (f32, f32), width: f32) -> Shape {
+        let high = if self == Figure::Arrow { Figure::head(width) * 0.9 } else { width }.max(1.0);
+        let angle = (b.1 - a.1).atan2(b.0 - a.0).to_degrees();
+        let size = ((b.0 - a.0).hypot(b.1 - a.1).max(0.1), high);
+        Shape { center: ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0), size, angle: angle.rem_euclid(360.0), ..Shape::new([0.0; 4]) }
+    }
 }
 
 /// Where something is that can be turned.
@@ -134,10 +158,18 @@ impl Annotation {
             Kind::Figure(figure) => {
                 let (px, py) = self.shape.to_local((x, y));
                 let (w, h) = (self.shape.size.0 / 2.0, self.shape.size.1 / 2.0);
+                if figure.is_line() {
+                    return px.abs() <= w + 3.0 && py.abs() <= (self.width / 2.0).max(1.0) + 4.0;
+                }
                 // How far inside of the edge, about.
                 let deep = match figure {
-                    Figure::Box => (w - px.abs()).min(h - py.abs()),
+                    Figure::Triangle => {
+                        // Below both of its sloping sides, and above the lowest one.
+                        let slope = (w * (py + h) / (2.0 * h.max(0.01)) - px.abs()) * h / w.hypot(2.0 * h).max(0.01) * 2.0;
+                        slope.min(h - py)
+                    }
                     Figure::Oval => (1.0 - (px / w.max(0.01)).hypot(py / h.max(0.01))) * w.min(h),
+                    _ => (w - px.abs()).min(h - py.abs()),
                 };
                 // Without a filling, what is inside of it can be reached.
                 deep >= -3.0 && (self.fill.is_some() || deep <= self.width + 3.0)
@@ -816,15 +848,27 @@ impl<'a> Edit<'a> {
 
     fn figure(&mut self, annotation: &mut Dict, figure: Figure, shape: Shape, look: FigureLook) {
         let FigureLook { width, color, fill, round } = look;
+        if figure.is_line() {
+            return self.line(annotation, figure, shape, look);
+        }
         let (w, h) = shape.size;
         // The line is inside of the shape, so that the shape is all there is of it.
         let path = |inset: f32| {
             let (w, h) = ((w - 2.0 * inset).max(0.0), (h - 2.0 * inset).max(0.0));
             let (rx, ry) = match figure {
                 Figure::Oval => (w / 2.0, h / 2.0),
-                Figure::Box => [(round - inset).max(0.0).min(w / 2.0).min(h / 2.0); 2].into(),
+                _ => [(round - inset).max(0.0).min(w / 2.0).min(h / 2.0); 2].into(),
             };
             let (l, b, r, t) = (inset, inset, inset + w, inset + h);
+            if figure == Figure::Triangle {
+                // Its sides come closer by the same everywhere, for which the sharp corners move further.
+                let (half, high) = (shape.size.0 / 2.0, shape.size.1);
+                let side = half.hypot(high);
+                let up = inset * side / half.max(0.01);
+                let along = inset * (side + half) / high.max(0.01);
+                let (top, left, right) = (high - up, along, shape.size.0 - along);
+                return format!("{half:.3} {:.3} m {right:.3} {b:.3} l {left:.3} {b:.3} l h ", top.max(b));
+            }
             if rx <= 0.0 || ry <= 0.0 {
                 return format!("{l:.3} {b:.3} {w:.3} {h:.3} re ");
             }
@@ -857,6 +901,36 @@ impl<'a> Edit<'a> {
         for key in ["RD", "BE", "Border"] {
             annotation.0.remove(key);
         }
+        if figure == Figure::Triangle {
+            let corners = [(0.0, -h / 2.0), (w / 2.0, h / 2.0), (-w / 2.0, h / 2.0)].map(|p| self.to_page(shape.to_page(p)));
+            annotation.0.insert("Vertices".into(), numbers(corners.iter().flat_map(|p| [p.0, p.1])));
+            annotation.0.insert("PdfrondFigure".into(), name("Triangle"));
+        }
+        self.draw_box(annotation, &content, Dict::default(), &shape, vec![]);
+    }
+
+    fn line(&mut self, annotation: &mut Dict, figure: Figure, shape: Shape, look: FigureLook) {
+        let width = look.width.max(0.25);
+        let half = shape.size.0 / 2.0;
+        let ends = [(-half, 0.0), (half, 0.0)].map(|p| shape.to_page(p));
+        // As high as the line needs now.
+        let shape = figure.between(ends[0], ends[1], width);
+        let (long, middle) = (shape.size.0, shape.size.1 / 2.0);
+        let [r, g, b] = fraction(look.color);
+        let mut content = format!("{r:.3} {g:.3} {b:.3} RG {r:.3} {g:.3} {b:.3} rg {width:.3} w ");
+        let head = Figure::head(width).min(long);
+        let to = if figure == Figure::Arrow { long - head * 0.8 } else { long };
+        let _ = writeln!(content, "0 {middle:.3} m {to:.3} {middle:.3} l S");
+        if figure == Figure::Arrow {
+            let (back, wing) = (long - head, head * 0.45);
+            let _ = writeln!(content, "{long:.3} {middle:.3} m {back:.3} {:.3} l {back:.3} {:.3} l h f", middle + wing, middle - wing);
+        }
+        let ends = ends.map(|p| self.to_page(p));
+        annotation.0.insert("L".into(), numbers(ends.iter().flat_map(|p| [p.0, p.1])));
+        let end = if figure == Figure::Arrow { "ClosedArrow" } else { "None" };
+        annotation.0.insert("LE".into(), Object::Array(vec![name("None"), name(end)].into()));
+        annotation.0.insert("C".into(), numbers(fraction(look.color)));
+        annotation.0.insert("BS".into(), Object::Dict(Arc::new(dict([("W", Object::Real(width as f64))]))));
         self.draw_box(annotation, &content, Dict::default(), &shape, vec![]);
     }
 
@@ -1313,6 +1387,14 @@ impl Document {
             "Stamp" if form.is_some() => Kind::Picture,
             "Square" => Kind::Figure(Figure::Box),
             "Circle" => Kind::Figure(Figure::Oval),
+            "Polygon" if self.file.get(a, "PdfrondFigure").name() == Some("Triangle") => Kind::Figure(Figure::Triangle),
+            // Other ends would be lost by changing them.
+            "Line" => match self.file.get(a, "LE").array().map(|e| e.iter().map(|e| self.file.resolve(e)).collect::<Vec<_>>()).as_deref() {
+                None => Kind::Figure(Figure::Line),
+                Some([a, b]) if (a.name(), b.name()) == (Some("None"), Some("None")) => Kind::Figure(Figure::Line),
+                Some([a, b]) if (a.name(), b.name()) == (Some("None"), Some("ClosedArrow")) => Kind::Figure(Figure::Arrow),
+                _ => Kind::Other,
+            },
             _ => Kind::Other,
         };
         let mut rect = displayed(page, &self.file.numbers(a.raw("Rect")))?;
@@ -1335,19 +1417,26 @@ impl Document {
             [r, g, b] => [r, g, b].map(|v| (v * 255.0).round() as u8),
             _ => [0; 3],
         };
+        let width = if matches!(kind, Kind::Drawing | Kind::Figure(_)) { self.strokes(page, a).1 } else { 0.0 };
+        let line = if let Kind::Figure(figure) = kind { Some(figure).filter(|f| f.is_line()) } else { None };
+        let line = line.and_then(|figure| {
+            let [x, y, u, v] = self.numbers::<4>(a, "L")?;
+            let [from, to] = [(x, y), (u, v)].map(|p| apply(page_transform(page, 1.0), p));
+            Some(figure.between(from, to, width))
+        });
         Some(Annotation {
             id,
             kind,
             rect,
             parts: parts.collect(),
             // A drawing only grows and shrinks, and its form says nothing about how it is turned.
-            shape: form.filter(|_| kind != Kind::Drawing).and_then(|f| self.shape(page, &f.dict, rect)).unwrap_or(Shape::new(rect)),
+            shape: line.or_else(|| form.filter(|_| kind != Kind::Drawing).and_then(|f| self.shape(page, &f.dict, rect))).unwrap_or(Shape::new(rect)),
             faces: if kind == Kind::Text { self.faces(a, &text("Contents")) } else { vec![] },
             text: text("Contents"),
             author: text("T"),
             color,
             text_size,
-            width: if matches!(kind, Kind::Drawing | Kind::Figure(_)) { self.strokes(page, a).1 } else { 0.0 },
+            width,
             fill: match &self.file.numbers(a.raw("IC"))[..] {
                 [r, g, b] if matches!(kind, Kind::Figure(_)) => Some([r, g, b].map(|v| (v * 255.0).round() as u8)),
                 _ => None,
@@ -1456,7 +1545,13 @@ impl Document {
                 if !shape.is_valid() || !(0.0..1000.0).contains(&width) || !(0.0..1e5).contains(&round) {
                     return Err(invalid());
                 }
-                let mut a = edit.base(if figure == Figure::Box { "Square" } else { "Circle" }, color);
+                let subtype = match figure {
+                    Figure::Box => "Square",
+                    Figure::Oval => "Circle",
+                    Figure::Triangle => "Polygon",
+                    Figure::Line | Figure::Arrow => "Line",
+                };
+                let mut a = edit.base(subtype, color);
                 edit.figure(&mut a, figure, shape, FigureLook { width, color, fill, round });
                 a
             }
@@ -1669,6 +1764,31 @@ impl Document {
             gone.extend::<Vec<Object>>(more);
         }
         Ok(edit.done())
+    }
+
+    /// A version without several things on a page, nor what belongs to them.
+    pub fn remove_several(&self, page: usize, ids: &[usize]) -> Result<Document, Error> {
+        let numbers = |d: &Document| -> Result<Vec<Option<u32>>, Error> {
+            let list = Edit::new(d, page)?.annotations;
+            Ok(list.iter().map(|a| if let Object::Ref(n, _) = a { Some(*n) } else { None }).collect())
+        };
+        let all = numbers(self)?;
+        let mut ids = ids.to_vec();
+        // The last first, as that changes the places of the others least.
+        ids.sort_by(|a, b| b.cmp(a));
+        let mut new: Option<Document> = None;
+        for id in ids {
+            let now = new.as_ref().unwrap_or(self);
+            // It can be gone already, with something that it belonged to.
+            let place = match all.get(id).copied().flatten() {
+                Some(number) => numbers(now)?.iter().position(|n| *n == Some(number)),
+                None => Some(id),
+            };
+            if let Some(place) = place {
+                new = Some(now.remove_annotation(page, place)?);
+            }
+        }
+        new.ok_or(Error("they are not there any more".into()))
     }
 
     /// A version without anything that was added to its pages, and how many things that were. Links, form fields and attached
@@ -1996,6 +2116,32 @@ mod tests {
     }
 
     #[test]
+    fn lines_arrows_and_triangles() {
+        let white = [255; 3];
+        for (turned, figure) in [(0, Figure::Line), (90, Figure::Line), (0, Figure::Arrow), (180, Figure::Arrow)] {
+            let shape = figure.between((40.0, 30.0), (120.0, 90.0), 4.0);
+            let new = New::Figure { figure, shape, width: 4.0, color: RED, fill: None, round: 0.0 };
+            let (page, id) = blank(turned).annotate(0, new).unwrap();
+            let page = Document::open(page.save()).unwrap();
+            let a = page.annotations(0).remove(id);
+            assert_eq!((a.kind, a.width), (Kind::Figure(figure), 4.0), "{turned}");
+            assert!((a.shape.angle - shape.angle).abs() < 0.1 && (a.shape.size.0 - 100.0).abs() < 0.1, "{:?}", a.shape);
+            assert_eq!([pixel(&page, 80.0, 60.0), pixel(&page, 80.0, 40.0)], [RED, white]);
+            assert!(a.contains((80.0, 60.0)) && !a.contains((80.0, 40.0)));
+            // Only an arrow is that wide close to its end.
+            let beside = pixel(&page, 111.0, 75.0) != white;
+            assert_eq!(beside, figure == Figure::Arrow, "{turned}");
+        }
+        let shape = Shape { center: (100.0, 50.0), size: (80.0, 60.0), ..Shape::new([0.0; 4]) };
+        let new = New::Figure { figure: Figure::Triangle, shape, width: 2.0, color: RED, fill: Some([0, 0, 255]), round: 0.0 };
+        let (page, id) = blank(0).annotate(0, new).unwrap();
+        assert_eq!([pixel(&page, 100.0, 60.0), pixel(&page, 100.0, 79.0), pixel(&page, 64.0, 25.0)], [[0, 0, 255], RED, white]);
+        let a = page.annotations(0).remove(id);
+        assert_eq!(a.kind, Kind::Figure(Figure::Triangle));
+        assert!(a.contains((100.0, 60.0)) && !a.contains((66.0, 25.0)));
+    }
+
+    #[test]
     fn order_of_what_lies_on_top() {
         let blue = [0, 0, 255];
         let across = |y: f32| [vec![(20.0, y), (100.0, y)]];
@@ -2061,6 +2207,8 @@ mod tests {
         assert!(empty.remove_annotations().is_err());
         let (page, _) = empty.annotate(0, New::Text { shape, text: "one", faces: &[], size: 10.0, color: RED }).unwrap();
         let (page, _) = page.annotate(0, New::Comment { at: (50.0, 60.0), text: "two", color: RED }).unwrap();
+        assert_eq!(page.remove_several(0, &[0, 1]).unwrap().annotations(0).len(), 0);
+        assert_eq!(page.remove_several(0, &[0]).unwrap().annotations(0)[0].text, "two");
         let (cleared, count) = page.remove_annotations().unwrap();
         assert_eq!((count, cleared.annotations(0).len(), page.annotations(0).len()), (2, 0, 2));
         assert!(Document::open(cleared.save()).unwrap().annotations(0).is_empty());

@@ -38,6 +38,8 @@ pub(super) enum Tool {
     Text,
     Draw,
     Figure(Figure),
+    /// Choosing things with a rectangle.
+    Select,
     /// Moving what is part of the page.
     Arrange,
     /// Dragging the place of a certificate signature.
@@ -372,6 +374,16 @@ impl Markup {
         self.tool = Some(tool);
     }
 
+    /// Lets go of what is chosen, and says what that was.
+    pub(super) fn take_chosen(&mut self) -> Option<(usize, usize)> {
+        self.editing = None;
+        self.chosen.take()
+    }
+
+    pub(super) fn choose(&mut self, one: (usize, usize)) {
+        self.chosen = Some(one);
+    }
+
     pub(super) fn field(&self) -> &Entity<Field> {
         &self.field
     }
@@ -468,7 +480,7 @@ impl Viewer {
         };
     }
 
-    fn annotations(&mut self, page: usize) -> Arc<Vec<Annotation>> {
+    pub(super) fn annotations(&mut self, page: usize) -> Arc<Vec<Annotation>> {
         let Some(document) = &self.document else { return Default::default() };
         self.markup.known.entry(page).or_insert_with(|| document.annotations(page).into()).clone()
     }
@@ -599,6 +611,7 @@ impl Viewer {
     /// Adds what is being typed or drawn to the page, and lets go of everything.
     pub(super) fn finish_markup(&mut self, cx: &mut Context<Self>) {
         self.complete_markup(cx);
+        self.group.clear();
         self.markup.chosen = None;
         self.markup.cropping = false;
         self.markup.picker = None;
@@ -724,6 +737,13 @@ impl Viewer {
         if self.put_back(cx) {
             return true;
         }
+        if self.group.clear() {
+            // Things that were being moved go back.
+            self.abandon(cx);
+            self.drag = None;
+            cx.notify();
+            return true;
+        }
         if std::mem::take(&mut self.markup.stacking) {
             cx.notify();
             return true;
@@ -754,7 +774,7 @@ impl Viewer {
     }
 
     pub(super) fn remove_chosen(&mut self, cx: &mut Context<Self>) {
-        if self.arrange_remove(cx) {
+        if self.arrange_remove(cx) || self.remove_group(cx) {
             return;
         }
         if matches!(self.markup.editing, Some(Editing::Text(..) | Editing::NewText(..) | Editing::NewComment(..) | Editing::Form(..))) {
@@ -1126,6 +1146,7 @@ impl Viewer {
         match a.kind {
             _ if a.locked => &[],
             Kind::Picture if self.markup.cropping => &ALL,
+            Kind::Figure(f) if f.is_line() => &[(-1.0, 0.0), (1.0, 0.0)],
             Kind::Figure(_) => &ALL,
             Kind::Picture | Kind::Drawing => &CORNERS,
             Kind::Text => &[(-1.0, 0.0), (1.0, 0.0)],
@@ -1134,7 +1155,13 @@ impl Viewer {
     }
 
     fn can_turn(&self, a: &Annotation) -> bool {
-        matches!(a.kind, Kind::Picture | Kind::Text | Kind::Figure(_)) && !a.locked && !self.markup.cropping
+        let turns = match a.kind {
+            // Its ends can go anywhere.
+            Kind::Figure(f) => !f.is_line(),
+            Kind::Picture | Kind::Text => true,
+            _ => false,
+        };
+        turns && !a.locked && !self.markup.cropping
     }
 
     fn handle_place(a: &Annotation, (sx, sy): Spot) -> Spot {
@@ -1222,6 +1249,9 @@ impl Viewer {
                 self.markup.action = Some(Action::Move(self.mouse_on(page), a));
                 self.refocus(window, cx);
             }
+            return true;
+        }
+        if self.markup.editing.is_none() && self.group_down(e, page, (x, y), cx) {
             return true;
         }
         self.form_menu = None;
@@ -1313,6 +1343,7 @@ impl Viewer {
                 return true;
             }
             Some(Tool::Comment) if inside => {}
+            Some(Tool::Select) => {}
             Some(_) => return true,
             None => {}
         }
@@ -1393,6 +1424,9 @@ impl Viewer {
         if self.is_certifying() {
             return cx.notify();
         }
+        if self.group_move(cx) {
+            return;
+        }
         self.markup.shift = window.modifiers().shift;
         let (page, x, y) = self.point_on_page(self.mouse);
         match &mut self.markup.action {
@@ -1455,6 +1489,11 @@ impl Viewer {
                 Change::Shape(Shape { angle: turned_to(&a.shape, p), ..a.shape })
             }
             Some(Action::Resize(side, a)) if self.markup.cropping => Change::Shape(crop(&a.shape, *side, p)),
+            Some(Action::Resize(side, Annotation { kind: Kind::Figure(figure), shape, width, .. })) if figure.is_line() => {
+                let other = shape.to_page((-side.0 * shape.size.0 / 2.0, 0.0));
+                let end = if window.modifiers().shift { straight(other, p) } else { p };
+                Change::Shape(if side.0 > 0.0 { figure.between(other, end, *width) } else { figure.between(end, other, *width) })
+            }
             Some(Action::Resize(side, a)) => {
                 // Figures only keep their ratio with Shift.
                 let keeps = if let Kind::Figure(_) = a.kind { window.modifiers().shift && side.0 * side.1 != 0.0 } else { a.kind != Kind::Text };
@@ -1516,6 +1555,9 @@ impl Viewer {
         if self.is_certifying() {
             return self.certify_up(window, cx);
         }
+        if self.group_up(cx) {
+            return;
+        }
         match self.markup.action.take() {
             Some(Action::Mark(mark)) => {
                 let before = self.document.clone();
@@ -1553,13 +1595,19 @@ impl Viewer {
                 self.start_draft(page, None, now, window, cx);
             }
             Some(Action::Figure(page, from, figure)) => {
+                let (width, color, fill, round) = (self.markup.edge, self.markup.strong, self.markup.inside, self.markup.round);
                 let rect = self.dragged_rect(page, from, window.modifiers().shift);
                 let small = (rect[2] - rect[0]).max(rect[3] - rect[1]) * self.zoom < 5.0;
                 let (w, h) = self.sizes[page];
                 // A click makes one of a usual size.
                 let rect = if small { [from.0, from.1, (from.0 + 120.0).min(w), (from.1 + 80.0).min(h)] } else { rect };
-                let shape = Shape::new(rect);
-                let (width, color, fill, round) = (self.markup.edge, self.markup.strong, self.markup.inside, self.markup.round);
+                let shape = if !figure.is_line() {
+                    Shape::new(rect)
+                } else if small {
+                    figure.between(from, ((from.0 + 120.0).min(w), from.1), width)
+                } else {
+                    figure.between(from, self.dragged_end(page, from, window.modifiers().shift), width)
+                };
                 let new = New::Figure { figure, shape, width, color, fill, round };
                 self.markup.chosen = self.add(page, new, self.markup.strong_opacity, cx).map(|id| (page, id));
             }
@@ -1604,8 +1652,15 @@ impl Viewer {
     }
 
     /// The shape of the mouse over a place, if it is for marking up.
+    /// Where a line that is dragged out ends, in one of eight directions if wanted.
+    fn dragged_end(&self, page: usize, from: Spot, straight_only: bool) -> Spot {
+        let ((x, y), (w, h)) = (self.mouse_on(page), self.sizes[page]);
+        let end = (x.clamp(0.0, w), y.clamp(0.0, h));
+        if straight_only { straight(from, end) } else { end }
+    }
+
     /// What was dragged out on a page, with equal sides if wanted.
-    fn dragged_rect(&self, page: usize, from: Spot, even: bool) -> [f32; 4] {
+    pub(super) fn dragged_rect(&self, page: usize, from: Spot, even: bool) -> [f32; 4] {
         let ((x, y), (w, h)) = (self.mouse_on(page), self.sizes[page]);
         let (mut x, mut y) = (x.clamp(0.0, w), y.clamp(0.0, h));
         if even {
@@ -1630,8 +1685,8 @@ impl Viewer {
                 return Some(if draws { CursorStyle::Crosshair } else { CursorStyle::IBeam });
             }
             Some(Tool::Arrange) => return Some(self.arrange_cursor()),
+            Some(Tool::Select) | None => {}
             Some(_) => return Some(CursorStyle::Crosshair),
-            None => {}
         }
         let at = self.local(self.mouse);
         let near = |p: Spot| (p.0 - at.0).hypot(p.1 - at.1) <= REACH;
@@ -1656,6 +1711,9 @@ impl Viewer {
         let (page, x, y) = self.point_on_page(self.mouse);
         let list = self.annotations(page);
         let Some(a) = list.iter().rev().find(|a| a.contains((x, y))) else {
+            if self.markup.tool == Some(Tool::Select) {
+                return Some(CursorStyle::Crosshair);
+            }
             let fields = self.form_fields(page);
             let field = fields.iter().rev().find(|f| !f.read_only && super::forms::holds(f, (x, y)))?;
             let typed = matches!(field.input, pdfrond_pdf::Input::Text { .. });
@@ -1700,7 +1758,9 @@ impl Viewer {
             && on == page
         {
             let rect = self.dragged_rect(page, from, self.markup.shift);
-            let outline: Vec<Spot> = outline(figure, rect, self.markup.round).into_iter().map(|p| (p.0 * zoom, p.1 * zoom)).collect();
+            let end = self.dragged_end(page, from, self.markup.shift);
+            let points = if figure.is_line() { vec![from, end] } else { outline(figure, rect, self.markup.round) };
+            let outline: Vec<Spot> = points.into_iter().map(|p| (p.0 * zoom, p.1 * zoom)).collect();
             let ink = color(self.markup.strong).opacity(self.markup.strong_opacity);
             out.push(lines(move |at| vec![outline.iter().map(|p| at(*p)).collect()], self.markup.edge.max(0.5) * zoom, ink));
         }
@@ -1909,7 +1969,12 @@ impl Viewer {
 
     /// Whether the colours are for the inside of a figure now.
     fn colors_inside(&mut self, chosen: bool) -> bool {
-        let figure = if chosen { self.chosen().is_some_and(|(_, a)| matches!(a.kind, Kind::Figure(_))) } else { matches!(self.markup.tool, Some(Tool::Figure(_))) };
+        let around = |f: Figure| !f.is_line();
+        let figure = if chosen {
+            self.chosen().is_some_and(|(_, a)| matches!(a.kind, Kind::Figure(f) if around(f)))
+        } else {
+            matches!(self.markup.tool, Some(Tool::Figure(f)) if around(f))
+        };
         figure && self.markup.for_inside
     }
 
@@ -1929,6 +1994,9 @@ impl Viewer {
 
     fn set_color(&mut self, chosen: bool, c: Rgb, trying: bool, cx: &mut Context<Self>) {
         cx.notify();
+        if chosen && !self.group.is_empty() {
+            return self.change_group_look(|| Change::Color(c), trying, cx);
+        }
         if self.colors_inside(chosen) {
             return self.set_inside(chosen, Some(c), trying, cx);
         }
@@ -1970,7 +2038,7 @@ impl Viewer {
     }
 
     /// Shows a change, which goes on if it is still being tried out.
-    fn show_change(&mut self, new: Result<Document, pdfrond_pdf::Error>, trying: bool, cx: &mut Context<Self>) {
+    pub(super) fn show_change(&mut self, new: Result<Document, pdfrond_pdf::Error>, trying: bool, cx: &mut Context<Self>) {
         match new {
             Ok(new) if trying => self.preview(new, cx),
             Ok(new) => self.edit(new, cx),
@@ -1991,12 +2059,18 @@ impl Viewer {
             draft.opacity = v;
             return self.redraft(cx);
         }
+        if !self.group.is_empty() {
+            return self.change_group_look(|| Change::Opacity(v), trying, cx);
+        }
         let Some((page, a)) = self.chosen() else { return };
         let changed = self.base().map(|b| b.change_annotation(page, a.id, Change::Opacity(v)));
         changed.into_iter().for_each(|new| self.show_change(new, trying, cx));
     }
 
     pub(super) fn opacity_now(&mut self, chosen: bool) -> f32 {
+        if chosen && !self.group.is_empty() {
+            return self.group_opacity();
+        }
         if chosen {
             return self.chosen().map_or(1.0, |(_, a)| a.opacity);
         }
@@ -2005,6 +2079,9 @@ impl Viewer {
 
     /// The colour that a bar shows.
     pub(super) fn color_now(&mut self, chosen: bool) -> Option<Rgb> {
+        if chosen && !self.group.is_empty() {
+            return self.group_color();
+        }
         if self.colors_inside(chosen) {
             let inside = if chosen { self.chosen().and_then(|(_, a)| a.fill) } else { self.markup.inside };
             return Some(inside.unwrap_or([255; 3]));
@@ -2179,25 +2256,32 @@ impl Viewer {
         Some(none.tooltip(crate::style::tip("Nothing inside".into())).on_click(cx.listener(move |this, _, _, cx| this.set_inside(chosen, None, false, cx))))
     }
 
-    /// Which figure, what its colours are for, and how round its corners are.
+    /// The figures to choose from, which stay there as long as the tool is in use.
+    fn figures(&self, now: Figure, t: Theme, cx: &mut Context<Self>) -> Div {
+        let one = |icon: &'static str, tip: &'static str, which: Figure| {
+            let look = if now == which { Look::On } else { Look::Normal };
+            icon_button(icon, tip, look, t).on_click(cx.listener(move |this, _, _, cx| {
+                this.finish_markup(cx);
+                this.markup.figure = which;
+                this.markup.tool = Some(Tool::Figure(which));
+                cx.notify();
+            }))
+        };
+        bar(t)
+            .child(one("box", "Box", Figure::Box))
+            .child(one("oval", "Oval", Figure::Oval))
+            .child(one("triangle", "Triangle", Figure::Triangle))
+            .child(one("line", "Line", Figure::Line))
+            .child(one("arrow", "Arrow", Figure::Arrow))
+    }
+
+    /// What its colours are for, and how round its corners are.
     fn figure_control(&mut self, chosen: bool, figure: Figure, space: (bool, f32), t: Theme, cx: &mut Context<Self>) -> Div {
         let button = |id: &'static str, label: &'static str, on: bool| {
             let look = div().id(id).h(px(30.0)).px(px(8.0)).flex().items_center().rounded(px(6.0));
             look.map(|d| if on { d.bg(t.pressed) } else { d.hover(|s| s.bg(t.hover)) }).child(label)
         };
         let line = || div().w(px(1.0)).h(px(18.0)).mx(px(3.0)).bg(t.line);
-        // One that is there stays what it is.
-        let which = (!chosen).then(|| {
-            let one = |id, label, which: Figure| {
-                button(id, label, figure == which).on_click(cx.listener(move |this, _, _, cx| {
-                    this.markup.figure = which;
-                    this.markup.tool = Some(Tool::Figure(which));
-                    cx.notify();
-                }))
-            };
-            let (first, second) = (one("box", "Box", Figure::Box), one("oval", "Oval", Figure::Oval));
-            div().flex().items_center().gap(px(2.0)).child(first).child(second).child(line())
-        });
         let part = |id, label, inside: bool| {
             button(id, label, self.markup.for_inside == inside).on_click(cx.listener(move |this, _, _, cx| {
                 this.close_picker(cx);
@@ -2208,7 +2292,7 @@ impl Viewer {
         let (edge, inside) = (part("edge", "Line", false), part("inside", "Inside", true));
         let round = (figure == Figure::Box).then(|| self.size_control(Measure::Round, chosen, space, t, cx));
         let round = round.map(|r| div().flex().items_center().child(line()).child(div().px(px(5.0)).text_color(t.faint).child("Corners")).child(r));
-        div().flex().items_center().gap(px(2.0)).children(which).child(edge).child(inside).children(round)
+        div().flex().items_center().gap(px(2.0)).child(edge).child(inside).children(round)
     }
 
     // Sizes
@@ -2432,6 +2516,11 @@ impl Viewer {
         .child(any)
     }
 
+    /// The colours for several things at once.
+    pub(super) fn group_colors(&self, now: Rgb, up: bool, t: Theme, cx: &mut Context<Self>) -> Div {
+        self.colors(STRONG, Some(now), true, up, t, cx)
+    }
+
     /// The bar of tools at the bottom of the pages, and above it what goes with the one in use.
     pub(super) fn tools(&mut self, t: Theme, cx: &mut Context<Self>) -> Div {
         let room = self.view.1 - 120.0;
@@ -2450,12 +2539,21 @@ impl Viewer {
                 // On two rows, as one would be too wide for many windows.
                 let faces = match tool {
                     Tool::Text => Some(self.face_control(false, t, cx)),
-                    Tool::Figure(figure) => Some(self.figure_control(false, figure, (true, room), t, cx)),
+                    Tool::Figure(figure) if !figure.is_line() => Some(self.figure_control(false, figure, (true, room), t, cx)),
                     _ => None,
                 };
                 let (none, shown) = (self.no_color(false, t, cx), self.has_color(false));
                 let row = div().flex().items_center().gap(px(2.0)).children(none).child(self.colors(all, Some(now).filter(|_| shown), false, true, t, cx)).children(size);
                 Some(bar(t).flex_col().children(faces).child(row))
+            }
+            Some(Tool::Select) => {
+                let on = self.group.deep;
+                let deep = div().id("deep").h(px(30.0)).px(px(8.0)).flex().items_center().rounded(px(6.0));
+                let deep = deep.map(|d| if on { d.bg(t.pressed) } else { d.hover(|s| s.bg(t.hover)) }).child("Also text and pictures of the page");
+                Some(bar(t).child(deep.on_click(cx.listener(|this, _, _, cx| {
+                    this.group.deep = !this.group.deep;
+                    cx.notify();
+                }))))
             }
             _ => None,
         };
@@ -2463,6 +2561,7 @@ impl Viewer {
             let look = if self.markup.tool == Some(tool) { Look::On } else { Look::Normal };
             icon_button(icon, tip, look, t).on_click(cx.listener(move |this, _, _, cx| this.pick(Some(tool), cx)))
         };
+        let figures = if let Some(Tool::Figure(now)) = self.markup.tool { Some(self.figures(now, t, cx)) } else { None };
         let line = || div().w(px(1.0)).h(px(20.0)).mx_1().bg(t.line);
         let tools = bar(t)
             .child(tool("highlight", "Highlight text (Ctrl+H)", Tool::Mark(Mark::Highlight), cx))
@@ -2472,7 +2571,7 @@ impl Viewer {
             .child(tool("comment", "Add a comment", Tool::Comment, cx))
             .child(tool("text", if cfg!(target_family = "wasm") { "Add a text box" } else { "Add a text box (Ctrl+T)" }, Tool::Text, cx))
             .child(tool("pen", "Draw", Tool::Draw, cx))
-            .child(tool("shapes", "Add a box or an oval", Tool::Figure(self.markup.figure), cx))
+            .child(tool("shapes", "Add a shape", Tool::Figure(self.markup.figure), cx))
             .child(
                 icon_button("picture", "Add a picture, or paste one (Ctrl+V)", Look::Normal, t)
                     .on_click(cx.listener(|this, _, window, cx| this.insert_picture(window, cx))),
@@ -2482,8 +2581,9 @@ impl Viewer {
                     .on_click(cx.listener(|this, _, window, cx| this.sign(window, cx))),
             )
             .child(line())
+            .child(tool("select", "Choose several things", Tool::Select, cx))
             .child(tool("arrange", "Move text and pictures", Tool::Arrange, cx));
-        div().absolute().bottom(px(16.0)).w_full().flex().flex_col().items_center().gap(px(8.0)).children(options).child(tools)
+        div().absolute().bottom(px(16.0)).w_full().flex().flex_col().items_center().gap(px(8.0)).children(options).children(figures).child(tools)
     }
 
     /// Beside what is chosen: its comment, colours and other things to do with it.
@@ -2520,7 +2620,7 @@ impl Viewer {
         };
         let is_cropped = kind == Some(Kind::Picture);
         let figure = if let Some(Kind::Figure(figure)) = kind { Some(figure).filter(|_| !locked) } else { None };
-        let has_faces = kind == Some(Kind::Text) && !locked || figure.is_some();
+        let has_faces = kind == Some(Kind::Text) && !locked || figure.is_some_and(|f| !f.is_line());
         let at = if comment {
             const WIDTH: f32 = 264.0;
             // Beside it, or below if there is no room.
@@ -2579,7 +2679,8 @@ impl Viewer {
                 })
         });
         let faces = match figure {
-            Some(figure) => Some(self.figure_control(true, figure, (up, room), t, cx)),
+            Some(figure) if !figure.is_line() => Some(self.figure_control(true, figure, (up, room), t, cx)),
+            Some(_) => None,
             None => has_faces.then(|| self.face_control(true, t, cx)),
         };
 
@@ -2651,12 +2752,29 @@ fn line_across([l, t, r, b]: [f32; 4], turn: u8, at: f32) -> [f32; 4] {
     }
 }
 
+/// The point closest to one, straight or diagonally from another.
+fn straight(from: Spot, to: Spot) -> Spot {
+    let (x, y) = (to.0 - from.0, to.1 - from.1);
+    let angle = (y.atan2(x) / std::f32::consts::FRAC_PI_4).round() * std::f32::consts::FRAC_PI_4;
+    let (sin, cos) = angle.sin_cos();
+    let along = x * cos + y * sin;
+    (from.0 + along * cos, from.1 + along * sin)
+}
+
+/// A thin line around something.
+pub(super) fn line_box([l, t, r, b]: [f32; 4], color: Hsla) -> AnyElement {
+    lines(move |at| vec![[(l, t), (r, t), (r, b), (l, b), (l, t)].map(at).to_vec()], 1.5, color)
+}
+
 /// The line around a figure, for while it is being dragged out.
 fn outline(figure: Figure, [l, t, r, b]: [f32; 4], round: f32) -> Vec<Spot> {
     let (rx, ry) = match figure {
         Figure::Oval => ((r - l) / 2.0, (b - t) / 2.0),
-        Figure::Box => [round.min((r - l) / 2.0).min((b - t) / 2.0); 2].into(),
+        _ => [round.min((r - l) / 2.0).min((b - t) / 2.0); 2].into(),
     };
+    if figure == Figure::Triangle {
+        return vec![((l + r) / 2.0, t), (r, b), (l, b), ((l + r) / 2.0, t)];
+    }
     let corners = [(r - rx, t + ry, -90.0_f32), (r - rx, b - ry, 0.0), (l + rx, b - ry, 90.0), (l + rx, t + ry, 180.0)];
     let mut out: Vec<Spot> = corners
         .into_iter()

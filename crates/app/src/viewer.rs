@@ -6,6 +6,7 @@ mod color;
 mod edit;
 mod float;
 mod forms;
+mod group;
 mod markup;
 pub mod menu;
 mod ocr;
@@ -221,6 +222,7 @@ pub struct Viewer {
     versions: edit::Versions,
     markup: markup::Markup,
     float: Option<float::Float>,
+    group: group::Group,
     /// For the size of text and pens.
     size_field: Entity<Field>,
     /// The shape of the mouse over something that can be changed.
@@ -395,6 +397,7 @@ impl Viewer {
             color_field,
             size_field,
             float: None,
+            group: Default::default(),
             certificate_field,
             title_field,
             titling: false,
@@ -616,6 +619,7 @@ impl Viewer {
         self.signed = signed;
         self.stop_recognition(cx);
         self.reset_markup(cx);
+        self.group.clear();
         let replaced = self.replaced.drain().map(|(page, (bitmap, ..))| (page, bitmap));
         let bitmaps = self.pages.drain().chain(self.details.drain()).chain(self.thumbs.drain()).chain(replaced);
         self.retired.extend(bitmaps.map(|(_, b)| b.image));
@@ -1852,6 +1856,7 @@ impl Viewer {
         let above = self.float.as_ref().filter(|_| self.floats_on(page)).and_then(|f| f.draw_above(zoom, pixels));
         let mut markup = self.draw_markup(page, t);
         markup.extend(self.draw_arranging(page, t));
+        markup.extend(self.draw_group(page, t));
         markup.extend(self.draw_certifying(page, t));
         let fields = self.draw_fields(page);
         div()
@@ -2525,7 +2530,7 @@ impl Viewer {
         // The same goes for text on a page.
         let typing = self.draw_typing(t, cx);
         let form_menu = self.draw_form_menu(t, cx);
-        let card = self.card(t, cx).or_else(|| self.arrange_card(t, cx));
+        let card = self.card(t, cx).or_else(|| self.arrange_card(t, cx)).or_else(|| self.group_card(t, cx));
         let tools = (self.markup.open && self.document.is_some()).then(|| self.tools(t, cx));
         div()
             .relative()
@@ -2722,7 +2727,7 @@ impl Render for Viewer {
             }))
             .on_action(cx.listener(|this, _: &DeleteAnnotations, _, cx| this.delete_annotations(cx)))
             .on_action(cx.listener(|this, _: &SelectAll, _, cx| {
-                if this.pick_all_pages() {
+                if this.pick_all_pages() || this.group_all(cx) {
                     return cx.notify();
                 }
                 this.selection = this.sizes.len().checked_sub(1).map(|last| ((0, 0), (last, usize::MAX)));

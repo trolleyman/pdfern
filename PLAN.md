@@ -52,10 +52,9 @@ Asked for on 28 December 2026. Finished ones are ticked.
 - [x] Text in several colours: for the selected part, or else for all of the text box
 - [x] The highlighter where there is no text: draws freely, as wide and see-through as a highlight
 - [x] Deleting all annotations at once (highlights, comments, text boxes, drawings and so on), from a menu
-- [ ] Choosing several things, to delete them or change their colour together
-- [ ] A tool to choose things with a rectangle, next to the one for moving. Together with that one, it also chooses what is part of the page.
-- [ ] Moving text of a page takes its highlights, underlines and strike outs along. Otherwise they would mark the wrong words. To be
-  confirmed: the other way would be to choose and move those by themselves.
+- [x] Choosing several things, to delete them or change their colour together
+- [x] A tool to choose things with a rectangle, next to the one for moving. Together with that one, it also chooses what is part of the page.
+- [x] Moving text of a page takes its highlights, underlines and strike outs along. Deleting it deletes them too.
 - [x] Ctrl+A chooses all pages when one is chosen in the sidebar
 - [x] A setting so that Home and End do not go to the start and end of the document
 - [x] Go > To page, as another way to the number in the toolbar
@@ -67,8 +66,8 @@ Asked for on 28 December 2026. Finished ones are ticked.
 - [x] The order of what lies on top of each other: to the front, forward, backward and to the back, in the bar beside what is chosen. Text and
   pictures that are part of the page always stay below what was added.
 - [x] A bar beside what is chosen with the tool for moving, at least to delete it
-- [x] Shapes: boxes, also with round corners, and ovals, with a colour and width for the line and a colour for the inside. Lines and arrows
-  could come later.
+- [x] Shapes: boxes, also with round corners, ovals, triangles, lines and arrows, with a colour and width for the line and a colour for the
+  inside. A bar above the tools has them.
 - [ ] PowerPoint and Word files: open them as a PDF, drop them in as pages, and add them to the end of one, all as with pictures. By far
   the largest of these, as nothing here can lay out such files yet.
 
@@ -199,7 +198,7 @@ searching have been tried.
   (`words.rs`), links and bookmarks (`links.rs`), and saving (`save.rs`).
 - `crates/sign`: certificates and their signatures, apart from PDF.
 - `crates/app`: the app. `viewer.rs` is the window, `viewer/edit.rs` undo and saving, `viewer/forms.rs` forms, `viewer/pages.rs` changing pages, `viewer/arrange.rs` moving what is on them, `viewer/float.rs` what is chosen and drawn by the app itself, `viewer/menu.rs` the menus, `viewer/certificate.rs` signing, `ocr.rs` recognising text, `field.rs` the text field, `platform.rs` files and printing, `macos.rs` what GPUI leaves out there,
-  `style.rs` colours and buttons, `frame.rs` the window's title bar and edges, `touch.rs` dragging with a finger, `settings.rs` the settings, `bench.rs` the `--bench` option.
+  `style.rs` colours and buttons, `frame.rs` the window's title bar and edges, `touch.rs` dragging with a finger, `viewer/group.rs` several chosen things, `settings.rs` the settings, `bench.rs` the `--bench` option.
 - `crates/bench`: compares rendering with hayro and Poppler.
 - `crates/wasm` and `web`: the earlier plain web viewer, now replaced by `crates/app` and kept only for comparison.
 - `scripts/fetch-corpus.sh`: downloads the test PDFs, which are not in git.

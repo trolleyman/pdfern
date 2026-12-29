@@ -80,7 +80,7 @@ impl Viewer {
         self.markup.tool() == Some(Tool::Arrange)
     }
 
-    fn items(&mut self, page: usize) -> Option<Arc<Items>> {
+    pub(super) fn items(&mut self, page: usize) -> Option<Arc<Items>> {
         let document = self.base()?;
         self.arrange.items.entry(page).or_insert_with(|| document.items(page).ok().map(Arc::new)).clone()
     }
@@ -144,7 +144,14 @@ impl Viewer {
             Some(Action::Move(_)) => Rework::Move(new.center.0 - old.center.0, new.center.1 - old.center.1),
             _ => Rework::Shape(old, new),
         };
-        match base.rework(chosen.page, &items, &chosen.steps, &change) {
+        let moved = base.rework(chosen.page, &items, &chosen.steps, &change).and_then(|new| match change {
+            // Its highlights and the like would mark the wrong words otherwise.
+            Rework::Move(x, y) if chosen.kind == ItemKind::Text => {
+                group::move_marks(new, chosen.page, &group::marks_on(&base, chosen.page, &[chosen.rect]), (x, y))
+            }
+            _ => Ok(new),
+        });
+        match moved {
             Ok(new) => self.preview(new, cx),
             Err(e) => self.say(format!("Could not move this: {}", e.0), cx),
         }
@@ -173,7 +180,11 @@ impl Viewer {
         }
         let Some(chosen) = self.arrange.chosen.take() else { return false };
         let (Some(base), Some(items)) = (self.base(), self.items(chosen.page)) else { return true };
-        match base.rework(chosen.page, &items, &chosen.steps, &Rework::Remove) {
+        let removed = base.rework(chosen.page, &items, &chosen.steps, &Rework::Remove).and_then(|new| {
+            let marks = if chosen.kind == ItemKind::Text { group::marks_on(&base, chosen.page, &[chosen.rect]) } else { vec![] };
+            if marks.is_empty() { Ok(new) } else { new.remove_several(chosen.page, &marks) }
+        });
+        match removed {
             Ok(new) => self.edit(new, cx),
             Err(e) => self.say(format!("Could not remove this: {}", e.0), cx),
         }
