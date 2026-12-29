@@ -14,6 +14,11 @@ const INK: Rgb = [26, 26, 26];
 /// Larger pictures are made smaller.
 const MOST: u32 = 1200;
 
+/// The nearest half point, for a number in the bar that is easy to read.
+fn tidy_width(width: f32) -> f32 {
+    ((width * 2.0).round() / 2.0).max(0.5)
+}
+
 /// The size of a saved one, in window pixels.
 const CARD: Spot = (134.0, 72.0);
 
@@ -266,7 +271,7 @@ impl Viewer {
                 let scale = scale * fit;
                 let on_page = |p: &Spot| (middle.0 + (p.0 - left - w / 2.0) * scale, middle.1 + (p.1 - top - h / 2.0) * scale);
                 let strokes: Vec<Vec<Spot>> = strokes.iter().map(|s| s.iter().map(on_page).collect()).collect();
-                self.add_chosen(page, New::Drawing { strokes: &strokes, width: PEN * scale, color: INK }, cx);
+                self.add_chosen(page, New::Drawing { strokes: &strokes, width: tidy_width(PEN * scale), color: INK }, cx);
             }
             Signature::Picture(png, _) => {
                 let Some(picture) = markup::read_picture(png) else { return };
