@@ -10,7 +10,8 @@ use objc2::{class, msg_send, sel};
 use std::cell::Cell;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::collections::BTreeSet;
+use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 #[link(name = "PDFKit", kind = "framework")]
@@ -23,12 +24,30 @@ pub enum Asked {
     Quit,
 }
 
-static UNSAVED: AtomicBool = AtomicBool::new(false);
+/// The windows with unsaved changes.
+static UNSAVED: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
+/// Whether the app quits once there are none.
+static QUITTING: AtomicBool = AtomicBool::new(false);
 static ASKED: OnceLock<UnboundedSender<Asked>> = OnceLock::new();
 
 /// Whether quitting has to wait for an answer.
-pub fn set_unsaved(unsaved: bool) {
-    UNSAVED.store(unsaved, Relaxed);
+pub fn set_unsaved(window: u64, unsaved: bool) {
+    if let Ok(mut all) = UNSAVED.lock() {
+        if unsaved { all.insert(window) } else { all.remove(&window) };
+    }
+}
+
+pub fn has_unsaved() -> bool {
+    UNSAVED.lock().is_ok_and(|all| !all.is_empty())
+}
+
+pub fn set_quitting(quitting: bool) {
+    QUITTING.store(quitting, Relaxed);
+}
+
+/// Whether nothing keeps the app from quitting any more, after that was asked for.
+pub fn can_quit_now() -> bool {
+    QUITTING.load(Relaxed) && !has_unsaved()
 }
 
 /// Starts to listen. Files that the app is started with arrive before it has a window, so this comes before `run`.
@@ -70,10 +89,11 @@ fn file_path(url: &str) -> Option<PathBuf> {
 pub fn ask_before_quitting() {
     extern "C-unwind" fn should_terminate(_: &AnyObject, _: Sel, _: *mut AnyObject) -> usize {
         // NSTerminateCancel and NSTerminateNow.
-        if !UNSAVED.load(Relaxed) {
+        if !has_unsaved() {
             return 1;
         }
         if let Some(asked) = ASKED.get() {
+            set_quitting(true);
             let _ = asked.unbounded_send(Asked::Quit);
         }
         0

@@ -1096,6 +1096,17 @@ impl Viewer {
         let read = cx.read_from_clipboard_async();
         cx.spawn(async move |this, cx| {
             let Ok(Some(item)) = read.await else { return };
+            let text = item.text();
+            let pages = this.update(cx, |this, cx| {
+                let copied = cx.try_global::<pages::Copied>().filter(|c| Some(&c.text) == text.as_ref()).map(|c| c.document.clone());
+                if let Some(document) = &copied {
+                    this.paste_pages(document, cx);
+                }
+                copied.is_some()
+            });
+            if pages.unwrap_or(true) {
+                return;
+            }
             let picture = cx
                 .background_executor()
                 .spawn(async move {
@@ -1109,7 +1120,7 @@ impl Viewer {
                 .await;
             let _ = this.update(cx, |this, cx| match picture {
                 Some(picture) => this.place_picture(&picture, cx),
-                None => this.say("No picture to paste", cx),
+                None => this.say("Nothing here that can be pasted", cx),
             });
         })
         .detach();

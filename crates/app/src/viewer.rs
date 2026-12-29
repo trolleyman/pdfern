@@ -36,7 +36,7 @@ use web_time::Instant;
 actions!(
     pdfrond,
     [
-        Open, Print, Find, FindNext, FindPrevious, CopyText, SelectAll, ZoomIn, ZoomOut, ActualSize, FitWidth, FitPage, OneColumn, TwoColumns, ThreeColumns, FourColumns, NewDocument, ToggleSidebar,
+        Open, Print, Find, FindNext, FindPrevious, CopyText, SelectAll, ZoomIn, ZoomOut, ActualSize, FitWidth, FitPage, OneColumn, TwoColumns, ThreeColumns, FourColumns, NewDocument, NewWindow, Quit, ToggleSidebar,
         LineUp, LineDown, ScrollLeft, ScrollRight, PageUp, PageDown, FirstPage, LastPage, Dismiss, Close, Back, Forward, Home, End, ToPage, DeleteAnnotations, ShowSettings,
         Highlight, Underline, TextBox, Markup, PastePicture, Remove, Save, SaveAs, SaveClean, Undo, Redo, RotateRight, RotateLeft, Confirm,
         ShowAbout, ShowLicences, ShowSource, ShowDocument, Recognize, AddSignature, SignWithCertificate,
@@ -57,7 +57,7 @@ pub fn keys(cx: &App) -> Vec<KeyBinding> {
         "secondary-alt-g" ToPage, "secondary-b" Bold, "secondary-i" Italic,
     ];
     #[cfg(not(target_family = "wasm"))]
-    keys.extend(bind![None, "secondary-q" Close, "secondary-w" Close, "secondary-t" TextBox, "secondary-n" NewDocument]);
+    keys.extend(bind![None, "secondary-q" Quit, "secondary-shift-n" NewWindow, "secondary-w" Close, "secondary-t" TextBox, "secondary-n" NewDocument]);
     keys.extend(bind![
         Some("Pages"), "secondary-c" CopyText, "secondary-a" SelectAll, "up" LineUp, "down" LineDown,
         "left" ScrollLeft, "right" ScrollRight, "pageup" PageUp, "pagedown" PageDown, "shift-space" PageUp,
@@ -169,9 +169,18 @@ struct Password {
 struct Search {
     open: bool,
     hits: BTreeMap<usize, Vec<Range<usize>>>,
+    /// How far down its page each of them is.
+    places: BTreeMap<usize, Vec<f32>>,
     /// The page and index of the hit being shown.
     current: Option<(usize, usize)>,
     running: Option<Task<()>>,
+}
+
+/// What is found on a page, and how far down each is.
+fn find_on(text: &PageText, query: &str) -> (Vec<Range<usize>>, Vec<f32>) {
+    let hits = text.find(query);
+    let places = hits.iter().map(|h| text.rects(h.clone()).first().map_or(0.0, |r| (r[1] + r[3]) / 2.0)).collect();
+    (hits, places)
 }
 
 impl Search {
@@ -1663,6 +1672,9 @@ impl Viewer {
     }
 
     fn copy(&mut self, _: &CopyText, _: &mut Window, cx: &mut Context<Self>) {
+        if self.copy_pages(cx) {
+            return;
+        }
         let (Some((a, b)), Some(document)) = (self.selected(), self.document.clone()) else { return };
         let known: HashMap<usize, Arc<PageText>> =
             (a.0..=b.0).filter_map(|p| Some((p, self.texts.get(&p)?.clone()))).collect();
@@ -1746,6 +1758,28 @@ impl Viewer {
             )
     }
 
+    /// Where matches are, along the scroll bar.
+    fn draw_ticks(&self) -> Option<impl IntoElement + use<>> {
+        self.scrollbar().filter(|_| self.search.open && self.search.count() > 0)?;
+        let (whole, view) = (self.height(), self.view.1);
+        let at = |page: usize, y: f32| ((self.top(page) + y * self.zoom) / whole * (view - 4.0)).round() as i32;
+        // Those at the same height count once.
+        let all: std::collections::BTreeSet<i32> =
+            self.search.places.iter().filter(|p| *p.0 < self.sizes.len()).flat_map(|(page, places)| places.iter().map(|y| at(*page, *y))).collect();
+        let current = self.search.current.and_then(|(page, i)| Some(at(page, *self.search.places.get(&page)?.get(i)?)));
+        let paint = move |area: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
+            let mut tick = |y: i32, high: f32, color: u32| {
+                let place = point(area.left() + px(1.0), area.top() + px(y as f32));
+                window.paint_quad(fill(Bounds::new(place, size(area.size.width - px(2.0), px(high))), rgb(color)));
+            };
+            all.iter().for_each(|y| tick(*y, 2.0, 0xe0b000));
+            if let Some(y) = current {
+                tick(y - 1, 4.0, 0xff8c00);
+            }
+        };
+        Some(canvas(|_, _, _| (), paint).absolute().top_0().right_0().h_full().w(px(SCROLLBAR)))
+    }
+
     fn draw_scrollbar(&self, which: List, t: Theme, cx: &mut Context<Self>) -> Div {
         let list = self.scroll_of(which);
         let color = scrollbar_color(matches!(self.drag, Some(Drag::ListScrollbar(w, _)) if w == which), t);
@@ -1817,6 +1851,7 @@ impl Viewer {
 
     fn start_search(&mut self, cx: &mut Context<Self>) {
         self.search.hits.clear();
+        self.search.places.clear();
         self.search.current = None;
         self.search.running = None;
         cx.notify();
@@ -1831,12 +1866,15 @@ impl Viewer {
                 let (document, query) = (document.clone(), query.clone());
                 let find = move |i: usize| {
                     let page = (first + i) % count;
-                    (page, document.page_text(page).find(&query))
+                    (page, find_on(&document.page_text(page), &query))
                 };
                 let work = async move { (start..(start + batch).min(count)).map(find).collect::<Vec<_>>() };
                 let found = cx.background_executor().spawn(work).await;
                 let updated = this.update(cx, |this, cx| {
-                    this.search.hits.extend(found.into_iter().filter(|(_, hits)| !hits.is_empty()));
+                    for (page, (hits, places)) in found.into_iter().filter(|f| !f.1.0.is_empty()) {
+                        this.search.hits.insert(page, hits);
+                        this.search.places.insert(page, places);
+                    }
                     if this.search.current.is_none() && this.search.count() > 0 {
                         this.next_hit(true, cx);
                     }
@@ -2075,6 +2113,10 @@ impl Viewer {
         let height = self.thumb_top(self.sizes.len());
         let picked = self.picked.pages.clone();
         let several = picked.len() > 1;
+        let found: HashMap<usize, usize> = match self.search.open {
+            true => self.search.hits.iter().filter(|h| range.contains(h.0)).map(|(page, hits)| (*page, hits.len())).collect(),
+            false => HashMap::new(),
+        };
         let (cell, tight) = (self.thumb_cell(), self.thumbs_in_row() > 1);
         let active = self.has_picked();
         let extra = [Some(self.draw_add(t, cx)), self.draw_gap(t)];
@@ -2104,6 +2146,7 @@ impl Viewer {
                 })
                 .child(
                     div()
+                        .relative()
                         .w(px(w))
                         .h(px(h))
                         .bg(white())
@@ -2117,7 +2160,13 @@ impl Viewer {
                                 inset: false,
                             }])
                         })
-                        .children(image),
+                        .children(image)
+                        .children(found.get(&page).map(|count| {
+                            // How often what is searched for is on it.
+                            let badge = div().absolute().top(px(-5.0)).right(px(-5.0)).min_w(px(16.0)).h(px(16.0)).px(px(4.0));
+                            let badge = badge.flex().items_center().justify_center().rounded(px(8.0)).bg(rgb(0xffd600)).text_color(black());
+                            badge.text_size(px(10.0)).child(count.to_string())
+                        })),
                 )
                 .child(
                     div()
@@ -2778,6 +2827,7 @@ impl Viewer {
                 .rounded_full()
                 .bg(scrollbar_color(matches!(self.drag, Some(Drag::Scrollbar(_))), t))
         });
+        let ticks = self.draw_ticks();
         let pages = div()
             .id("pages")
             .key_context("Pages")
@@ -2825,6 +2875,7 @@ impl Viewer {
                 cx.notify();
             }))
             .children(pages)
+            .children(ticks)
             .children(bar)
             .child(self.touch_pages(cx))
             .when(self.document.is_none(), |d| d.child(self.welcome(t, cx)));
@@ -2992,7 +3043,7 @@ impl Render for Viewer {
         let about = self.about_panel(t, cx);
         let asking = self.versions.asking.is_some().then(|| self.save_panel(t, cx));
         #[cfg(target_os = "macos")]
-        crate::macos::set_unsaved(self.is_modified(cx));
+        crate::macos::set_unsaved(cx.entity_id().as_u64(), self.is_modified(cx));
         if self.unsaved != self.is_modified(cx) {
             self.unsaved = !self.unsaved;
             window.set_window_edited(self.unsaved);

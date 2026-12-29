@@ -375,6 +375,9 @@ mod web {
             frame.src = url;
             document.body.append(frame);
         }
+        export function open_tab() {
+            window.open(location.pathname, "_blank");
+        }
         export function save_file(name, data) {
             const url = URL.createObjectURL(new Blob([data], { type: "application/pdf" }));
             const link = document.createElement("a");
@@ -451,6 +454,8 @@ mod web {
         fn choose_file(accept: &str) -> js_sys::Promise;
         fn print_pdf(data: &[u8]);
         fn save_file(name: &str, data: &[u8]);
+        #[wasm_bindgen(js_name = open_tab)]
+        fn show_tab();
         /// Whether the browser should ask before leaving the page.
         pub fn set_unsaved(unsaved: bool);
         fn on_file_drop(callback: &Closure<dyn FnMut(String, Vec<u8>)>);
@@ -460,6 +465,10 @@ mod web {
 
     pub fn folder(_: &Path) -> Option<PathBuf> {
         None
+    }
+
+    pub fn open_tab(_: &App) {
+        show_tab();
     }
 
     pub fn choose(files: Files, _: &Window, cx: &App) -> Task<Result<Option<Chosen>, SharedString>> {

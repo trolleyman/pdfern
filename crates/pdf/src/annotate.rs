@@ -2230,6 +2230,22 @@ mod tests {
     }
 
     #[test]
+    fn pages_can_be_copied() {
+        let shape = Shape { center: (100.0, 50.0), size: (160.0, 10.0), ..Shape::new([0.0; 4]) };
+        let two = blank(0).insert_pages(&blank(0), 1).unwrap();
+        // The change is not in any file yet.
+        let (two, _) = two.annotate(1, New::Text { shape, text: "copied", faces: &[], size: 10.0, color: RED }).unwrap();
+        let copied = two.delete_pages(&[0]).unwrap();
+        for into in [&two, &blank(0)] {
+            // Twice, as the same pages can be pasted again.
+            let new = into.insert_pages(&copied, 0).unwrap().insert_pages(&copied, 0).unwrap();
+            let new = Document::open(new.save()).unwrap();
+            assert_eq!(new.page_count(), into.page_count() + 2);
+            assert!((0..2).all(|p| new.annotations(p).len() == 1 && new.annotations(p)[0].text == "copied"));
+        }
+    }
+
+    #[test]
     fn all_annotations_go_at_once() {
         let shape = Shape { center: (100.0, 50.0), size: (160.0, 10.0), ..Shape::new([0.0; 4]) };
         let empty = blank(0);

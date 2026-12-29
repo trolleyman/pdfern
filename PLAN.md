@@ -27,8 +27,11 @@ For v0.1.2. Finished ones are ticked, and removed with the next release.
 - [x] File > Save a copy without annotations, of which nothing is left in the copy either
 - [x] Shorter names in menus and tooltips
 - [x] Back and forward include changes of the zoom
-- [ ] Finding text: mark the thumbnails of pages with matches, with how many, and show where each match is as small ticks along the scroll bar
-- [ ] Word and PowerPoint files with a password: ask for it and open them. Nice to have. Until then, say so rather than that they are damaged.
+- [x] File > New window. On the web it opens a tab.
+- [x] Copying and pasting the pages chosen in the sidebar, also between windows
+- [x] Adding a blank page: before or after one from its menu, or at the end with a button, without asking anything
+- [x] Finding text: mark the thumbnails of pages with matches, with how many, and show where each match is as small ticks along the scroll bar
+- [ ] Word and PowerPoint files with a password: ask for it and open them. Nice to have. So far it only says that they have one.
 - [ ] Spelling in text boxes: words that may be wrong are underlined, with suggestions. macOS has a checker that apps can ask. Linux, Windows
   and the web need a dictionary that comes along, which has to be small and freely licensed.
 - [ ] v0.1.2 with everything above. New screenshots are needed in `docs` and on the website, as the toolbar changed.

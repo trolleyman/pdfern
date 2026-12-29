@@ -26,7 +26,53 @@ fn start_app(file: Option<Result<Chosen, SharedString>>, bench: bool, cx: &mut A
     cx.bind_keys(field::keys(cx));
     #[cfg(target_os = "macos")]
     cx.set_menus(viewer::menu::menu_bar(settings::Settings::of(cx).columns));
-    let bounds = Bounds::centered(None, size(px(1400.0), px(900.0)), cx);
+    let window = open_window(file, bench, cx);
+    #[cfg(target_os = "linux")]
+    cx.spawn(async move |cx| {
+        loop {
+            gpui_renderer_wgpu::missing::picture().await;
+            cx.background_executor().timer(std::time::Duration::from_millis(200)).await;
+            cx.update(|cx| cx.refresh_windows());
+        }
+    })
+    .detach();
+    cx.on_window_closed(|cx, _| {
+        #[cfg(target_os = "macos")]
+        if macos::can_quit_now() {
+            return cx.quit();
+        }
+        if cx.windows().is_empty() {
+            cx.quit();
+        }
+    })
+    .detach();
+    cx.on_action(|_: &viewer::NewWindow, cx| {
+        #[cfg(target_family = "wasm")]
+        platform::open_tab(cx);
+        #[cfg(not(target_family = "wasm"))]
+        open_window(None, false, cx).detach_and_log_err(cx);
+    });
+    cx.on_action(|_: &viewer::Quit, cx| {
+        // There, the system asks first whether it can.
+        #[cfg(target_os = "macos")]
+        cx.quit();
+        // Elsewhere each window asks by itself, and the app ends with the last one.
+        #[cfg(not(target_os = "macos"))]
+        for window in cx.windows().into_iter().filter_map(|w| w.downcast::<Viewer>()) {
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |viewer, window, cx| viewer.close(window, cx));
+            });
+        }
+    });
+    cx.activate(true);
+    window
+}
+
+fn open_window(file: Option<Result<Chosen, SharedString>>, bench: bool, cx: &mut App) -> Task<Result<WindowHandle<Viewer>>> {
+    let mut bounds = Bounds::centered(None, size(px(1400.0), px(900.0)), cx);
+    // Not exactly over another one.
+    let step = px(28.0 * (cx.windows().len() % 8) as f32);
+    bounds.origin = bounds.origin + point(step, step);
     let mut options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(size(px(360.0), px(400.0))),
@@ -40,7 +86,7 @@ fn start_app(file: Option<Result<Chosen, SharedString>>, bench: bool, cx: &mut A
         // GPUI limits windows without focus to 30 frames per second, and off screen there is no focus.
         options.inactive_frame_interval = None;
     }
-    let window = cx.open_window(options, move |window, cx| {
+    cx.open_window(options, move |window, cx| {
         cx.new(|cx| {
             let mut viewer = Viewer::new(window, cx);
             viewer.bench = bench.then(bench::Bench::new);
@@ -70,19 +116,7 @@ fn start_app(file: Option<Result<Chosen, SharedString>>, bench: bool, cx: &mut A
             }
             viewer
         })
-    });
-    #[cfg(target_os = "linux")]
-    cx.spawn(async move |cx| {
-        loop {
-            gpui_renderer_wgpu::missing::picture().await;
-            cx.background_executor().timer(std::time::Duration::from_millis(200)).await;
-            cx.update(|cx| cx.refresh_windows());
-        }
     })
-    .detach();
-    cx.on_window_closed(|cx, _| cx.quit()).detach();
-    cx.activate(true);
-    window
 }
 
 /// Does what the system asks for: opening files from the Finder, and asking before quitting.
@@ -98,22 +132,29 @@ fn follow_system(
     cx.on_action(|_: &viewer::HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &viewer::ShowAll, cx| cx.unhide_other_apps());
     cx.spawn(async move |cx| {
-        let window = window.await?;
+        window.await?;
         while let Some(asked) = asked.next().await {
-            let file = match asked {
-                macos::Asked::Open(path) => Some(cx.background_executor().spawn(async move { platform::read(&path) }).await),
-                macos::Asked::Quit => None,
-            };
-            let done = window.update(cx, |viewer, window, cx| {
-                match file {
-                    Some(Ok(file)) => viewer.load(file, window, cx),
-                    Some(Err(e)) => viewer.say(e, cx),
-                    None => viewer.close(window, cx),
+            match asked {
+                macos::Asked::Open(path) => {
+                    let file = cx.background_executor().spawn(async move { platform::read(&path) }).await;
+                    cx.update(|cx| {
+                        let front = cx.active_window().and_then(|w| w.downcast::<Viewer>());
+                        let window = front.or_else(|| cx.windows().into_iter().find_map(|w| w.downcast::<Viewer>()));
+                        let Some(window) = window else { return };
+                        let _ = window.update(cx, |viewer, window, cx| match file {
+                            Ok(file) => viewer.load(file, window, cx),
+                            Err(e) => viewer.say(e, cx),
+                        });
+                        cx.activate(true);
+                    });
                 }
-                cx.activate(true);
-            });
-            if done.is_err() {
-                break;
+                // Those with changes ask, and the last answer quits.
+                macos::Asked::Quit => cx.update(|cx| {
+                    for window in cx.windows().into_iter().filter_map(|w| w.downcast::<Viewer>()) {
+                        let _ = window.update(cx, |viewer, window, cx| viewer.close_if_unsaved(window, cx));
+                    }
+                    cx.activate(true);
+                }),
             }
         }
         Result::<()>::Ok(())

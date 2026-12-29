@@ -17,6 +17,9 @@ pub fn document(data: Vec<u8>, password: &str, picture: impl FnOnce(&[u8]) -> Op
         if let Some(picture) = picture(&data) {
             return Ok((Document::from_picture(&picture)?, true));
         }
+        if pdfrond_office::is_locked(&data) {
+            return Err(Error("it has a password. Remove that in Word or PowerPoint first".into()));
+        }
         if pdfrond_office::kind(&data).is_some() {
             let pdf = pdfrond_office::to_pdf(&data, FONTS.get().map_or(&[], Vec::as_slice)).map_err(|e| Error(e.0))?;
             return Ok((Document::open(pdf)?, true));

@@ -196,7 +196,7 @@ impl Viewer {
         let old = self.document.replace(new.clone())?;
         // Until the next frame, which knows better, in case the app is quit before that.
         #[cfg(target_os = "macos")]
-        crate::macos::set_unsaved(true);
+        crate::macos::set_unsaved(cx.entity_id().as_u64(), true);
         let changed = changed_pages(&new, &old);
         let mut page = self.page_at(self.scroll.1);
         let mut above = (self.scroll.1 - self.top(page)) / self.zoom;
@@ -292,9 +292,11 @@ impl Viewer {
             let query = self.search_field.read(cx).text().to_string();
             for page in changed {
                 self.search.hits.remove(&page);
-                let hits = new.page_text(page).find(&query);
+                self.search.places.remove(&page);
+                let (hits, places) = find_on(&new.page_text(page), &query);
                 if !hits.is_empty() {
                     self.search.hits.insert(page, hits);
+                    self.search.places.insert(page, places);
                 }
             }
             let hits = &self.search.hits;
@@ -418,7 +420,7 @@ impl Viewer {
             After::Close => {
                 // Whatever was not saved is given up by now.
                 #[cfg(target_os = "macos")]
-                crate::macos::set_unsaved(false);
+                crate::macos::set_unsaved(cx.entity_id().as_u64(), false);
                 window.remove_window()
             }
             After::Open(file) => {
@@ -429,8 +431,17 @@ impl Viewer {
         }
     }
 
-    /// Closes the window, or first asks what to do with changes.
+    /// For quitting: asks what to do with changes, and leaves a window without any alone.
     #[cfg(target_os = "macos")]
+    pub fn close_if_unsaved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_modified(cx) {
+            window.activate_window();
+            self.unless_modified(After::Close, window, cx);
+        }
+    }
+
+    /// Closes the window, or first asks what to do with changes.
+    #[cfg(not(target_os = "macos"))]
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.unless_modified(After::Close, window, cx);
     }
@@ -465,6 +476,9 @@ impl Viewer {
 
     pub(super) fn answer_cancel(&mut self, cx: &mut Context<Self>) {
         self.versions.asking = None;
+        // Nor does the app quit any more, if it was to.
+        #[cfg(target_os = "macos")]
+        crate::macos::set_quitting(false);
         cx.notify();
     }
 

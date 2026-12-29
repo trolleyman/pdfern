@@ -18,6 +18,15 @@ pub(super) struct Picked {
     flight: Option<Flight>,
 }
 
+/// Pages that were copied, for all windows.
+pub(super) struct Copied {
+    /// What the clipboard has as long as nothing else was copied.
+    pub(super) text: String,
+    pub(super) document: Arc<Document>,
+}
+
+impl Global for Copied {}
+
 /// Pages that are being dragged. They are out of the list, which closes up and makes room where they would go.
 struct Hold {
     /// How high the held pages before each page are together. One more than there are pages.
@@ -93,6 +102,7 @@ impl Viewer {
         self.links.clear();
         self.stale_texts = self.texts.keys().copied().collect();
         self.search.hits = std::mem::take(&mut self.search.hits).into_iter().filter_map(|(p, h)| Some((*to.get(&p)?, h))).collect();
+        self.search.places = std::mem::take(&mut self.search.places).into_iter().filter_map(|(p, y)| Some((*to.get(&p)?, y))).collect();
         self.search.current = self.search.current.and_then(|(p, i)| Some((*to.get(&p)?, i)));
         for places in [&mut self.history, &mut self.future] {
             *places = places.iter().filter_map(|s| Some(Stop { page: *to.get(&s.page)?, ..*s })).collect();
@@ -399,6 +409,41 @@ impl Viewer {
         self.picked.pages = pages;
     }
 
+    /// Copies the chosen pages, if the last press was in the sidebar. They can go into the document of another window too.
+    pub(super) fn copy_pages(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.has_picked() {
+            return false;
+        }
+        self.finish_markup(cx);
+        let pages = self.picked_pages();
+        let Some(document) = self.document.clone() else { return false };
+        let others: Vec<usize> = (0..document.page_count()).filter(|p| !pages.contains(p)).collect();
+        let copied = if others.is_empty() { Ok(document) } else { document.delete_pages(&others).map(Arc::new) };
+        match copied {
+            Ok(document) => {
+                // The clipboard says that they were copied last. Other programs get this text.
+                let text = format!("{} of {}", if pages.len() == 1 { "1 page".into() } else { format!("{} pages", pages.len()) }, self.name);
+                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                cx.set_global(Copied { text, document });
+            }
+            Err(e) => self.say(format!("Could not copy the pages: {}", e.0), cx),
+        }
+        true
+    }
+
+    /// Puts copied pages after the chosen ones, or else after the one in view.
+    pub(super) fn paste_pages(&mut self, other: &Document, cx: &mut Context<Self>) {
+        self.finish_markup(cx);
+        let Some(document) = self.document.clone() else { return };
+        let after = self.picked_pages().last().copied().filter(|_| self.has_picked()).unwrap_or(self.current_page());
+        let at = (after + 1).min(document.page_count());
+        if self.change_pages(document.insert_pages(other, at), cx) {
+            self.picked.pages = (at..at + other.page_count()).collect();
+            self.picked.anchor = at;
+            self.go_to(at, cx);
+        }
+    }
+
     /// Chooses every page, if the last press was in the sidebar.
     pub(super) fn pick_all_pages(&mut self) -> bool {
         if !self.has_picked() {
@@ -558,6 +603,19 @@ impl Viewer {
 
     // Adding pages
 
+    /// Puts an empty page before the page `at`, as large as the one next to it.
+    fn add_blank(&mut self, at: usize, cx: &mut Context<Self>) {
+        self.finish_markup(cx);
+        let Some(document) = self.document.clone() else { return };
+        let at = at.min(document.page_count());
+        let (w, h) = document.page_size(at.saturating_sub(1));
+        if self.change_pages(Document::blank(w, h).and_then(|blank| document.insert_pages(&blank, at)), cx) {
+            self.picked.pages = BTreeSet::from([at]);
+            self.picked.anchor = at;
+            self.go_to(at, cx);
+        }
+    }
+
     /// Asks for a file, whose pages go before the page `at`.
     fn add_pages(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
         let chosen = platform::choose(platform::Files::Documents, window, cx);
@@ -613,9 +671,11 @@ impl Viewer {
     pub(super) fn draw_add(&self, t: Theme, cx: &mut Context<Self>) -> Div {
         let glide = self.glide_of(self.sizes.len()).1;
         div().absolute().top(px(self.thumb_top(self.sizes.len()) + 10.0 + glide)).left_0().w_full().flex().justify_center().child(
-            icon_button("plus", "Add pages", Look::Normal, t).on_click(cx.listener(|this, _, window, cx| {
+            icon_button("plus", "Add file", Look::Normal, t).on_click(cx.listener(|this, _, window, cx| {
                 this.add_pages(usize::MAX, window, cx);
             })),
+        ).child(
+            icon_button("page-add", "Add blank page", Look::Normal, t).on_click(cx.listener(|this, _, _, cx| this.add_blank(usize::MAX, cx))),
         )
     }
 
@@ -668,7 +728,7 @@ impl Viewer {
                 },
             ))
         };
-        const SIZE: (f32, f32) = (220.0, 235.0);
+        const SIZE: (f32, f32) = (220.0, 300.0);
         let x = (f32::from(at.x) - self.corner.0).min(self.content.0 - SIZE.0 - 8.0).max(4.0);
         let y = (f32::from(at.y) - self.corner.1).min(self.content.1 - SIZE.1 - 8.0).max(4.0);
         let delete = if many { format!("Delete {} pages", pages.len()) } else { "Delete page".into() };
@@ -693,8 +753,10 @@ impl Viewer {
                 }))
                 .child(row("turn-right", "rotate", "Rotate right".into(), true, Box::new(|this, _, cx| this.rotate_picked(1, cx))))
                 .child(row("turn-left", "rotate-left", "Rotate left".into(), true, Box::new(|this, _, cx| this.rotate_picked(-1, cx))))
-                .child(row("add-before", "page-before", "Add pages before...".into(), true, Box::new(move |this, w, cx| this.add_pages(first, w, cx))))
-                .child(row("add-after", "page-after", "Add pages after...".into(), true, Box::new(move |this, w, cx| this.add_pages(last + 1, w, cx))))
+                .child(row("blank-before", "page-add", "Add blank page before".into(), true, Box::new(move |this, _, cx| this.add_blank(first, cx))))
+                .child(row("blank-after", "page-add", "Add blank page after".into(), true, Box::new(move |this, _, cx| this.add_blank(last + 1, cx))))
+                .child(row("add-before", "page-before", "Add file before...".into(), true, Box::new(move |this, w, cx| this.add_pages(first, w, cx))))
+                .child(row("add-after", "page-after", "Add file after...".into(), true, Box::new(move |this, w, cx| this.add_pages(last + 1, w, cx))))
                 .child(div().h(px(1.0)).mx_2().my(px(4.0)).flex_none().bg(t.line))
                 .child(row("delete-pages", "delete", delete, true, Box::new(|this, _, cx| this.delete_picked(cx))))
                 .child(row("delete-before", "delete", "Delete pages before".into(), first > 0, Box::new(move |this, _, cx| this.delete_these((0..first).collect(), cx))))

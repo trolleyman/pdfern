@@ -36,6 +36,7 @@ fn menus() -> Menus {
     }
     let mut file = vec![
         e("page", "New", Nothing, NewDocument),
+        e("two-windows", "New window", Nothing, NewWindow),
         e("open", "Open...", Nothing, Open),
         None,
         e("save", "Save", Changes, Save),
@@ -60,7 +61,7 @@ fn menus() -> Menus {
     } else {
         edit.extend([None, e("settings", "Settings", Nothing, ShowSettings)]);
         if !cfg!(target_family = "wasm") {
-            file.extend([None, e("close", "Quit", Nothing, Close)]);
+            file.extend([None, e("close", "Quit", Nothing, Quit)]);
         }
     }
     let view = vec![
@@ -74,6 +75,7 @@ fn menus() -> Menus {
         e("columns-2", "Two columns", Document, TwoColumns),
         e("columns-3", "Three columns", Document, ThreeColumns),
         e("columns-4", "Four columns", Document, FourColumns),
+        None,
         e("sidebar", "Sidebar", Document, ToggleSidebar),
         e("markup", "Tools", Document, Markup),
     ];
@@ -136,7 +138,7 @@ pub fn menu_bar(columns: usize) -> Vec<Menu> {
         MenuItem::action("Hide Others", HideOthers),
         MenuItem::action("Show All", ShowAll),
         MenuItem::separator(),
-        MenuItem::action("Quit PDFrond", Close),
+        MenuItem::action("Quit PDFrond", Quit),
     ]);
     let window = Menu::new("Window").items([
         MenuItem::action("Minimise", Minimize),
