@@ -65,7 +65,7 @@ enum Action {
 }
 
 #[derive(Clone, PartialEq)]
-enum Editing {
+pub(super) enum Editing {
     /// What a field of a form says.
     Form(usize, usize),
     /// The rest is in `Markup::draft`.
@@ -267,6 +267,7 @@ pub(super) struct Typing {
     text: String,
     selection: std::ops::Range<usize>,
     draft: Option<Draft>,
+    answer: Option<super::comments::Paused>,
 }
 
 pub(super) struct Markup {
@@ -388,6 +389,16 @@ impl Markup {
 
     pub(super) fn choose(&mut self, one: (usize, usize)) {
         self.chosen = Some(one);
+    }
+
+    pub(super) fn chosen_place(&self) -> Option<(usize, usize)> {
+        self.chosen
+    }
+
+    /// The comment that is open has another number now.
+    pub(super) fn follow_comment(&mut self, page: usize, id: usize) {
+        self.chosen = Some((page, id));
+        self.editing = Some(Editing::Comment(page, id));
     }
 
     pub(super) fn field(&self) -> &Entity<Field> {
@@ -531,7 +542,11 @@ impl Viewer {
     }
 
     fn add(&mut self, page: usize, new: New, opacity: f32, cx: &mut Context<Self>) -> Option<usize> {
-        match self.document.as_ref()?.annotate(page, new).and_then(|new| see_through(new, page, opacity)) {
+        // In a review it matters whose they are.
+        let is_comment = matches!(new, New::Comment { .. });
+        let added = self.document.as_ref()?.annotate(page, new).and_then(|new| see_through(new, page, opacity));
+        let added = added.and_then(|(d, id)| Ok((if is_comment { self.sign_comment(d, page, id, true, cx)? } else { d }, id)));
+        match added {
             Ok((document, id)) => {
                 self.edit(document, cx);
                 Some(id)
@@ -598,7 +613,9 @@ impl Viewer {
             }
             let last = new.as_ref().unwrap_or(&document);
             let opacity = self.markup.opacity(Tool::Mark(mark));
-            match last.annotate(page, New::Mark { mark, parts: &parts, turn: text.turn(), color }).and_then(|new| see_through(new, page, opacity)) {
+            match last.annotate(page, New::Mark { mark, parts: &parts, turn: text.turn(), color }).and_then(|new| see_through(new, page, opacity))
+                .and_then(|(d, id)| Ok((self.sign_comment(d, page, id, true, cx)?, id)))
+            {
                 Ok((marked, id)) => {
                     new = Some(marked);
                     last_one = Some((page, id));
@@ -640,7 +657,7 @@ impl Viewer {
 
     /// Whether something is being typed or drawn that is not in the document yet.
     pub(super) fn has_unfinished(&self, cx: &App) -> bool {
-        if self.typed_title(cx).is_some() {
+        if self.typed_title(cx).is_some() || self.is_answering(cx) {
             return true;
         }
         if let Some(draft) = &self.markup.draft {
@@ -657,11 +674,12 @@ impl Viewer {
         let (before, draft) = (self.markup.editing.clone(), self.markup.draft.clone());
         self.markup.action = None;
         self.finish_strokes(cx);
+        let answer = self.pause_answer(cx);
         if text.trim().is_empty() && draft.as_ref().is_some_and(|d| d.old.is_some()) {
             // Cleared to type something else. Until then the old text stays in the document.
             self.markup.stop_typing();
             self.settle(cx);
-            return Some(Typing { editing: before?, text, selection, draft });
+            return Some(Typing { editing: before?, text, selection, draft, answer });
         }
         let written = self.finish_editing(cx);
         self.settle(cx);
@@ -670,11 +688,11 @@ impl Viewer {
             new @ (Editing::NewText(..) | Editing::NewComment(..)) if text.trim().is_empty() => new,
             _ => written?,
         };
-        Some(Typing { editing, text, selection, draft })
+        Some(Typing { editing, text, selection, draft, answer })
     }
 
     pub(super) fn resume_typing(&mut self, typing: Option<Typing>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Typing { editing, text, selection, draft }) = typing else { return };
+        let Some(Typing { editing, text, selection, draft, answer }) = typing else { return };
         if let Editing::Form(page, id) = editing {
             let Some(field) = self.form_field(page, id) else { return };
             self.type_in(page, &field, window, cx);
@@ -692,6 +710,7 @@ impl Viewer {
             f.set_text(text, cx);
             f.select(selection, cx);
         });
+        self.resume_answer(answer, window, cx);
         self.redraft(cx);
     }
 
@@ -720,7 +739,7 @@ impl Viewer {
 
     /// Gives the focus back to the pages when nothing is being typed.
     pub(super) fn leave_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.markup.editing.is_none() && self.markup.field.read(cx).is_focused(window) {
+        if self.markup.editing.is_none() && (self.markup.field.read(cx).is_focused(window) || self.comments.fields()[0].read(cx).is_focused(window)) {
             self.focus.focus(window, cx);
         }
     }
@@ -800,6 +819,7 @@ impl Viewer {
         }
         let Some((page, a)) = self.chosen().filter(|(_, a)| !a.locked) else { return };
         self.markup.editing = None;
+        self.drop_answer();
         self.abandon(cx);
         self.markup.chosen = None;
         self.markup.cropping = false;
@@ -974,11 +994,12 @@ impl Viewer {
     }
 
     /// Returns what the text belongs to now, if it is still there.
-    fn finish_editing(&mut self, cx: &mut Context<Self>) -> Option<Editing> {
+    pub(super) fn finish_editing(&mut self, cx: &mut Context<Self>) -> Option<Editing> {
         let look = self.typing_look();
         let field = self.markup.field.read(cx);
         let shown = if field.masked { "*".repeat(field.text().chars().count()) } else { field.text().to_string() };
         let result = self.write_typed(cx);
+        self.finish_answer(cx);
         if let Some((page, look)) = look.filter(|_| !shown.trim().is_empty() && result.is_some()) {
             self.keep_until_drawn(page, Kept::Text(look, shown));
         }
@@ -1029,8 +1050,13 @@ impl Viewer {
             }
             Editing::Comment(page, id) => {
                 let text = text.trim_end();
-                if self.annotation((page, id)).is_some_and(|old| old.text.trim_end() != text) {
-                    self.change(page, id, Change::Text(text), cx);
+                let old = self.annotation((page, id)).filter(|old| old.text.trim_end() != text && old.kind != Kind::Text);
+                if let (Some(old), Some(document)) = (old, self.document.clone()) {
+                    let new = document.change_annotation(page, id, Change::Text(text));
+                    match new.and_then(|new| self.sign_comment(new, page, id, old.text.trim().is_empty(), cx)) {
+                        Ok(new) => self.edit(new, cx),
+                        Err(e) => self.say(failed(e), cx),
+                    }
                 }
                 Some(editing)
             }
@@ -1278,7 +1304,7 @@ impl Viewer {
         let near = |p: Spot| (p.0 - at.0).hypot(p.1 - at.1) <= REACH;
 
         // The handles of what is chosen come first.
-        if (self.markup.editing.is_none() || self.markup.draft.is_some())
+        if (matches!(self.markup.editing, None | Some(Editing::Comment(..))) || self.markup.draft.is_some())
             && let Some((on, a)) = self.chosen()
         {
             let (a_is_text, a_id) = (a.kind == Kind::Text, a.id);
@@ -1474,7 +1500,8 @@ impl Viewer {
     }
 
     /// Shows the comment of something, ready to change.
-    fn start_comment(&mut self, page: usize, a: &Annotation, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn start_comment(&mut self, page: usize, a: &Annotation, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_answer(cx);
         self.start_editing(Editing::Comment(page, a.id), a.text.clone(), window, cx);
         // Delete removes a highlight. A comment is there to be typed in.
         if a.kind != Kind::Comment || a.fixed_text {
@@ -2741,28 +2768,35 @@ impl Viewer {
             return self.no_card();
         }
         let small = icon_button;
+        // What has a bar of its own has a button for its comment there.
+        let button = a.as_ref().filter(|_| !comment).and_then(|a| self.comment_button(page, a));
+        let line = a.as_ref().filter(|_| button == Some(true)).and_then(|a| self.comment_line(page, a, t, cx));
         let locked = a.as_ref().is_some_and(|a| a.locked);
         let kind = a.as_ref().map(|a| a.kind);
+        let bare = comment && matches!(kind, Some(Kind::Text | Kind::Drawing | Kind::Picture | Kind::Figure(_)));
         let palette = match kind {
+            _ if bare => None,
             Some(Kind::Mark(Mark::Highlight) | Kind::Comment) => Some(LIGHT),
             Some(Kind::Mark(_) | Kind::Text | Kind::Drawing | Kind::Figure(_)) => Some(STRONG),
             _ => None,
         };
         let measure = match kind {
+            _ if bare => None,
             Some(Kind::Text) if !locked => Some(Measure::Text),
             Some(Kind::Drawing) if !locked => Some(Measure::Pen),
             Some(Kind::Figure(_)) if !locked => Some(Measure::Edge),
             _ => None,
         };
-        let is_cropped = kind == Some(Kind::Picture);
-        let figure = if let Some(Kind::Figure(figure)) = kind { Some(figure).filter(|_| !locked) } else { None };
-        let has_faces = kind == Some(Kind::Text) && !locked;
+        let is_cropped = kind == Some(Kind::Picture) && !bare;
+        let figure = if let Some(Kind::Figure(figure)) = kind { Some(figure).filter(|_| !locked && !bare) } else { None };
+        let has_faces = kind == Some(Kind::Text) && !locked && !bare;
+        let more = a.as_ref().filter(|_| comment).map_or(0.0, |a| self.more_height(page, a.id));
         let at = if comment {
             const WIDTH: f32 = 264.0;
             // Beside it, or below if there is no room.
             let below = to.0 + 10.0 + WIDTH >= self.view.0 - SCROLLBAR;
             let left = if below { (self.view.0 - SCROLLBAR - WIDTH - 8.0).max(8.0) } else { to.0 + 10.0 };
-            (left, if below { to.1 + 8.0 } else { from.1 }.clamp(8.0, (self.view.1 - 190.0).max(8.0)))
+            (left, if below { to.1 + 8.0 } else { from.1 }.clamp(8.0, (self.view.1 - 190.0 - more).max(8.0)))
         } else {
             let wide = 74.0
                 + if palette.is_some() { 230.0 } else { 0.0 }
@@ -2771,10 +2805,11 @@ impl Viewer {
                 + if figure.is_some() && self.markup.for_inside { 27.0 } else { 0.0 }
                 + if figure.is_some_and(|f| !f.is_line()) { 96.0 } else { 0.0 }
                 + if figure == Some(Figure::Box) { 172.0 } else { 0.0 }
-                + if is_cropped { 32.0 } else { 0.0 };
+                + if is_cropped { 32.0 } else { 0.0 }
+                + if button.is_some() { 32.0 } else { 0.0 };
             let left = ((from.0 + to.0 - wide) / 2.0).min(self.view.0 - SCROLLBAR - 8.0 - wide).max(8.0);
             let lowest = self.view.1 - if self.markup.open { 64.0 } else { 0.0 };
-            let high = if has_faces { 42.0 + FACES } else { 42.0 };
+            let high = 42.0 + if has_faces { FACES } else { 0.0 } + if line.is_some() { 28.0 } else { 0.0 };
             (left, if to.1 + 12.0 + high < lowest { to.1 + 12.0 } else { (from.1 - high - 48.0).max(8.0) })
         };
         // Under the mouse it stays where it is, also when what it is for gets larger.
@@ -2805,7 +2840,7 @@ impl Viewer {
                 .children(colors)
                 .children(size)
                 .children(round)
-                .when(kind == Some(Kind::Picture), |d| {
+                .when(is_cropped, |d| {
                     let look = if self.markup.cropping { Look::On } else { Look::Normal };
                     d.child(small("crop", "Crop", look, t).on_click(cx.listener(|this, _, _, cx| {
                         this.markup.cropping = !this.markup.cropping;
@@ -2813,6 +2848,11 @@ impl Viewer {
                     })))
                 })
                 .child(div().flex_1())
+                .when_some(a.clone().zip(button), |d, (a, _)| {
+                    d.child(small("comment", "Comment", Look::Normal, t).on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_comment(page, &a, window, cx);
+                    })))
+                })
                 .children(stack)
                 .when(a.is_some(), |d| {
                     d.child(small("delete", "Delete (Del)", Look::Normal, t).on_click(cx.listener(|this, _, window, cx| {
@@ -2822,9 +2862,10 @@ impl Viewer {
         });
         let faces = has_faces.then(|| self.face_control(true, t, cx));
 
-        let fixed = a.as_ref().filter(|a| a.fixed_text).map(|a| a.text.clone());
+        let fixed = a.as_ref().filter(|a| a.fixed_text || a.kind == Kind::Text).map(|a| a.text.clone());
         let is_fixed = fixed.is_some();
-        let author = a.as_ref().map(|a| a.author.clone()).filter(|a| !a.is_empty());
+        let head = a.as_ref().filter(|_| comment).and_then(|a| self.comment_head(page, a, t, cx));
+        let answers = a.as_ref().filter(|_| comment).and_then(|a| self.draw_answers(page, a, t, cx));
         let card = div()
             .id("card")
             .absolute()
@@ -2845,7 +2886,7 @@ impl Viewer {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         Some(if comment {
             card.w(px(264.0))
-                .children(author.map(|a| div().text_color(t.faint).text_size(px(12.0)).truncate().child(a)))
+                .children(head)
                 .child(
                     div()
                         .id("comment")
@@ -2865,9 +2906,10 @@ impl Viewer {
                             }
                         })),
                 )
+                .children(answers)
                 .child(row)
         } else {
-            card.children(faces).child(row)
+            card.children(faces).child(row).children(line)
         })
     }
 

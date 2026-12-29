@@ -499,6 +499,10 @@ impl Field {
         &self.content
     }
 
+    pub fn set_placeholder(&mut self, text: impl Into<SharedString>) {
+        self.placeholder = text.into();
+    }
+
     /// Replaces the text without reporting a change.
     pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.content = text.into();

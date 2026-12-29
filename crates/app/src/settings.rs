@@ -73,6 +73,8 @@ pub struct Settings {
     pub sidebar_width: f32,
     /// Where the last file was opened, to start there next time.
     pub folder: Option<PathBuf>,
+    /// The name for comments. If it is empty, that is the one the system has.
+    pub author: String,
 }
 
 /// How wide the sidebar can be, and is at first.
@@ -88,6 +90,7 @@ impl Global for Settings {}
 impl Settings {
     fn read(text: &str) -> Settings {
         let folder = text.lines().rev().find_map(|l| l.strip_prefix("folder="));
+        let author = text.lines().rev().find_map(|l| l.strip_prefix("author="));
         let width = text.lines().rev().find_map(|l| l.trim().strip_prefix("sidebar-width=")?.parse().ok());
         let count = |key: &str, allowed: std::ops::RangeInclusive<usize>| {
             let stored = text.lines().rev().find_map(|l| l.trim().strip_prefix(key)?.parse().ok());
@@ -107,6 +110,7 @@ impl Settings {
             thumb_columns: count("thumbnail-columns=", THUMB_COLUMNS),
             sidebar_width: width.filter(|w| SIDEBAR_WIDTHS.contains(w)).unwrap_or(SIDEBAR_WIDTH),
             folder: folder.map(PathBuf::from).filter(|f| f.is_absolute()),
+            author: author.unwrap_or_default().trim().into(),
         }
     }
 
@@ -124,6 +128,7 @@ impl Settings {
             + &format!("columns={}\nthumbnail-columns={}\n", self.columns, self.thumb_columns)
             + &format!("sidebar-width={}\n", self.sidebar_width)
             + &folder.map(|f| format!("folder={f}\n")).unwrap_or_default()
+            + &format!("author={}\n", self.author.replace(['\n', '\r'], " "))
     }
 
     pub fn load(cx: &mut App) {
@@ -304,7 +309,7 @@ mod tests {
 
     #[test]
     fn reads_back_what_it_writes() {
-        let settings = Settings { appearance: Appearance::Dark, zoom: Zoom::Width, sidebar: Sidebar::Hidden, acceleration: Acceleration::Off, tools: Tools::Hidden, smooth: Smooth::Off, history: History::Hidden, home_end: HomeEnd::Off, spelling: Spelling::Off, columns: 3, thumb_columns: 4, sidebar_width: 312.0, folder: Some("/a folder/=b ".into()) };
+        let settings = Settings { appearance: Appearance::Dark, zoom: Zoom::Width, sidebar: Sidebar::Hidden, acceleration: Acceleration::Off, tools: Tools::Hidden, smooth: Smooth::Off, history: History::Hidden, home_end: HomeEnd::Off, spelling: Spelling::Off, columns: 3, thumb_columns: 4, sidebar_width: 312.0, folder: Some("/a folder/=b ".into()), author: "Ada = Ben".into() };
         assert_eq!(Settings::read(&settings.text()), settings);
     }
 
@@ -312,7 +317,7 @@ mod tests {
     fn uses_defaults_for_what_it_does_not_know() {
         let settings = Settings::read("appearance=purple\nnonsense\nzoom=actual\nsidebar-width=1e9\ncolumns=0\nthumbnail-columns=99");
         let expected =
-            Settings { appearance: Appearance::System, zoom: Zoom::Actual, sidebar: Sidebar::Shown, acceleration: Acceleration::On, tools: Tools::Shown, smooth: Smooth::On, history: History::Shown, home_end: HomeEnd::Document, spelling: Spelling::On, columns: 1, thumb_columns: 1, sidebar_width: SIDEBAR_WIDTH, folder: None };
+            Settings { appearance: Appearance::System, zoom: Zoom::Actual, sidebar: Sidebar::Shown, acceleration: Acceleration::On, tools: Tools::Shown, smooth: Smooth::On, history: History::Shown, home_end: HomeEnd::Document, spelling: Spelling::On, columns: 1, thumb_columns: 1, sidebar_width: SIDEBAR_WIDTH, folder: None, author: String::new() };
         assert_eq!(settings, expected);
     }
 }

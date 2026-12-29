@@ -19,7 +19,7 @@ pub(super) struct Signed {
     pub(super) text: String,
 }
 
-const MONTHS: [&str; 12] =
+pub(super) const MONTHS: [&str; 12] =
     ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
 /// `D:20261228120000Z` as people write it.
@@ -30,7 +30,7 @@ fn written_date(time: &str) -> Option<String> {
 }
 
 /// Seconds since 1970 as a year, month, day, hour, minute and second.
-fn calendar(seconds: u64) -> [u64; 6] {
+pub(super) fn calendar(seconds: u64) -> [u64; 6] {
     let (days, rest) = (seconds / 86400, seconds % 86400);
     // Counted from March of the year 0, so that leap days come last.
     let days = days + 719_468;
@@ -43,7 +43,7 @@ fn calendar(seconds: u64) -> [u64; 6] {
     [year + era * 400 + (m <= 2) as u64, m, d, rest / 3600, rest / 60 % 60, rest % 60]
 }
 
-fn now() -> u64 {
+pub(super) fn now() -> u64 {
     #[cfg(target_family = "wasm")]
     let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH);
     #[cfg(not(target_family = "wasm"))]

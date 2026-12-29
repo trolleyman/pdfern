@@ -73,7 +73,7 @@ macro_rules! icons {
 icons![
     "sidebar", "open", "search", "scan", "arrange", "print", "plus", "minus", "up", "down", "menu", "certificate", "copy", "select-all", "page", "licence", "source", "page-before", "page-after", "rotate-left", "left", "right", "info", "close", "width", "minimize", "maximize", "restore", "settings", "save", "save-as",
     "undo", "redo", "rotate", "markup", "highlight", "underline", "strike", "comment", "text", "pen", "picture", "sign", "crop", "delete", "layers", "shapes", "select", "box", "oval", "triangle", "line", "arrow", "fit-page", "columns-1", "columns-2", "columns-3", "columns-4", "check", "two-windows", "page-add",
-    "key-command", "key-shift", "key-option", "key-control", "key-enter", "key-erase", "key-left", "key-right"];
+    "key-command", "key-shift", "key-option", "key-control", "key-enter", "key-erase", "key-left", "key-right", "bookmark", "send"];
 
 #[cfg(test)]
 pub fn has_icon(name: &str) -> bool {

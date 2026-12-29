@@ -123,6 +123,7 @@ impl Viewer {
         if self.search.open {
             self.search_again(&changed, &document.clone(), cx);
         }
+        self.comments_changed(&changed, cx);
         self.versions.undo.push(before);
         self.versions.redo.clear();
         cx.notify();
@@ -262,6 +263,7 @@ impl Viewer {
             return Some(old);
         }
 
+        self.comments_changed(&changed, cx);
         self.scans = None;
         if self.about == Some(about::About::Document) {
             self.count_scans(cx);

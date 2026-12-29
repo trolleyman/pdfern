@@ -3,6 +3,7 @@
 //! Desktop: `pdfrond [file.pdf] [--bench]`. Web: `?file=path` opens a file from the same site.
 #![cfg_attr(target_family = "wasm", no_main)]
 
+mod author;
 mod bench;
 mod field;
 mod frame;
