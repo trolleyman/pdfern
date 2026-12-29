@@ -2,74 +2,23 @@
 
 What is done, what comes next, and why things are the way they are. For what PDFrond is, see [README.md](README.md).
 
-**Status (28 December 2026): steps 1 to 9 are finished on Linux, and most of them were tried on macOS.** What comes next is in the two lists below.
+**Status (29 December 2026): steps 1 to 9 are finished on Linux, and most of them were tried on macOS.** What comes next is in the list below.
 
 ## Being worked on
 
-In this order. Finished ones are ticked, and removed with the next release.
+For v0.1.2. Finished ones are ticked, and removed with the next release.
 
-- [x] Text boxes: one way of editing, in the box itself at its angle and size, with the handles and the bar there while typing
-- [x] What is dragged and its frame move together
-- [x] The bar beside something stays still while it is used, and has a list of sizes that also takes any number
-- [x] The colour picker opens at its bar, and colours change while dragging in it, as one step to undo
-- [x] Colours and sizes show above the tools, only for tools that have them. Pen size.
-- [x] The comment tool stays on. Ctrl+Z in the signature box takes back a line.
-- [x] The message and the page controls are in the middle of the pages. The picture chooser starts with pictures only.
-- [x] About: licence below the version, back at the top left, scroll bars. A document panel for the title, file, pages and scans.
-- [x] Save as in the toolbar, and lines between groups of tools
-- [x] A burger button with File, Edit, View, Go and Help, also opened by Alt; the same as a real menu bar on macOS
-- [x] The logo at the top left, which opens About. A cog for the settings.
-- [x] Icons in the menu of a page
-- [x] Text recognition out of the toolbar, and greyed out when no page is a scan
-- [x] The title after the name of the file, and a click on it to change it. The tools are always there; F6 hides them.
-- [x] A review of all of this
-- [x] Dragging several pages, as [planned](#plan-dragging-several-pages)
-- [x] The signature box, as [planned](#plan-signatures)
-- [x] Smooth scrolling with a mouse wheel, on by default on Linux, with a setting to switch it off
-- [x] macOS: opening files from the Finder, printing, asking about changes when it is quit from the Dock, a file chooser that knows what it is for, and the keys and menus of a Mac
-- [ ] macOS on GitHub: the unit tests, and `scripts/test-macos.swift`, which tries the app itself
-- [x] Web: a loading screen with a bar while the app is fetched, rather than a blank page
-- [x] Narrow windows and phones: the toolbar must not overlap (page number over the buttons at about 400 pixels), and what does not fit goes in the menu
-- [x] Phones: no sidebar at first, and over the pages when opened. Touch: one finger scrolls, two zoom. A finger also draws, marks and
-  moves what is chosen, and selects text after staying on it.
-- [x] The toolbar without the logo, with a line between the page and the zoom. A dot beside the size of the pen, as thick as the line.
-- [ ] v0.1.1 with everything above (the version is set; new screenshots are in `docs`, and have to go to the website too)
-- [x] Text boxes: other fonts, bold and italic, also for only the selected part. The fonts are those that every PDF viewer has.
-- [x] The sidebar glides to the page in view. The title is edited in place. No page number or zoom without a document.
-- [x] Huge images: read a strip at a time and shrunk on the way, so that hardly more than what is shown is in memory. `issue19517`
-  takes 0.2 GB rather than 9 when its page fits the window. Not JPEGs, whose decoder can not do that.
-- [x] Alt+Left also goes back after Home, End, a page number and a click on a thumbnail, not only after links and bookmarks. Alt+Right
-  goes forward again. Buttons for both, which a setting hides.
-- [ ] Signing the installers: SignPath for Windows and an Apple developer account, both of which need the owner of the project
-- [ ] Rename the local folder to `pdfrond`
-
-## Next
-
-Asked for on 28 December 2026. Finished ones are ticked.
-
-- [x] Opacity in the colour picker, everywhere that has it, such as for drawing
-- [x] The text tool stays on after adding a text box
-- [x] Text in several colours: for the selected part, or else for all of the text box
-- [x] The highlighter where there is no text: draws freely, as wide and see-through as a highlight
-- [x] Deleting all annotations at once (highlights, comments, text boxes, drawings and so on), from a menu
-- [x] Choosing several things, to delete them or change their colour together
-- [x] A tool to choose things with a rectangle, next to the one for moving. Together with that one, it also chooses what is part of the page.
-- [x] Moving text of a page takes its highlights, underlines and strike outs along. Deleting it deletes them too.
-- [x] Ctrl+A chooses all pages when one is chosen in the sidebar
-- [x] A setting so that Home and End do not go to the start and end of the document
-- [x] Go > To page, as another way to the number in the toolbar
-- [x] Keys in tooltips look like keys, rather than `(Cmd+F)` as text
-- [x] Deleting all pages before or after one, from its menu in the sidebar
-- [x] White as one of the colours for text and lines
-- [x] What lies above a picture stays there while the picture is held, rather than vanishing until the page is drawn again
-- [x] Moving things from one page to another
-- [x] The order of what lies on top of each other: to the front, forward, backward and to the back, in the bar beside what is chosen. Text and
-  pictures that are part of the page always stay below what was added.
-- [x] A bar beside what is chosen with the tool for moving, at least to delete it
 - [x] Shapes: boxes, also with round corners, ovals, triangles, lines and arrows, with a colour and width for the line and a colour for the
   inside. A bar above the tools has them.
-- [ ] PowerPoint and Word files: open them as a PDF, drop them in as pages, and add them to the end of one, all as with pictures. By far
-  the largest of these, as nothing here can lay out such files yet.
+- [x] Choosing several things, with Shift or a tool with a rectangle, to move, delete or colour them together. The tool can also choose the
+  text and pictures that are part of the page.
+- [x] Moving text of a page takes its highlights, underlines and strike outs along. Deleting it deletes them too.
+- [x] The window for colours closes when the page is pressed
+- [ ] PowerPoint and Word files: open them as a PDF, drop them in as pages, and add them to the end of one, all as with pictures. The app
+  is ready for them, and `crates/office` is being written.
+- [ ] v0.1.2 with everything above. New screenshots are needed in `docs` and on the website, as the toolbar changed.
+- [ ] Signing the installers: SignPath for Windows and an Apple developer account, both of which need the owner of the project
+- [ ] Rename the local folder to `pdfrond`, where it still has its old name
 
 ### Plan: signatures
 
@@ -199,6 +148,7 @@ searching have been tried.
 - `crates/sign`: certificates and their signatures, apart from PDF.
 - `crates/app`: the app. `viewer.rs` is the window, `viewer/edit.rs` undo and saving, `viewer/forms.rs` forms, `viewer/pages.rs` changing pages, `viewer/arrange.rs` moving what is on them, `viewer/float.rs` what is chosen and drawn by the app itself, `viewer/menu.rs` the menus, `viewer/certificate.rs` signing, `ocr.rs` recognising text, `field.rs` the text field, `platform.rs` files and printing, `macos.rs` what GPUI leaves out there,
   `style.rs` colours and buttons, `frame.rs` the window's title bar and edges, `touch.rs` dragging with a finger, `viewer/group.rs` several chosen things, `settings.rs` the settings, `bench.rs` the `--bench` option.
+- `crates/office`: Word and PowerPoint files as PDFs, with krilla for writing and parley for laying out text. Apart from the PDF library.
 - `crates/bench`: compares rendering with hayro and Poppler.
 - `crates/wasm` and `web`: the earlier plain web viewer, now replaced by `crates/app` and kept only for comparison.
 - `scripts/fetch-corpus.sh`: downloads the test PDFs, which are not in git.
