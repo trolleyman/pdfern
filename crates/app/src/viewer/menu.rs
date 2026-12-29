@@ -42,6 +42,7 @@ fn menus() -> Menus {
         e("save", "Save", Changes, Save),
         e("save-as", "Save as...", Document, SaveAs),
         e("save-as", "Save without annotations...", Document, SaveClean),
+        e("save-as", "Export to Word...", Document, SaveWord),
         None,
         e("info", "Document details", Document, ShowDocument),
         e("lock", "Password...", Document, SetPassword),

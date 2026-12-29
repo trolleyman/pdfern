@@ -8,13 +8,16 @@ Fast, open source, local-first PDF editor for desktop and web.
 ## Features
 
 - Opens PDFs, pictures, and Word and PowerPoint files
-- Viewer with thumbnails, bookmarks, search and printing (not on Windows yet)
-- Highlights, comments, drawing, shapes, text boxes and pictures
-- Forms
+- Viewer with thumbnails, bookmarks, search and printing
+- Highlights, comments with replies, drawing, shapes, text boxes and pictures
+- Edit the text of a page
+- Fill in forms, and make them
 - Reorder, rotate, delete and add pages
 - Move text, pictures and shapes, also to other pages
 - OCR for scans (English only)
 - Signatures: drawn, from a photo, or with a certificate
+- Export to Word
+- Compress files, and protect them with a password
 - Dark mode
 
 | | |

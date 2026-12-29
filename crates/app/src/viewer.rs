@@ -24,6 +24,7 @@ mod recovery;
 mod password;
 mod signature;
 mod spelling;
+mod word;
 
 use crate::bench::Bench;
 pub use recent::OpenRecent;
@@ -52,7 +53,7 @@ actions!(
     [
         Open, Print, Find, FindNext, FindPrevious, CopyText, SelectAll, ZoomIn, ZoomOut, ActualSize, FitWidth, FitPage, OneColumn, TwoColumns, ThreeColumns, FourColumns, NewDocument, NewWindow, Quit, ToggleSidebar,
         LineUp, LineDown, ScrollLeft, ScrollRight, PageUp, PageDown, FirstPage, LastPage, Dismiss, Close, Back, Forward, Home, End, ToPage, DeleteAnnotations, ShowSettings,
-        Highlight, Underline, TextBox, Markup, PastePicture, Remove, Save, SaveAs, SaveClean, SetPassword, Compress, Undo, Redo, RotateRight, RotateLeft, Confirm,
+        Highlight, Underline, TextBox, Markup, PastePicture, Remove, Save, SaveAs, SaveClean, SaveWord, SetPassword, Compress, Undo, Redo, RotateRight, RotateLeft, Confirm,
         ShowAbout, ShowLicences, ShowSource, ShowDocument, Recognize, AddSignature, SignWithCertificate,
         Bold, Italic, Hide, HideOthers, ShowAll, Minimize, ZoomWindow, FullScreen
     ]
@@ -3345,6 +3346,7 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &SaveClean, _, cx| this.save_clean(cx)))
             .on_action(cx.listener(|this, _: &SetPassword, window, cx| this.open_locking(window, cx)))
             .on_action(cx.listener(|this, _: &Compress, _, cx| this.open_compressing(cx)))
+            .on_action(cx.listener(|this, _: &SaveWord, _, cx| this.save_word(cx)))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(cx.listener(|this, _: &LineUp, _, cx| this.nudge(0.0, -60.0, cx)))
             .on_action(cx.listener(|this, _: &LineDown, _, cx| this.nudge(0.0, 60.0, cx)))

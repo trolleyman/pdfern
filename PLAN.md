@@ -29,7 +29,7 @@ What people open Acrobat for:
   versions in the file. Needs a test that looks for the words in the saved bytes, as a mistake would show what somebody meant to hide.
 - [x] Sums and formats in forms: the usual scripts that Acrobat writes itself and short formulas, not all of JavaScript
 - [x] Making forms to fill in, with a single tool in the bar at the bottom. To be tried in Acrobat.
-- [ ] Export to Word
+- [x] Export to Word, with headings, lists, tables, columns and footnotes. To be tried in Word itself. Drawings become pictures.
 
 Expected, but few would leave over them:
 
