@@ -1560,7 +1560,7 @@ fn numbers32(v: &[f64]) -> Vec<f32> {
 }
 
 /// Finds the `EI` that ends inline image data.
-fn inline_end(data: &[u8], start: usize) -> usize {
+pub(crate) fn inline_end(data: &[u8], start: usize) -> usize {
     let mut at = start;
     while let Some(found) = crate::parser::find(data, b"EI", at) {
         at = found + 1;

@@ -5,15 +5,16 @@ use crate::object::{Dict, Object, Stream};
 use tiny_skia::{IntSize, Pixmap};
 
 /// Interleaved samples as stored, before colour conversion.
-struct Samples {
-    width: usize,
-    height: usize,
-    components: usize,
-    bits: usize,
-    data: Vec<u8>,
+pub(crate) struct Samples {
+    pub(crate) width: usize,
+    pub(crate) height: usize,
+    /// 0 if the codec does not say.
+    pub(crate) components: usize,
+    pub(crate) bits: usize,
+    pub(crate) data: Vec<u8>,
     /// Set when the codec knows the colour space better than the dictionary.
     space: Option<Space>,
-    alpha: Option<Vec<u8>>,
+    pub(crate) alpha: Option<Vec<u8>>,
 }
 
 const MAX_PIXELS: usize = 1 << 28;
@@ -46,6 +47,22 @@ fn jpeg_components(data: &[u8]) -> Option<[u8; 3]> {
         }
         at += 2 + u16::from_be_bytes([high, low]) as usize;
     }
+}
+
+/// The colours that a JPEG 2000 file says it has, if they are plain ones.
+pub(crate) fn jpx_space(data: &[u8]) -> Option<Space> {
+    use hayro_jpeg2000::{ColorSpace, Image};
+    match Image::new(data, &Default::default()).ok()?.color_space() {
+        ColorSpace::Gray => Some(Space::Gray),
+        ColorSpace::RGB => Some(Space::Rgb),
+        ColorSpace::CMYK => Some(Space::Cmyk),
+        _ => None,
+    }
+}
+
+/// All samples of an image, as they are stored.
+pub(crate) fn whole(file: &File, stream: &Stream) -> Option<Samples> {
+    samples(file, stream, Early { factor: &|_, _| 1, channels: None }, &mut |_| {}).filter(|s| s.width > 0 && s.height > 0)
 }
 
 fn samples(file: &File, stream: &Stream, early: Early, warn: &mut dyn FnMut(&str)) -> Option<Samples> {
@@ -297,7 +314,7 @@ fn unpack(s: &Samples, components: usize) -> Vec<u16> {
 }
 
 /// Single channel coverage, for stencils and soft masks.
-fn gray(
+pub(crate) fn gray(
     file: &File,
     stream: &Stream,
     factor: &dyn Fn(usize, usize) -> usize,

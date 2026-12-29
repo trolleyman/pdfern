@@ -1,6 +1,6 @@
 //! Goes through the whole downloaded corpus, which takes minutes. To be run when what it tests changes:
 //! `cargo test --profile fast -p pdfrond-pdf --test sweep -- --ignored --nocapture`. With `KEEP` as a folder, files are left there.
-use pdfrond_pdf::Document;
+use pdfrond_pdf::{Document, Level, Shrinker};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -50,8 +50,8 @@ fn some_pages(document: &Document) -> Vec<usize> {
     pages
 }
 
-fn picture(document: &Document, page: usize) -> Vec<u8> {
-    document.render(page, 0.5).map(|r| r.rgba).unwrap_or_default()
+fn picture(document: &Document, page: usize, scale: f32) -> Vec<u8> {
+    document.render(page, scale).map(|r| r.rgba).unwrap_or_default()
 }
 
 #[test]
@@ -70,10 +70,66 @@ fn passwords_everywhere() {
             if new.page_count() != document.page_count() || new.title() != document.title() {
                 return Err(format!("{what}: other pages or title"));
             }
-            if let Some(page) = some_pages(document).into_iter().find(|p| picture(document, *p) != picture(new, *p)) {
+            if let Some(page) = some_pages(document).into_iter().find(|p| picture(document, *p, 0.5) != picture(new, *p, 0.5)) {
                 return Err(format!("{what}: page {} looks different", page + 1));
             }
         }
         Ok(())
+    });
+}
+
+/// The mean brightness of each square of 16 by 16 pixels.
+fn squares(rgba: &[u8], wide: usize) -> Vec<f64> {
+    let across = wide.div_ceil(16);
+    let mut sums = vec![(0u64, 0u64); across * (rgba.len() / 4 / wide).div_ceil(16)];
+    for (i, p) in rgba.chunks_exact(4).enumerate() {
+        let sum = &mut sums[i / wide / 16 * across + i % wide / 16];
+        *sum = (sum.0 + p[..3].iter().map(|v| *v as u64).sum::<u64>(), sum.1 + 3);
+    }
+    sums.into_iter().map(|(sum, count)| sum as f64 / count.max(1) as f64).collect()
+}
+
+fn words(document: &Document, page: usize) -> String {
+    document.text(page).unwrap_or_default().into_iter().map(|c| c.text).collect()
+}
+
+#[test]
+#[ignore]
+fn smaller_everywhere() {
+    sweep(|name, document| {
+        let before = document.save().len();
+        let start = std::time::Instant::now();
+        let mut work = Shrinker::new(document);
+        while work.step() {}
+        let took = start.elapsed().as_secs_f32();
+        let old: Vec<_> = some_pages(document).into_iter().map(|p| (p, picture(document, p, 1.0), words(document, p))).collect();
+        let (mut sizes, mut most) = (vec![], vec![]);
+        for level in Level::ALL {
+            let data = work.finish(level);
+            sizes.push(data.len());
+            keep(&format!("{name} {level:?}"), &data);
+            let new = Document::open(data).map_err(|e| format!("{level:?}: {}", e.0))?;
+            if new.page_count() != document.page_count() || new.title() != document.title() {
+                return Err(format!("{level:?}: other pages or title"));
+            }
+            // How far a square of a page is from what it was at the worst place. Not for single pixels, as thin lines in pictures
+            // fall on others.
+            let mut worst = 0.0f64;
+            for (page, was, text) in &old {
+                if words(&new, *page) != *text {
+                    return Err(format!("{level:?}: page {} has other text", page + 1));
+                }
+                let now = picture(&new, *page, 1.0);
+                if now.len() != was.len() {
+                    return Err(format!("{level:?}: page {} has another size", page + 1));
+                }
+                let wide = document.page_size(*page).0.round().max(1.0) as usize;
+                worst = squares(was, wide).iter().zip(squares(&now, wide)).map(|(a, b)| (a - b).abs()).fold(worst, f64::max);
+            }
+            most.push(worst);
+        }
+        println!("{name}\t{before}\t{sizes:?}\t{most:.1?}\t{took:.1} s");
+        // Scans of thin lines come close to this, as they are drawn from other pixels. Wrong colours are far beyond it.
+        if most.iter().any(|m| *m > 32.0) { Err(format!("looks different: {most:.1?}")) } else { Ok(()) }
     });
 }
