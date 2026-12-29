@@ -2,6 +2,7 @@
 mod about;
 mod arrange;
 mod beside;
+mod bookmarks;
 mod certificate;
 mod color;
 mod comments;
@@ -15,6 +16,7 @@ mod float;
 mod form_maker;
 mod forms;
 mod group;
+mod links;
 mod markup;
 pub mod menu;
 mod ocr;
@@ -25,6 +27,7 @@ mod redact;
 #[cfg(not(target_family = "wasm"))]
 mod recovery;
 mod password;
+mod popup;
 mod running;
 mod signature;
 mod tab;
@@ -62,7 +65,7 @@ actions!(
         Open, Print, Find, FindNext, FindPrevious, CopyText, SelectAll, ZoomIn, ZoomOut, ActualSize, FitWidth, FitPage, OneColumn, TwoColumns, ThreeColumns, FourColumns, NewDocument, NewWindow, Quit, ToggleSidebar,
         LineUp, LineDown, ScrollLeft, ScrollRight, PageUp, PageDown, FirstPage, LastPage, Dismiss, Close, Back, Forward, Home, End, ToPage, DeleteAnnotations, ShowSettings,
         Highlight, Underline, TextBox, Markup, PastePicture, Remove, Save, SaveAs, SaveClean, SaveWord, SetPassword, Compress, Undo, Redo, RotateRight, RotateLeft, Confirm,
-        ShowAbout, ShowLicences, ShowSource, ShowDocument, Recognize, Redact, AddSignature, SignWithCertificate, AddPageNumbers, EditHeaderFooter, EditWatermark, CropPages,
+        ShowAbout, ShowLicences, ShowSource, ShowDocument, Recognize, Redact, AddSignature, SignWithCertificate, AddPageNumbers, EditHeaderFooter, EditWatermark, CropPages, AddLink,
         Bold, Italic, Hide, HideOthers, ShowAll, Minimize, ZoomWindow, FullScreen, NewTab, NextTab, PreviousTab, ReopenTab, CloseWindow, AddTextBox
     ]
 );
@@ -91,7 +94,7 @@ pub fn keys(cx: &App) -> Vec<KeyBinding> {
         "left" ScrollLeft, "right" ScrollRight, "pageup" PageUp, "pagedown" PageDown, "shift-space" PageUp,
         "space" PageDown, "home" Home, "end" End, "secondary-home" FirstPage, "secondary-end" LastPage,
         "escape" Dismiss, "alt-left" Back, "alt-right" Forward, "secondary-z" Undo, "secondary-shift-z" Redo, "secondary-y" Redo, "enter" Confirm,
-        "secondary-u" Underline, "t" TextBox, "delete" Remove, "backspace" Remove,
+        "secondary-u" Underline, "secondary-k" AddLink, "t" TextBox, "delete" Remove, "backspace" Remove,
     ]);
     // A browser asks before it shows the clipboard, unless it does the pasting itself. See `platform::on_paste`.
     #[cfg(not(target_family = "wasm"))]
@@ -293,6 +296,8 @@ enum Drag {
     Markup,
     /// Moving pages in the sidebar, or only pressing on this one, from a position.
     Pages(usize, Point<Pixels>),
+    /// The same for a bookmark.
+    Bookmark(u32, Point<Pixels>),
     /// Moving the frame for cropping, on this page.
     Crop(usize),
 }
@@ -420,8 +425,11 @@ pub struct Viewer {
     thumb_range: Range<usize>,
     shown_page: usize,
     bookmarks: Vec<Bookmark>,
-    /// The bookmarks whose contents are shown, by index.
-    unfolded: HashSet<usize>,
+    /// The bookmarks whose contents are shown, by id.
+    unfolded: HashSet<u32>,
+    marking: bookmarks::Marking,
+    linking: links::Linking,
+    popup: Option<popup::Popup>,
     /// What the sidebar shows.
     side: Side,
     page_field: Entity<Field>,
@@ -482,7 +490,9 @@ impl Viewer {
         let markup = markup::Markup::new(cx);
         let comments = comments::Comments::new(cx);
         let [answer_field, name_field] = comments.fields();
+        let marking = bookmarks::Marking::new(cx);
         let subscriptions = vec![
+            cx.subscribe_in(marking.field(), window, Self::bookmark_event),
             cx.subscribe_in(answer_field, window, Self::answer_event),
             cx.subscribe_in(name_field, window, Self::name_event),
             cx.subscribe_in(markup.field(), window, Self::markup_event),
@@ -582,6 +592,9 @@ impl Viewer {
             thumb_range: 0..0,
             shown_page: 0,
             bookmarks: vec![],
+            marking,
+            linking: Default::default(),
+            popup: None,
             unfolded: HashSet::new(),
             side: Side::Pages,
             page_field,
@@ -760,6 +773,9 @@ impl Viewer {
         self.arrange.leave();
         self.maker.leave();
         self.redaction = Default::default();
+        self.marking.reset();
+        self.linking = Default::default();
+        self.popup = None;
         self.certifying = None;
         if let Some(summary) = certificate::summary(&signed) {
             self.message = Some(summary.into());
@@ -778,7 +794,7 @@ impl Viewer {
         self.pressed_link = None;
         self.history.clear();
         self.future.clear();
-        self.unfolded = (0..bookmarks.len()).filter(|i| bookmarks[*i].open).collect();
+        self.unfolded = bookmarks.iter().filter(|b| b.open).map(|b| b.id).collect();
         if self.side == Side::Bookmarks && bookmarks.is_empty() {
             self.side = Side::Pages;
         }
@@ -1729,6 +1745,7 @@ impl Viewer {
             Some(Drag::ThumbSlider) => self.keep_thumb_columns(cx),
             Some(Drag::Markup | Drag::Select(..)) => self.markup_up(window, cx),
             Some(Drag::Pages(page, _)) => self.drop_pages(page, cx),
+            Some(Drag::Bookmark(id, _)) => self.drop_bookmark(id, cx),
             _ => {}
         }
         if let Some((link, _)) = self.pressed_link.take() {
@@ -1757,6 +1774,7 @@ impl Viewer {
             }
             Some(Drag::SidebarEdge(grip)) => self.resize_sidebar(f32::from(self.mouse.x) + grip - self.corner.0),
             Some(Drag::Pages(_, start)) => self.drag_pages(start),
+            Some(Drag::Bookmark(id, start)) => self.drag_bookmark(id, start),
             Some(Drag::ThumbSlider) => {
                 let bar = self.thumb_slider.get();
                 let part = (f32::from(self.mouse.x - bar.left()) / f32::from(bar.size.width).max(1.0)).clamp(0.0, 1.0);
@@ -1775,7 +1793,7 @@ impl Viewer {
         if self.over_thumbs() {
             return self.pinch_thumbs(larger.max(0.01).ln() * 4.0, cx);
         }
-        let covered = self.settings_open || self.signing.is_some() || self.about.is_some() || self.resizing.is_some() || self.locking.is_some() || self.compressing.is_some() || self.password.is_some() || self.is_small() && self.sidebar_over;
+        let covered = self.settings_open || self.signing.is_some() || self.about.is_some() || self.resizing.is_some() || self.locking.is_some() || self.linking.is_open() || self.compressing.is_some() || self.password.is_some() || self.is_small() && self.sidebar_over;
         if self.document.is_none() || covered || x < 0.0 || y < 0.0 {
             return;
         }
@@ -1864,10 +1882,10 @@ impl Viewer {
         if self.shows_sidebar() && self.side == Side::Pages && self.glide() {
             window.request_animation_frame();
         }
-        if matches!(self.drag, Some(Drag::Pages(..))) {
+        if matches!(self.drag, Some(Drag::Pages(..) | Drag::Bookmark(..))) {
             let now = Instant::now();
             let seconds = self.autoscrolled.replace(now).map_or(0.0, |last| (now - last).as_secs_f32().min(0.1));
-            if self.scroll_thumbs(seconds) {
+            if if self.side == Side::Bookmarks { self.scroll_bookmarks(seconds) } else { self.scroll_thumbs(seconds) } {
                 window.request_animation_frame();
             } else {
                 self.autoscrolled = None;
@@ -2318,6 +2336,7 @@ impl Viewer {
         markup.extend(self.draw_group(page, t));
         markup.extend(self.draw_making(page, t));
         markup.extend(self.draw_redactions(page));
+        markup.extend(self.draw_linking(page, t));
         markup.extend(self.draw_certifying(page, t));
         markup.extend(self.draw_crop(page, t, cx));
         let fields = self.draw_fields(page);
@@ -2432,71 +2451,6 @@ impl Viewer {
             })).h(px(height + pages::ADD)).children(rows).children(extra.into_iter().flatten()).child(touch::handle(Hold::Long, |_, _| true)))
     }
 
-    /// The indices of the bookmarks not hidden inside a folded one.
-    fn shown_bookmarks(&self) -> Vec<usize> {
-        let mut shown = vec![];
-        let mut hidden_below = usize::MAX;
-        for (i, b) in self.bookmarks.iter().enumerate() {
-            if b.depth > hidden_below {
-                continue;
-            }
-            hidden_below = if self.unfolded.contains(&i) { usize::MAX } else { b.depth };
-            shown.push(i);
-        }
-        shown
-    }
-
-    fn draw_bookmarks(&mut self, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
-        let t = Theme::of(window, cx);
-        let shown = self.shown_bookmarks();
-        let row = |i: &usize| {
-            let i = *i;
-            let b = &self.bookmarks[i];
-            let has_more = self.bookmarks.get(i + 1).is_some_and(|next| next.depth > b.depth);
-            let unfolded = self.unfolded.contains(&i);
-            let fold = div()
-                .id(("fold", i))
-                .flex_none()
-                .size(px(20.0))
-                .rounded(px(4.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(has_more, |d| {
-                    d.hover(|s| s.bg(t.pressed))
-                        .child(svg().path(if unfolded { "down" } else { "right" }).size(px(14.0)).text_color(t.faint))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            if !this.unfolded.remove(&i) {
-                                this.unfolded.insert(i);
-                            }
-                            cx.notify();
-                        }))
-                });
-            div()
-                .id(("bookmark", i))
-                .w_full()
-                .h(px(28.0))
-                .pl(px(6.0 + 14.0 * b.depth.min(8) as f32))
-                .pr(px(SCROLLBAR + 2.0))
-                .flex()
-                .items_center()
-                .gap_1()
-                .when(b.target.is_none(), |d| d.text_color(t.faint))
-                .hover(|s| s.bg(t.hover))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.focus.focus(window, cx);
-                    if let Some(target) = this.bookmarks.get(i).and_then(|b| b.target.clone()) {
-                        this.done_with_sidebar();
-                        this.follow(&target, cx);
-                    }
-                }))
-                .child(fold)
-                .child(div().flex_1().min_w_0().truncate().child(b.title.clone()))
-        };
-        shown.get(range).unwrap_or_default().iter().map(row).collect()
-    }
-
     /// At the bottom of the sidebar, for how many thumbnails are in a row.
     fn draw_thumb_slider(&self, t: Theme, cx: &mut Context<Self>) -> Div {
         let (columns, most) = (self.thumb_columns, *THUMB_COLUMNS.end());
@@ -2535,12 +2489,12 @@ impl Viewer {
         }
         let list = match self.side {
             Side::Pages => self.draw_thumbs(t, cx).into_any_element(),
-            Side::Bookmarks => uniform_list("bookmarks", self.shown_bookmarks().len(), cx.processor(Self::draw_bookmarks)).size_full().track_scroll(&self.bookmark_scroll).into_any_element(),
+            Side::Bookmarks => self.draw_bookmarks(t, cx),
             Side::Comments => self.draw_comments(t, cx),
         };
         let below = match self.side {
             Side::Pages => Some(self.draw_thumb_slider(t, cx)),
-            Side::Bookmarks => None,
+            Side::Bookmarks => Some(self.draw_bookmark_bar(t, cx)),
             Side::Comments => Some(self.draw_comment_filter(t, cx)),
         };
         div()
@@ -2553,7 +2507,7 @@ impl Viewer {
             .bg(t.panel)
             .border_r_1()
             .border_color(t.line)
-            .children(tabs)
+            .child(tabs)
             .child(div().relative().flex_1().min_h_0().child(list).child(self.draw_scrollbar(List::Sidebar, t, cx)))
             .children(below)
     }
@@ -3060,7 +3014,7 @@ impl Viewer {
                 _ => d,
             })
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
-            .on_mouse_down(MouseButton::Right, cx.listener(Self::spelling_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::right_down))
             .on_scroll(cx.listener(|this, e: &ScrollEvent, window, cx| {
                 let d = e.delta.pixel_delta(px(40.0));
                 if e.modifiers.secondary(cx) {
@@ -3157,6 +3111,7 @@ impl Render for Viewer {
         // Typing can end in many ways, and its field no longer shows then.
         self.leave_field(window, cx);
         self.leave_title(window, cx);
+        self.leave_naming(window, cx);
         // The key is not kept longer than it is needed.
         if matches!(self.certifying, Some(certificate::Certifying::Placing { .. })) && !self.is_certifying() {
             self.certifying = None;
@@ -3259,12 +3214,14 @@ impl Render for Viewer {
         let password = self.password.as_ref().map(|p| p.wrong).map(|wrong| self.password_panel(wrong, t, cx));
 
         let page_menu = self.draw_page_menu(t, cx);
+        let popup = self.draw_popup(t, cx);
         let spelling_menu = self.draw_spelling_menu(t, cx);
         let recognition = self.draw_recognition(t, cx);
         let certifying = self.certificate_panel(t, cx);
         let about = self.about_panel(t, cx);
         let page_size = self.page_size_panel(t, cx);
         let locking = self.locking_panel(t, cx);
+        let linking = self.linking_panel(t, cx);
         let compressing = self.compressing_panel(t, cx);
         let redacting = self.redact_panel(t, cx);
         let asking = self.versions.asking.is_some().then(|| self.save_panel(t, cx));
@@ -3291,6 +3248,7 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &ShowDocument, window, cx| this.show_document(window, cx)))
             .on_action(cx.listener(|this, _: &Recognize, window, cx| this.recognize(window, cx)))
             .on_action(cx.listener(|this, _: &Redact, _, cx| this.pick(Some(markup::Tool::Redact), cx)))
+            .on_action(cx.listener(|this, _: &AddLink, window, cx| this.add_link(window, cx)))
             .on_action(cx.listener(|this, _: &AddSignature, window, cx| this.sign(window, cx)))
             .on_action(cx.listener(|this, _: &SignWithCertificate, window, cx| this.sign_with_certificate(window, cx)))
             .on_action(cx.listener(|this, _: &Close, window, cx| this.unless_modified(edit::After::Close, window, cx)))
@@ -3411,7 +3369,7 @@ impl Render for Viewer {
                 if this.settings_open {
                     return this.toggle_settings(window, cx);
                 }
-                if this.close_page_size(window, cx) || this.close_locking(window, cx) || this.close_compressing(window, cx) || this.close_beside(window, cx) || this.put_pages_back(cx) || this.leave_markup(window, cx) {
+                if this.close_page_size(window, cx) || this.close_locking(window, cx) || this.close_linking(window, cx) || this.close_compressing(window, cx) || this.close_beside(window, cx) || this.put_pages_back(cx) || this.leave_markup(window, cx) {
                     return;
                 }
                 this.selection = None;
@@ -3460,11 +3418,13 @@ impl Render for Viewer {
             .children(signing)
             .children(password)
             .children(page_menu)
+            .children(popup)
             .children(spelling_menu)
             .children(certifying)
             .children(about)
             .children(page_size)
             .children(locking)
+            .children(linking)
             .children(compressing)
             .children(redacting)
             .children(recognition)

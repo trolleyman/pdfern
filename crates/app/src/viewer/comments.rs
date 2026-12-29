@@ -6,8 +6,6 @@ use pdfrond_pdf::{Annotation, Byline, Comment, Figure, Kind, Mark, Status};
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-/// How high the row above the list is, with its line.
-const TABS: f32 = 39.0;
 /// With less room, three names do not fit there.
 const ROOM: f32 = 230.0;
 /// The most characters shown of the text that something marks.
@@ -53,8 +51,6 @@ pub(super) struct Comments {
     /// The width of the sidebar in the last frame, if it showed the list.
     wide: Option<f32>,
     open_only: bool,
-    /// Whether there were names above the list in the last frame, unless the document is new.
-    had_tabs: Option<bool>,
     /// What was chosen in the last frame.
     chosen: Option<(usize, usize)>,
     /// For an answer.
@@ -202,7 +198,7 @@ fn outcome(c: &Comment, t: Theme) -> Option<Div> {
 }
 
 /// A small button with an icon.
-fn small(id: impl Into<ElementId>, icon: &'static str, name: &'static str, on: bool, t: Theme) -> Stateful<Div> {
+pub(super) fn small(id: impl Into<ElementId>, icon: &'static str, name: &'static str, on: bool, t: Theme) -> Stateful<Div> {
     div()
         .id(id)
         .flex_none()
@@ -243,7 +239,6 @@ impl Comments {
             guessed: px(0.0),
             wide: None,
             open_only: false,
-            had_tabs: None,
             chosen: None,
             field,
             focused: false,
@@ -355,7 +350,7 @@ impl Viewer {
     /// Starts over with a document that was just opened.
     pub(super) fn reset_comments(&mut self, cx: &mut Context<Self>) {
         let c = &mut self.comments;
-        (c.known, c.running, c.answering, c.had_tabs, c.open_only) = (BTreeMap::new(), None, None, None, false);
+        (c.known, c.running, c.answering, c.open_only) = (BTreeMap::new(), None, None, false);
         c.todo = (0..self.sizes.len()).collect();
         c.arrange();
         // Whether there are any is known at once unless the document is long, so that nothing moves once it shows.
@@ -754,19 +749,10 @@ impl Viewer {
         row.child(choice("all-comments", format!("All {all}"), !only)).child(choice("open-comments", format!("Open {open}"), only))
     }
 
-    /// What the sidebar can show, if there is a choice. The thumbnails stay where they are when that changes.
-    pub(super) fn draw_tabs(&mut self, t: Theme, cx: &mut Context<Self>) -> Option<Div> {
-        let bookmarks = !self.bookmarks.is_empty() || self.side == Side::Bookmarks;
+    /// What the sidebar can show.
+    pub(super) fn draw_tabs(&self, t: Theme, cx: &mut Context<Self>) -> Div {
         let comments = self.comments.has_any() || self.side == Side::Comments;
-        let shown = bookmarks || comments;
-        if let Some(before) = self.comments.had_tabs.replace(shown)
-            && before != shown
-        {
-            let at = self.thumb_scroll.offset();
-            let by = px(if shown { -TABS } else { TABS });
-            self.thumb_scroll.set_offset(point(at.x, (at.y + by).min(px(0.0))));
-        }
-        let tight = bookmarks && comments && self.sidebar_shown_width() < ROOM;
+        let tight = comments && self.sidebar_shown_width() < ROOM;
         let side = self.side;
         let tab = |to: Side, icon: &'static str, name: &'static str| {
             div()
@@ -787,18 +773,16 @@ impl Viewer {
                     cx.notify();
                 }))
         };
-        shown.then(|| {
-            div()
-                .flex_none()
-                .p(px(6.0))
-                .flex()
-                .gap_1()
-                .border_b_1()
-                .border_color(t.line)
-                .child(tab(Side::Pages, "page", "Pages"))
-                .when(bookmarks, |d| d.child(tab(Side::Bookmarks, "bookmark", "Bookmarks")))
-                .when(comments, |d| d.child(tab(Side::Comments, "comment", "Comments")))
-        })
+        div()
+            .flex_none()
+            .p(px(6.0))
+            .flex()
+            .gap_1()
+            .border_b_1()
+            .border_color(t.line)
+            .child(tab(Side::Pages, "page", "Pages"))
+            .child(tab(Side::Bookmarks, "bookmark", "Bookmarks"))
+            .when(comments, |d| d.child(tab(Side::Comments, "comment", "Comments")))
     }
 
     // Beside what is chosen

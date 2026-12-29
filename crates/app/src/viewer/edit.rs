@@ -324,9 +324,8 @@ impl Viewer {
         self.drag = None;
         self.over_link = None;
         self.pressed_link = None;
-        if !self.bookmarks.is_empty() {
-            self.bookmarks = new.bookmarks();
-        }
+        self.bookmarks = new.bookmarks();
+        self.popup = None;
 
         self.lay_out(&new);
         if !tops.is_empty() {
@@ -388,6 +387,7 @@ impl Viewer {
             self.markup_up(window, cx);
         }
         self.keep_title(cx);
+        self.finish_naming(cx);
         let typing = self.pause_typing(cx);
         let document = self.document.clone().filter(|_| !self.versions.saving);
         let needed = elsewhere || self.can_save(cx);

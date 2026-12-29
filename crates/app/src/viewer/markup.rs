@@ -46,6 +46,8 @@ pub(super) enum Tool {
     Field,
     /// Marking what is to be redacted.
     Redact,
+    /// Dragging the place of a link.
+    Link,
     /// Dragging the place of a certificate signature.
     Certify,
 }
@@ -668,6 +670,7 @@ impl Viewer {
     /// Puts what is being typed, drawn or moved in the document. What is chosen stays chosen.
     pub(super) fn complete_markup(&mut self, cx: &mut Context<Self>) {
         self.keep_typed(cx);
+        self.finish_naming(cx);
         self.markup.action = None;
         self.finish_text(cx);
         self.finish_strokes(cx);
@@ -684,7 +687,7 @@ impl Viewer {
 
     /// Whether something is being typed or drawn that is not in the document yet.
     pub(super) fn has_unfinished(&self, cx: &App) -> bool {
-        if self.typed_title(cx).is_some() || self.is_typing_setting() || self.is_answering(cx) || self.has_typed_over() {
+        if self.typed_title(cx).is_some() || self.is_typing_setting() || self.is_answering(cx) || self.has_typed_over() || self.is_naming(cx) {
             return true;
         }
         if let Some(draft) = &self.markup.draft {
@@ -779,7 +782,7 @@ impl Viewer {
 
     /// The Escape key. Whether there was something to leave.
     pub(super) fn leave_markup(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.form_menu.take().is_some() || self.close_page_menu() {
+        if self.form_menu.take().is_some() || self.close_page_menu() || self.close_popup() || self.put_bookmark_back() {
             cx.notify();
             return true;
         }
@@ -800,7 +803,7 @@ impl Viewer {
             self.close_sizes(window, cx);
             return true;
         }
-        if self.redact_release(cx) || self.maker_release(cx) {
+        if self.redact_release(cx) || self.link_release(cx) || self.maker_release(cx) {
             return true;
         }
         if self.close_picker(cx) {
@@ -1352,6 +1355,10 @@ impl Viewer {
             self.redact_down(e, cx);
             return true;
         }
+        if self.is_linking() {
+            self.link_down(e, window, cx);
+            return true;
+        }
         if self.text_down(e, window, cx) {
             return true;
         }
@@ -1575,7 +1582,7 @@ impl Viewer {
         if self.is_making_forms() {
             return self.maker_move(cx);
         }
-        if self.is_redacting() {
+        if self.is_redacting() || self.is_linking() {
             return cx.notify();
         }
         if self.text_drag(window, cx) {
@@ -1722,6 +1729,9 @@ impl Viewer {
         }
         if self.is_redacting() {
             return self.redact_up(cx);
+        }
+        if self.is_linking() {
+            return self.link_up(window, cx);
         }
         if self.text_up() {
             return cx.notify();
@@ -1881,6 +1891,7 @@ impl Viewer {
             Some(Tool::Arrange) => {}
             Some(Tool::Field) => return Some(self.maker_cursor()),
             Some(Tool::Redact) => return Some(self.redact_cursor()),
+            Some(Tool::Link) => return Some(self.link_cursor()),
             Some(Tool::Select) | None => {}
             Some(_) => return Some(CursorStyle::Crosshair),
         }
@@ -2808,6 +2819,7 @@ impl Viewer {
             }
             Some(Tool::Field) => self.field_bar(room - 50.0, t, cx),
             Some(Tool::Redact) => Some(self.redact_bar(t, cx)),
+            Some(Tool::Link) => Some(self.link_bar(t)),
             _ => None,
         };
         let tool = |icon: &'static str, tip: &'static str, tool: Tool, cx: &mut Context<Self>| {

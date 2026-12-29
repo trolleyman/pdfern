@@ -129,7 +129,7 @@ impl Viewer {
     }
 
     /// The characters between where the mouse was pressed and where it is.
-    fn dragged_text(&self, page: usize, from: usize) -> std::ops::Range<usize> {
+    pub(super) fn dragged_text(&self, page: usize, from: usize) -> std::ops::Range<usize> {
         let (x, y) = self.mouse_on(page);
         let to = self.texts.get(&page).map_or(from, |text| text.position(x, y));
         from.min(to)..from.max(to)
