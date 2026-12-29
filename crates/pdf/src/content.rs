@@ -32,6 +32,11 @@ pub struct Item {
 }
 
 impl Item {
+    /// The lines of a shape, and whether it is only an area.
+    pub(crate) fn drawn(&self) -> (&[Vec<(f32, f32)>], bool) {
+        (&self.outline.0, self.outline.1 && self.outline.2 == 0.0)
+    }
+
     /// Whether it is at a point, or not further away than `reach`.
     pub fn is_at(&self, (x, y): (f32, f32), reach: f32) -> bool {
         let [l, t, r, b] = self.rect;

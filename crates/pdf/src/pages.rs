@@ -347,13 +347,13 @@ impl Document {
         }
     }
 
-    fn form_dict(&self) -> Dict {
+    pub(crate) fn form_dict(&self) -> Dict {
         let root = self.file.get(&self.file.trailer, "Root");
         root.dict().and_then(|r| dict(self.file.get(r, "AcroForm"))).unwrap_or_default()
     }
 
     /// The change that puts a new form in the catalog.
-    fn form_change(&self, form: Dict) -> Option<(u32, Object)> {
+    pub(crate) fn form_change(&self, form: Dict) -> Option<(u32, Object)> {
         let Object::Ref(root, _) = *self.file.trailer.raw("Root") else { return None };
         let mut catalog = dict(self.file.object(root))?;
         if let Object::Ref(num, _) = *catalog.raw("AcroForm") {

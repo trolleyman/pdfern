@@ -47,27 +47,27 @@ pub enum Fill<'a> {
     Choose(&'a [usize]),
 }
 
-const READ_ONLY: i64 = 1;
-const MULTILINE: i64 = 1 << 12;
+pub(crate) const READ_ONLY: i64 = 1;
+pub(crate) const MULTILINE: i64 = 1 << 12;
 const PASSWORD: i64 = 1 << 13;
-const NEVER_OFF: i64 = 1 << 14;
-const RADIO: i64 = 1 << 15;
-const PUSH: i64 = 1 << 16;
-const COMBO: i64 = 1 << 17;
+pub(crate) const NEVER_OFF: i64 = 1 << 14;
+pub(crate) const RADIO: i64 = 1 << 15;
+pub(crate) const PUSH: i64 = 1 << 16;
+pub(crate) const COMBO: i64 = 1 << 17;
 const EDITABLE: i64 = 1 << 18;
 const IN_UNISON: i64 = 1 << 25;
 const MULTIPLE: i64 = 1 << 21;
-const COMB: i64 = 1 << 24;
+pub(crate) const COMB: i64 = 1 << 24;
 /// How deep fields can be nested.
-const DEEPEST: usize = 32;
+pub(crate) const DEEPEST: usize = 32;
 
 /// An option of a choice: what is stored, and what is shown.
-type Choices = Vec<(Object, String)>;
+pub(crate) type Choices = Vec<(Object, String)>;
 
 /// How a widget shows text.
-struct Style {
+pub(crate) struct Style {
     font: Dict,
-    size: f32,
+    pub(crate) size: f32,
     color: Rgb,
     align: f32,
 }
@@ -77,12 +77,12 @@ fn widget_style(document: &Document, widget: &Dict) -> Dict {
     dict([("DA", document.inherited(widget, "DA"))])
 }
 
-fn field_type(document: &Document, widget: &Dict) -> Option<String> {
+pub(crate) fn field_type(document: &Document, widget: &Dict) -> Option<String> {
     document.inherited(widget, "FT").name().map(str::to_string)
 }
 
 impl Document {
-    fn form(&self) -> Object {
+    pub(crate) fn form(&self) -> Object {
         let root = self.file.get(&self.file.trailer, "Root");
         root.dict().map(|r| self.file.get(r, "AcroForm")).unwrap_or_default()
     }
@@ -101,7 +101,7 @@ impl Document {
         self.form().dict().map(|f| self.file.get(f, key)).unwrap_or_default()
     }
 
-    fn form_text(&self, object: &Object) -> String {
+    pub(crate) fn form_text(&self, object: &Object) -> String {
         let text = match object {
             Object::Str(text) => decode_text(text),
             Object::Stream(s) => decode_text(&self.file.decode(s)),
@@ -111,7 +111,7 @@ impl Document {
         text.replace("\r\n", "\n").replace('\r', "\n")
     }
 
-    fn choices(&self, widget: &Dict) -> Choices {
+    pub(crate) fn choices(&self, widget: &Dict) -> Choices {
         let options = self.inherited(widget, "Opt");
         let option = |o: &Object| match self.file.resolve(o) {
             Object::Array(pair) if pair.len() >= 2 => {
@@ -123,7 +123,7 @@ impl Document {
     }
 
     /// The name of the state in which a box is ticked.
-    fn on_state(&self, widget: &Dict) -> Option<Arc<str>> {
+    pub(crate) fn on_state(&self, widget: &Dict) -> Option<Arc<str>> {
         let appearance = self.file.get(widget, "AP");
         let states = ["N", "D"].into_iter().filter_map(|key| match self.file.get(appearance.dict()?, key) {
             Object::Dict(states) => Some((*states).clone()),
@@ -139,7 +139,7 @@ impl Document {
         matches!(&normal, Object::Dict(states) if self.file.get(states, state).stream().is_some())
     }
 
-    fn is_on(&self, widget: &Dict) -> bool {
+    pub(crate) fn is_on(&self, widget: &Dict) -> bool {
         let state = self.file.get(widget, "AS");
         let value = self.inherited(widget, "V");
         match (state.name(), value.name()) {
@@ -157,7 +157,7 @@ impl Document {
         list.iter().enumerate().filter_map(|(id, a)| self.form_field(page, id, self.file.resolve(a).dict()?)).collect()
     }
 
-    fn form_field(&self, page: &Page, id: usize, widget: &Dict) -> Option<FormField> {
+    pub(crate) fn form_field(&self, page: &Page, id: usize, widget: &Dict) -> Option<FormField> {
         if self.file.get(widget, "Subtype").name() != Some("Widget") {
             return None;
         }
@@ -238,25 +238,8 @@ impl Document {
         };
         let widget = self.file.object(own).dict().cloned().ok_or_else(missing)?;
 
-        // The field itself has the name. Its widgets may be separate, below it.
-        let mut top = own;
-        let mut above = widget.clone();
-        for _ in 0..DEEPEST {
-            let Object::Ref(parent, _) = above.raw("Parent") else { break };
-            if above.has("T") {
-                break;
-            }
-            top = *parent;
-            above = self.file.object(top).dict().cloned().ok_or_else(missing)?;
-        }
-        // The places of a field, without fields below it that have a name of their own.
-        let places = |field: u32, dict: &Dict| -> Vec<u32> {
-            let kids = self.file.get(dict, "Kids");
-            let kids = kids.array().unwrap_or_default().iter().filter_map(|k| if let Object::Ref(n, _) = k { Some(*n) } else { None });
-            let all: Vec<u32> = kids.filter(|n| self.file.object(*n).dict().is_some_and(|k| !k.has("T"))).collect();
-            if all.is_empty() { vec![field] } else { all }
-        };
-        let mut widgets = places(top, &above);
+        let (top, above) = self.field_above(own).ok_or_else(missing)?;
+        let mut widgets = self.places_of(top, &above);
         if !widgets.contains(&own) {
             widgets.push(own);
         }
@@ -269,7 +252,7 @@ impl Document {
                 let Object::Ref(num, _) = *field else { continue };
                 let Some(twin) = self.file.object(num).dict().cloned().filter(|_| num != top) else { continue };
                 if self.form_text(&self.file.get(&twin, "T")) == called && field_type(self, &twin) == field_type(self, &widget) {
-                    widgets.extend(places(num, &twin));
+                    widgets.extend(self.places_of(num, &twin));
                     twins.push((num, twin));
                 }
             }
@@ -388,17 +371,45 @@ impl Document {
             }
         }
         // The pages are replaced too, which is how others notice that they changed.
-        for page in &self.file.pages {
-            let Some(num) = page.num else { continue };
-            let list = self.file.get(&page.dict, "Annots");
-            if list.array().unwrap_or_default().iter().any(|a| matches!(a, Object::Ref(n, _) if widgets.contains(n))) {
-                changes.insert(num, Object::Dict(Arc::new((*page.dict).clone())));
-            }
+        for (num, page) in self.pages_showing(&widgets) {
+            changes.insert(num, Object::Dict(page.into()));
         }
         Ok(self.with(changes))
     }
 
-    fn widget_turn(&self, widget: &Dict) -> i64 {
+    /// The field that a widget belongs to. The field itself has the name, and its widgets may be separate, below it.
+    pub(crate) fn field_above(&self, widget: u32) -> Option<(u32, Dict)> {
+        let mut top = widget;
+        let mut above = self.file.object(widget).dict().cloned()?;
+        for _ in 0..DEEPEST {
+            let Object::Ref(parent, _) = above.raw("Parent") else { break };
+            if above.has("T") {
+                break;
+            }
+            top = *parent;
+            above = self.file.object(top).dict().cloned()?;
+        }
+        Some((top, above))
+    }
+
+    /// The places of a field, without fields below it that have a name of their own.
+    pub(crate) fn places_of(&self, field: u32, dict: &Dict) -> Vec<u32> {
+        let kids = self.file.get(dict, "Kids");
+        let kids = kids.array().unwrap_or_default().iter().filter_map(|k| if let Object::Ref(n, _) = k { Some(*n) } else { None });
+        let all: Vec<u32> = kids.filter(|n| self.file.object(*n).dict().is_some_and(|k| !k.has("T"))).collect();
+        if all.is_empty() { vec![field] } else { all }
+    }
+
+    /// The pages that show any of these widgets, by number.
+    pub(crate) fn pages_showing(&self, widgets: &[u32]) -> Vec<(u32, Dict)> {
+        let shows = |page: &&Page| {
+            let list = self.file.get(&page.dict, "Annots");
+            list.array().unwrap_or_default().iter().any(|a| matches!(a, Object::Ref(n, _) if widgets.contains(n)))
+        };
+        self.file.pages.iter().filter(shows).filter_map(|page| Some((page.num?, (*page.dict).clone()))).collect()
+    }
+
+    pub(crate) fn widget_turn(&self, widget: &Dict) -> i64 {
         let about = self.file.get(widget, "MK");
         about.dict().and_then(|m| self.file.get(m, "R").int()).unwrap_or(0).rem_euclid(360)
     }
@@ -457,7 +468,7 @@ impl Document {
     }
 
     /// The size of a widget before turning, and what turns it into place.
-    fn widget_box(&self, widget: &Dict) -> (f32, f32, Object) {
+    pub(crate) fn widget_box(&self, widget: &Dict) -> (f32, f32, Object) {
         let rect: Vec<f32> = self.file.numbers(widget.raw("Rect")).iter().map(|v| *v as f32).collect();
         let [a, b, c, d] = rect[..] else { return (0.0, 0.0, Object::Null) };
         let (w, h) = ((c - a).abs(), (d - b).abs());
@@ -484,7 +495,7 @@ impl Document {
         Some(color.iter().map(|v| format!("{v:.3} ")).collect::<String>() + operator)
     }
 
-    fn border_width(&self, widget: &Dict) -> f32 {
+    pub(crate) fn border_width(&self, widget: &Dict) -> f32 {
         if self.widget_color(widget, "BC", true).is_none() {
             return 0.0;
         }
@@ -495,7 +506,7 @@ impl Document {
     }
 
     /// The background and border of a widget.
-    fn widget_frame(&self, widget: &Dict, w: f32, h: f32) -> String {
+    pub(crate) fn widget_frame(&self, widget: &Dict, w: f32, h: f32) -> String {
         let mut out = String::new();
         if let Some(color) = self.widget_color(widget, "BG", false) {
             let _ = writeln!(out, "q {color} 0 0 {w:.3} {h:.3} re f Q");
@@ -515,7 +526,37 @@ impl Document {
         out
     }
 
-    fn put_appearance(&self, widget: &mut Dict, content: String, resources: Dict, changes: &mut BTreeMap<u32, Object>) {
+    /// The same around a radio button, as a circle, unless the form wants another sign than a dot.
+    fn round_frame(&self, widget: &Dict, w: f32, h: f32) -> String {
+        let about = self.file.get(widget, "MK");
+        let sign = about.dict().and_then(|m| self.file.get(m, "CA").str().map(<[u8]>::to_vec));
+        if sign.is_some_and(|s| s != b"l") {
+            return self.widget_frame(widget, w, h);
+        }
+        let circle = |r: f32| {
+            let (x, y, c) = (w / 2.0, h / 2.0, r * 0.5523);
+            let mut out = format!("{:.3} {y:.3} m ", x + r);
+            for (sx, sy) in [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)] {
+                // From the side to the top or bottom, or from there to the side.
+                let (side, top) = ((x + sx * r, y), (x, y + sy * r));
+                let (a, b) = ((x + sx * r, y + sy * c), (x + sx * c, y + sy * r));
+                let (a, b, end) = if sx * sy > 0.0 { (a, b, top) } else { (b, a, side) };
+                let _ = write!(out, "{:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c ", a.0, a.1, b.0, b.1, end.0, end.1);
+            }
+            out
+        };
+        let (radius, width) = (w.min(h) / 2.0, self.border_width(widget));
+        let mut out = String::new();
+        if let Some(color) = self.widget_color(widget, "BG", false) {
+            let _ = writeln!(out, "q {color} {}h f Q", circle(radius));
+        }
+        if let Some(color) = self.widget_color(widget, "BC", true).filter(|_| width > 0.0) {
+            let _ = writeln!(out, "q {color} {width:.3} w {}h S Q", circle((radius - width / 2.0).max(0.0)));
+        }
+        out
+    }
+
+    pub(crate) fn put_appearance(&self, widget: &mut Dict, content: String, resources: Dict, changes: &mut BTreeMap<u32, Object>) {
         let new = self.appearance(widget, content, resources, changes);
         widget.0.insert("AP".into(), Object::Dict(Arc::new(dict([("N", new)]))));
     }
@@ -535,13 +576,13 @@ impl Document {
     }
 
     /// For boxes that come without a picture of being ticked.
-    fn tick_appearance(&self, widget: &mut Dict, state: &str, changes: &mut BTreeMap<u32, Object>) {
+    pub(crate) fn tick_appearance(&self, widget: &mut Dict, state: &str, changes: &mut BTreeMap<u32, Object>) {
         let (w, h, _) = self.widget_box(widget);
-        let frame = self.widget_frame(widget, w, h);
         let radio = self.inherited(widget, "Ff").int().unwrap_or(0) & RADIO != 0;
         let [r, g, b] = fraction(self.text_style(&widget_style(self, widget)).0);
         let side = w.min(h);
         let (x, y) = ((w - side) / 2.0, (h - side) / 2.0);
+        let frame = if radio { self.round_frame(widget, w, h) } else { self.widget_frame(widget, w, h) };
         let at = |u: f32, v: f32| format!("{:.3} {:.3}", x + u * side, y + v * side);
         let mark = if radio {
             format!("q {r:.3} {g:.3} {b:.3} RG {:.3} w 1 J {} m {} l S Q", side * 0.5, at(0.5, 0.5), at(0.5, 0.5001))
@@ -554,7 +595,7 @@ impl Document {
         widget.0.insert("AP".into(), Object::Dict(Arc::new(dict([("N", states)]))));
     }
 
-    fn text_appearance(&self, widget: &mut Dict, text: &str, picked: &[usize], changes: &mut BTreeMap<u32, Object>) {
+    pub(crate) fn text_appearance(&self, widget: &mut Dict, text: &str, picked: &[usize], changes: &mut BTreeMap<u32, Object>) {
         let (w, h, _) = self.widget_box(widget);
         if w <= 0.0 || h <= 0.0 {
             return;
@@ -665,7 +706,7 @@ impl Document {
     }
 
     /// The font of a field is often cut down to what was there before, so a standard one like it is used.
-    fn form_style(&self, widget: &Dict) -> Style {
+    pub(crate) fn form_style(&self, widget: &Dict) -> Style {
         let look = widget_style(self, widget);
         let text = self.file.get(&look, "DA");
         let text = String::from_utf8_lossy(text.str().unwrap_or_default()).into_owned();

@@ -5,7 +5,9 @@ mod color;
 mod content;
 mod crypt;
 mod document;
+mod fields;
 mod filter;
+mod find_fields;
 mod font;
 mod forms;
 mod image;
@@ -24,6 +26,7 @@ mod words;
 
 pub use annotate::{Annotation, Change, Face, Family, Figure, Kind, LINE, Mark, New, PADDING, Picture, Rgb, Shape, Stack, TextRow};
 pub use content::{Item, ItemKind, Items, Rework};
+pub use fields::{FieldChange, FieldKind, FieldSetup};
 pub use forms::{Fill, FormField, Input};
 pub use font::{Script, SystemFont, Wanted, set_system_fonts};
 pub use layer::Word;
