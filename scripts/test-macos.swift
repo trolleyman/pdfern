@@ -1,5 +1,5 @@
 // Tests the app on macOS with real keys: opening a file as the Finder does, selecting, copying, highlighting, saving,
-// and quitting with and without changes.
+// quitting with and without changes, and getting changes back after a crash.
 //
 //     cargo build --release -p pdfrond-app
 //     swift scripts/test-macos.swift <file.pdf> [folder for screenshots]
@@ -61,7 +61,7 @@ func hasWindow() -> Bool {
 }
 
 // By their place on a US keyboard.
-let codes: [String: CGKeyCode] = ["a": 0, "s": 1, "h": 4, "z": 6, "c": 8, "q": 12, "]": 30, "escape": 53]
+let codes: [String: CGKeyCode] = ["a": 0, "s": 1, "h": 4, "z": 6, "c": 8, "q": 12, "]": 30, "return": 36, "escape": 53]
 func key(_ key: String, _ flags: CGEventFlags = .maskCommand) {
     for down in [true, false] {
         let event = CGEvent(keyboardEventSource: nil, virtualKey: codes[key]!, keyDown: down)
@@ -136,6 +136,40 @@ app()?.activate(options: .activateIgnoringOtherApps)
 pause(1)
 key("q")
 check("Cmd Q quits", wait { app() == nil })
+
+// A crash, as the app gets no chance to do anything.
+let copies = home.appendingPathComponent("Library/Application Support/pdfrond/recovery")
+func hasCopy() -> Bool {
+    let all = files.enumerator(atPath: copies.path)?.allObjects as? [String] ?? []
+    return all.contains { $0.hasSuffix(".pdf") }
+}
+let before = contents()
+open(paper)
+_ = wait(30, for: hasWindow)
+pause(2)
+app()?.activate(options: .activateIgnoringOtherApps)
+pause(1)
+check("keeps no copy without changes", !hasCopy())
+key("]")
+check("keeps a copy of changes", wait(20) { hasCopy() })
+app()?.forceTerminate()
+_ = wait { app() == nil }
+pause(1)
+check("a crash leaves the file alone", contents() == before && hasCopy())
+_ = run("/usr/bin/open", "-a", bundle.path)
+_ = wait(30, for: hasWindow)
+pause(2)
+app()?.activate(options: .activateIgnoringOtherApps)
+pause(1)
+check("offers the changes after a crash", hasWindow())
+key("return", [])
+pause(3)
+key("s")
+check("saves the changes after a crash", wait { contents() != before && contents().range(of: Data("/Rotate 90".utf8)) != nil })
+pause(1)
+check("keeps no copy after saving", !hasCopy())
+app()?.terminate()
+check("quits after that", wait { app() == nil })
 
 app()?.forceTerminate()
 try? files.removeItem(at: home)

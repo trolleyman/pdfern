@@ -11,7 +11,7 @@ Finished ones are ticked, and removed with the next release.
 
 It has to be safe to rely on:
 
-- [ ] After a crash, offering the changes that were not saved
+- [x] After a crash, offering the changes that were not saved. Not on the web, where the browser only warns before closing.
 - [ ] Windows: starting it for the first time, and printing, which only shows a message there. Needs somebody with Windows to try it.
 - [ ] Signing the installers: SignPath for Windows and an Apple developer account, both of which need the owner of the project
 

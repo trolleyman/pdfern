@@ -48,6 +48,17 @@ pub(super) struct Opening {
 }
 
 impl Versions {
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn stamp(&self) -> Option<&platform::Stamp> {
+        self.stamp.as_ref()
+    }
+
+    /// The document has changes that are not in its file, from before it was opened.
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn mark_unsaved(&mut self) {
+        self.saved = Document::blank(1.0, 1.0).ok().map(Arc::new);
+    }
+
     /// Tells documents apart.
     pub(super) fn file(&self) -> Arc<()> {
         self.file.clone()
@@ -446,6 +457,8 @@ impl Viewer {
                 // Whatever was not saved is given up by now.
                 #[cfg(target_os = "macos")]
                 crate::macos::set_unsaved(cx.entity_id().as_u64(), false);
+                #[cfg(not(target_family = "wasm"))]
+                self.keeper.forget();
                 window.remove_window()
             }
             After::Open(file) => {

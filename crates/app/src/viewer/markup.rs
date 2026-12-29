@@ -638,6 +638,12 @@ impl Viewer {
         self.settle(cx);
     }
 
+    /// The document with the text box that is being typed.
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn typed_version(&self) -> Option<Arc<Document>> {
+        self.markup.draft.as_ref().and_then(|d| d.version.clone()).or_else(|| self.document.clone())
+    }
+
     /// Whether something is being typed or drawn that is not in the document yet.
     pub(super) fn has_unfinished(&self, cx: &App) -> bool {
         if self.typed_title(cx).is_some() {

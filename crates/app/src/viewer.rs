@@ -14,6 +14,8 @@ pub mod menu;
 mod ocr;
 mod page_size;
 mod pages;
+#[cfg(not(target_family = "wasm"))]
+mod recovery;
 mod signature;
 mod spelling;
 
@@ -348,6 +350,8 @@ pub struct Viewer {
     /// The field, by page and number, whose choices are shown.
     form_menu: Option<(usize, usize)>,
     spelling: spelling::Checked,
+    #[cfg(not(target_family = "wasm"))]
+    keeper: recovery::Keeper,
     picked: pages::Picked,
     /// Chosen pages that are being dragged out of the window.
     #[cfg(target_os = "macos")]
@@ -512,6 +516,8 @@ impl Viewer {
             fields: HashMap::new(),
             form_menu: None,
             spelling: Default::default(),
+            #[cfg(not(target_family = "wasm"))]
+            keeper: recovery::Keeper::new(),
             picked: Default::default(),
             #[cfg(target_os = "macos")]
             leaving: None,
@@ -696,6 +702,10 @@ impl Viewer {
         self.lay_out(&document);
         self.document = Some(Arc::new(document));
         self.reset_versions(file.stamp);
+        #[cfg(not(target_family = "wasm"))]
+        if self.was_recovered() {
+            self.versions.mark_unsaved();
+        }
         self.versions.picture = picture.then_some(folder);
         self.edited.clear();
         self.fields.clear();
@@ -3202,6 +3212,12 @@ impl Render for Viewer {
         let asking = self.versions.asking.is_some().then(|| self.save_panel(t, cx));
         #[cfg(target_os = "macos")]
         crate::macos::set_unsaved(cx.entity_id().as_u64(), self.is_modified(cx));
+        #[cfg(not(target_family = "wasm"))]
+        self.keep_copy(cx);
+        #[cfg(not(target_family = "wasm"))]
+        let found = self.found_panel(t, cx);
+        #[cfg(target_family = "wasm")]
+        let found: Option<Div> = None;
         if self.unsaved != self.is_modified(cx) {
             self.unsaved = !self.unsaved;
             window.set_window_edited(self.unsaved);
@@ -3242,7 +3258,13 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &Remove, _, cx| this.remove_chosen(cx)))
             .on_action(cx.listener(|this, _: &RotateRight, _, cx| this.rotate(1, cx)))
             .on_action(cx.listener(|this, _: &RotateLeft, _, cx| this.rotate(-1, cx)))
-            .on_action(cx.listener(|this, _: &Confirm, window, cx| this.answer_save(window, cx)))
+            .on_action(cx.listener(|this, _: &Confirm, window, cx| {
+                #[cfg(not(target_family = "wasm"))]
+                if this.versions.asking.is_none() {
+                    return this.open_found(window, cx);
+                }
+                this.answer_save(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &Print, _, cx| this.print(cx)))
             .on_action(cx.listener(|this, _: &Find, window, cx| this.find(window, cx)))
             .on_action(cx.listener(|this, _: &FindNext, _, cx| this.next_hit(true, cx)))
@@ -3305,6 +3327,12 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
                 if this.versions.asking.is_some() {
                     return this.answer_cancel(cx);
+                }
+                #[cfg(not(target_family = "wasm"))]
+                if !this.keeper.found.is_empty() {
+                    // They are asked about again the next time.
+                    this.keeper.found.clear();
+                    return cx.notify();
                 }
                 if this.signing.is_some() {
                     return this.close_signing(cx);
@@ -3373,6 +3401,7 @@ impl Render for Viewer {
             .children(page_size)
             .children(recognition)
             .children(asking)
+            .children(found)
             .children(self.menu_backdrop(cx))
             .child(touch::follow({
                 let this = cx.weak_entity();

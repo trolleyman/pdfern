@@ -11,6 +11,8 @@ mod macos;
 mod ocr;
 mod open;
 mod platform;
+#[cfg(not(target_family = "wasm"))]
+mod recovery;
 mod settings;
 mod spelling;
 mod style;
@@ -27,6 +29,8 @@ fn start_app(file: Option<Result<Chosen, SharedString>>, bench: bool, cx: &mut A
     cx.bind_keys(field::keys(cx));
     #[cfg(target_os = "macos")]
     cx.set_menus(viewer::menu::menu_bar(settings::Settings::of(cx).columns));
+    #[cfg(not(target_family = "wasm"))]
+    recovery::start();
     let window = open_window(file, bench, cx);
     #[cfg(target_os = "linux")]
     cx.spawn(async move |cx| {
@@ -125,6 +129,17 @@ fn open_window(file: Option<Result<Chosen, SharedString>>, bench: bool, cx: &mut
             viewer
         })
     })
+}
+
+/// Opens a copy that a crash left behind in a window of its own.
+#[cfg(not(target_family = "wasm"))]
+fn open_recovered(left: recovery::Left, cx: &mut App) {
+    let window = open_window(None, false, cx);
+    cx.spawn(async move |cx| {
+        let window = window.await?;
+        cx.update(|cx| window.update(cx, |viewer, window, cx| viewer.recover(left, window, cx)))
+    })
+    .detach_and_log_err(cx);
 }
 
 /// Does what the system asks for: opening files from the Finder, and asking before quitting.

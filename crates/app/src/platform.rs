@@ -167,6 +167,16 @@ mod desktop {
     #[derive(PartialEq)]
     pub struct Stamp(u64, Option<std::time::SystemTime>);
 
+    impl Stamp {
+        pub fn new((size, time): (u64, std::time::SystemTime)) -> Stamp {
+            Stamp(size, Some(time))
+        }
+
+        pub fn parts(&self) -> Option<(u64, std::time::SystemTime)> {
+            Some((self.0, self.1?))
+        }
+    }
+
     pub fn stamp(path: &Path) -> Option<Stamp> {
         let about = std::fs::metadata(path).ok()?;
         Some(Stamp(about.len(), about.modified().ok()))

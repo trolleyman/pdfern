@@ -201,6 +201,12 @@ mod store {
     }
 }
 
+/// Where the app keeps what it remembers.
+#[cfg(not(target_family = "wasm"))]
+pub fn folder() -> Option<PathBuf> {
+    Some(store::path()?.parent()?.to_path_buf())
+}
+
 /// The signatures, kept apart from the settings.
 pub mod signatures {
     use super::signature_files as files;
