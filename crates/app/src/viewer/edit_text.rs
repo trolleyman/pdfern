@@ -291,11 +291,20 @@ impl Viewer {
         if !self.type_over(page, at, window, cx) {
             return;
         }
-        // Line breaks can read differently now, which are as long as the spaces they were.
-        let same = self.typed.now.as_ref().is_some_and(|t| t.passage.text().len() == text.len());
-        if let (true, Some((field, _))) = (same, &self.typed.field) {
-            field.clone().update(cx, |f, cx| f.select(selection, cx));
+        let (Some(edit), Some((field, _))) = (&mut self.typed.now, &self.typed.field) else { return };
+        // Line breaks can read differently now, and a space at the end is not in the file.
+        let plain = |t: &str| t.trim_end().replace('\n', " ");
+        if plain(edit.passage.text()) != plain(&text) {
+            return;
         }
+        let end = &text[text.trim_end().len()..];
+        let text = format!("{}{end}", edit.passage.text().trim_end());
+        edit.passage.retype(&edit.base, &text, text.len());
+        field.clone().update(cx, |f, cx| {
+            f.set_text(text, cx);
+            f.select(selection, cx);
+        });
+        self.guide_text(cx);
     }
 
     /// The field no longer shows once the editing has ended.

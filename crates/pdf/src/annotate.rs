@@ -667,11 +667,15 @@ impl<'a> Edit<'a> {
                 Mark::Highlight => {
                     let _ = writeln!(
                         content,
-                        "{:.3} {:.3} m {:.3} {:.3} l {:.3} {:.3} l {:.3} {:.3} l h f",
+                        "{:.3} {:.3} m {:.3} {:.3} l {:.3} {:.3} l {:.3} {:.3} l h",
                         tl.0, tl.1, tr.0, tr.1, br.0, br.1, bl.0, bl.1
                     );
                 }
             }
+        }
+        if mark == Mark::Highlight {
+            // All at once, as it would be darker where two of them overlap.
+            content.push_str("f\n");
         }
         let rect = bounds(quads.iter().flatten().copied());
         annotation.0.insert("QuadPoints".into(), numbers(quads.iter().flatten().flat_map(|p| [p.0, p.1])));

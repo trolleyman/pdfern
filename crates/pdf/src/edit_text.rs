@@ -584,7 +584,10 @@ impl Passage {
             let wide: Vec<usize> = spaces.into_iter().filter(|i| long(*i) > 1.7 * usual.max(self.space)).collect();
             wide.into_iter().for_each(|i| self.original[i].wide = true);
         }
-        self.widen(document, size);
+        // Numbers and single words below each other are a list, not a very narrow paragraph.
+        let words = |l: &Line| self.original[l.cells.clone()].split(Cell::is_space).filter(|w| !w.is_empty()).count();
+        let list = self.lines.iter().filter(|l| words(l) < 2).count() * 2 > count;
+        self.widen(document, size, list);
 
         // Which lines go on below.
         let bullet = |l: &Line| {
@@ -594,9 +597,6 @@ impl Passage {
             let marks = "\u{2022}\u{25E6}\u{25AA}\u{2023}\u{00B7}\u{25CF}\u{25A0}\u{F0B7}*-\u{2013}";
             text.contains(' ') && (word.chars().count() == 1 && marks.contains(first) || word.len() < 5 && word.ends_with(['.', ')']) && first.is_ascii_digit())
         };
-        // Numbers and single words below each other are a list, not a very narrow paragraph.
-        let words = |l: &Line| self.original[l.cells.clone()].split(Cell::is_space).filter(|w| !w.is_empty()).count();
-        let list = self.lines.iter().filter(|l| words(l) < 2).count() * 2 > count;
         let mut starts = true;
         for i in 0..count.saturating_sub(1) {
             let (line, next) = (&self.lines[i], &self.lines[i + 1]);
@@ -636,7 +636,7 @@ impl Passage {
     }
 
     /// How far lines can reach: as far as others that begin at the same place, if nothing is in the way.
-    fn widen(&mut self, document: &Document, size: f32) {
+    fn widen(&mut self, document: &Document, size: f32, list: bool) {
         let local = |r: [f32; 4]| bounds(corners(r).map(|p| apply(self.back, p)));
         let own = [self.left, self.lines[0].y - size, self.right, self.lines[self.lines.len() - 1].y + 0.3 * size];
         let rects: Vec<[f32; 4]> = self.items.list.iter().filter(|i| i.kind != ItemKind::Shape).map(|i| local(i.rect)).collect();
@@ -651,7 +651,7 @@ impl Passage {
             let wider = wider.fold(self.right, f32::max);
             if wider > self.right + 0.5 * size && is_free(wider) {
                 self.right = wider;
-            } else if self.lines.len() == 1 {
+            } else if self.lines.len() == 1 || list {
                 self.right = self.right.max(edge);
             }
         }
@@ -761,7 +761,10 @@ impl Passage {
     }
 
     pub fn is_changed(&self) -> bool {
-        self.cells.len() != self.original.len() || self.cells.iter().enumerate().any(|(i, c)| c.id != i || !c.is_plain())
+        // A space at the end that is only a gap does not show, nor does it get into the file.
+        let blank = |c: &Cell| c.id == NEW && c.is_space() && c.ink == Ink::None;
+        let count = self.cells.iter().rposition(|c| !blank(c)).map_or(0, |i| i + 1);
+        count != self.original.len() || self.cells[..count].iter().enumerate().any(|(i, c)| c.id != i || !c.is_plain())
     }
 
     /// Letters that come from a similar font, as the one in the file lacks them.
