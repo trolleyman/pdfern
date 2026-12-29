@@ -15,7 +15,7 @@ For v0.1.2. Finished ones are ticked, and removed with the next release.
 - [x] Moving text of a page takes its highlights, underlines and strike outs along. Deleting it deletes them too.
 - [x] The window for colours closes when the page is pressed
 - [x] PowerPoint and Word files: open them as a PDF, drop them in as pages, and add them to the end of one, all as with pictures
-- [ ] Look through the real files in `corpus/pptx` and `corpus/docx` for what looks wrong, and try them in the app and on the web
+- [x] Look through the real files in `corpus/pptx` and `corpus/docx`: all of their text is there, and those looked at look right
 - [x] Word, PowerPoint and picture files in the corpus, with some of each in `corpus/major`
 - [x] One to four pages in a row, in the menu for the view
 - [x] A button that switches between fitting the page and its width, and both in the menu for the zoom
@@ -31,7 +31,22 @@ For v0.1.2. Finished ones are ticked, and removed with the next release.
 - [x] Copying and pasting the pages chosen in the sidebar, also between windows
 - [x] Adding a blank page: before or after one from its menu, or at the end with a button, without asking anything
 - [x] Finding text: mark the thumbnails of pages with matches, with how many, and show where each match is as small ticks along the scroll bar
-- [ ] Word and PowerPoint files with a password: ask for it and open them. Nice to have. So far it only says that they have one.
+- [x] Word and PowerPoint files with a password. The PDF that is made of one has none.
+- [x] Fonts for Word and PowerPoint files on the web: Liberation, Carlito and Caladea, fetched when the first such file is opened
+- [ ] Deleting every page leaves one empty page, rather than an error
+- [ ] Several thumbnails in a row: each row only as high as its own tallest page
+- [ ] The order of things: Move to top, Move up, Move down, Move to bottom
+- [ ] The highlighter can be wider than 100
+- [ ] Options of tools: Line and Fill to the left of the colours, corners to the right of the width, and all rows start at the left
+- [ ] What is chosen has its options in the bar at the bottom while the tool for such things is in use, and only otherwise beside it.
+  So nothing jumps while adding text boxes or shapes.
+- [ ] Text boxes grow with their text. A click makes one that is as wide as its text, up to the edge of the page, where it goes on in a new
+  line. Dragging one out, or dragging one of its sides, gives it a fixed width. This needs no setting, and which it is stays in the file.
+- [ ] The size of a page, from its menu in the sidebar: usual sizes or any other, with what is on it larger or smaller to fit, or as it is.
+  Pictures become small pages, for one.
+- [ ] The tool for moving also takes lines and shapes that are part of a page. So far it only knows text and pictures.
+- [ ] And it takes things to other pages
+- [ ] Dragging pages out of the sidebar gives a PDF of them: to the Finder, other programs, and other windows
 - [ ] Spelling in text boxes: words that may be wrong are underlined, with suggestions. macOS has a checker that apps can ask. Linux, Windows
   and the web need a dictionary that comes along, which has to be small and freely licensed.
 - [ ] v0.1.2 with everything above. New screenshots are needed in `docs` and on the website, as the toolbar changed.

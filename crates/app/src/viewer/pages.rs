@@ -631,9 +631,12 @@ impl Viewer {
     }
 
     pub(super) fn insert(&mut self, file: Chosen, at: usize, cx: &mut Context<Self>) {
-        let opened = cx.background_executor().spawn(async move {
-            (file.name, crate::open::document(file.data, "", markup::read_picture).map(|o| o.0))
-        });
+        let executor = cx.background_executor().clone();
+        let opened = async move {
+            crate::open::prepare(&file.data).await;
+            let document = executor.spawn(async move { crate::open::document(file.data, "", markup::read_picture).map(|o| o.0) });
+            (file.name, document.await)
+        };
         let shown = self.versions.file();
         // Pages can move while the file is read.
         let from = self.document.clone();

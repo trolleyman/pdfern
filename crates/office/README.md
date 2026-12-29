@@ -15,5 +15,6 @@ Fonts that the computer lacks are replaced by similar ones.
 | `numbering.rs` | Numbers and bullets of lists as text |
 | `drawing.rs` | DrawingML: shapes, fills, lines and pictures, which both formats share |
 | `chart.rs` | Charts, from the values that the file keeps next to them |
+| `locked.rs` | Files with a password |
 | `docx.rs` | Word: reads the styles, lists, text, tables and drawings into pieces, and puts these on pages |
 | `pptx.rs` | PowerPoint: slides with what they take from their layouts and masters, the text in shapes, and tables |

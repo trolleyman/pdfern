@@ -579,9 +579,10 @@ impl Viewer {
         self.opening += 1;
         let number = self.opening;
         let data = std::mem::take(&mut opening.file.data);
-        let task = cx.background_executor().spawn(async move {
+        let executor = cx.background_executor().clone();
+        let open = move |data: Vec<u8>| async move {
             // Opening takes the data, so keep a copy in case it needs a password.
-            let encrypted = data.windows(8).any(|w| w == b"/Encrypt");
+            let encrypted = data.windows(8).any(|w| w == b"/Encrypt") || pdfrond_office::is_locked(&data);
             let copy = if encrypted { data.clone() } else { vec![] };
             let opened = crate::open::document(data, &password, markup::read_picture).map(|(document, is_picture)| {
                 let bookmarks = document.bookmarks();
@@ -589,9 +590,10 @@ impl Viewer {
                 (document, bookmarks, is_picture, signed)
             });
             (opened, copy, password)
-        });
+        };
         cx.spawn_in(window, async move |this, cx| {
-            let (result, data, password) = task.await;
+            crate::open::prepare(&data).await;
+            let (result, data, password) = executor.spawn(open(data)).await;
             let _ = this.update_in(cx, |this, window, cx| match result {
                 // Another file was chosen since.
                 _ if this.opening != number => {}

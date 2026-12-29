@@ -36,6 +36,11 @@ use tiny_skia::{Pixmap, Transform};
 pub struct Error(pub String);
 
 impl Error {
+    /// That a password is missing or wrong, for files of other kinds that become a document.
+    pub fn password() -> Error {
+        Error(crypt::PASSWORD.into())
+    }
+
     /// Whether opening failed only because the password is missing or wrong.
     pub fn needs_password(&self) -> bool {
         self.0 == crypt::PASSWORD

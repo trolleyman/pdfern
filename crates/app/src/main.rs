@@ -229,7 +229,6 @@ pub fn start() {
         let font = fetch("font.ttf").await;
         gpui_platform::application().with_assets(style::Assets).run(move |cx: &mut App| {
             if let Some(font) = font {
-                open::use_font(font.clone());
                 cx.text_system().add_fonts(vec![font.into()]).unwrap();
             }
             start_app(file, bench, cx).detach_and_log_err(cx);

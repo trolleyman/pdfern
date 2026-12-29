@@ -5,9 +5,20 @@ use std::sync::OnceLock;
 /// Fonts that came with the app, for office files. Only the web version has any, as it can not use those of the system.
 static FONTS: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
 
-#[cfg(target_family = "wasm")]
-pub fn use_font(font: Vec<u8>) {
-    let _ = FONTS.set(vec![font]);
+/// Gets what a file needs before it can become a document: the fonts for an office file, once, as they are large.
+pub async fn prepare(_data: &[u8]) {
+    #[cfg(target_family = "wasm")]
+    if FONTS.get().is_none() && (pdfrond_office::is_locked(_data) || pdfrond_office::kind(_data).is_some()) {
+        let mut fonts = vec![];
+        for family in ["LiberationSans", "LiberationSerif", "LiberationMono", "Carlito", "Caladea"] {
+            for style in ["Regular", "Bold", "Italic", "BoldItalic"] {
+                fonts.extend(crate::fetch(&format!("fonts/{family}-{style}.ttf")).await);
+            }
+        }
+        // The one of the app is better than none.
+        fonts.extend(crate::fetch("font.ttf").await);
+        let _ = FONTS.set(fonts);
+    }
 }
 
 /// The document, and whether it was made from another kind of file, which is then not where it is saved.
@@ -17,13 +28,15 @@ pub fn document(data: Vec<u8>, password: &str, picture: impl FnOnce(&[u8]) -> Op
         if let Some(picture) = picture(&data) {
             return Ok((Document::from_picture(&picture)?, true));
         }
+        let mut data = data;
         if pdfrond_office::is_locked(&data) {
-            return Err(Error("it has a password. Remove that in Word or PowerPoint first".into()));
+            data = pdfrond_office::unlock(&data, password).map_err(|e| Error(e.0))?.ok_or_else(Error::password)?;
         }
-        if pdfrond_office::kind(&data).is_some() {
-            let pdf = pdfrond_office::to_pdf(&data, FONTS.get().map_or(&[], Vec::as_slice)).map_err(|e| Error(e.0))?;
-            return Ok((Document::open(pdf)?, true));
+        if pdfrond_office::kind(&data).is_none() {
+            return Ok((Document::open_with_password(data, password)?, false));
         }
+        let pdf = pdfrond_office::to_pdf(&data, FONTS.get().map_or(&[], Vec::as_slice)).map_err(|e| Error(e.0))?;
+        return Ok((Document::open(pdf)?, true));
     }
     Ok((Document::open_with_password(data, password)?, false))
 }

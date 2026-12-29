@@ -3,6 +3,7 @@ mod chart;
 mod docx;
 mod drawing;
 mod lines;
+mod locked;
 mod numbering;
 mod package;
 mod pptx;
@@ -10,6 +11,7 @@ mod table;
 mod text;
 mod theme;
 
+pub use locked::{is_locked, unlock};
 use package::Package;
 
 /// Why a file could not be turned into a PDF, for the user.
@@ -30,12 +32,6 @@ pub fn kind(data: &[u8]) -> Option<Kind> {
         return None;
     }
     kind_of(&Package::open(data).ok()?)
-}
-
-/// Whether it is an office file that is locked with a password. Those are files of another kind, with the real one inside.
-pub fn is_locked(data: &[u8]) -> bool {
-    let name: Vec<u8> = "EncryptedPackage".encode_utf16().flat_map(u16::to_le_bytes).collect();
-    data.starts_with(b"\xD0\xCF\x11\xE0") && data.windows(name.len()).any(|w| w == name)
 }
 
 fn kind_of(package: &Package) -> Option<Kind> {
