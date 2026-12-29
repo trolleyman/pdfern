@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use tiny_skia::{Path, PathBuilder, Transform};
 
 /// Outlines use 1000 units per em.
-struct Program {
+pub(crate) struct Program {
     font: skrifa::Font,
     scaler: ScalerFont,
     outlines: RwLock<HashMap<u32, Option<Arc<Path>>>>,
@@ -66,6 +66,46 @@ pub fn set_system_fonts(find: fn(Wanted) -> Option<SystemFont>) {
     let _ = SYSTEM_FONTS.set(find);
 }
 
+/// Finds an installed font by its name, as `plain_name` writes it.
+static NAMED_FONTS: OnceLock<fn(&str) -> Option<SystemFont>> = OnceLock::new();
+
+/// Sets where fonts come from that are looked for by name. Only the first call counts.
+pub fn set_named_fonts(find: fn(&str) -> Option<SystemFont>) {
+    let _ = NAMED_FONTS.set(find);
+}
+
+/// The name of a font without what differs between programs: `ABCDEF+Arial,Bold` and `Arial-BoldMT` are both `arialbold`.
+pub fn plain_name(name: &str) -> String {
+    let name = name.split_once('+').map_or(name, |(tag, rest)| if tag.len() == 6 { rest } else { name });
+    let name = name.replace("PSMT", "").replace("PS-", "-").replace("Regular", "");
+    let name = name.strip_suffix("MT").or(name.strip_suffix("PS")).unwrap_or(&name);
+    name.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect()
+}
+
+/// A font of the system that is to go into a document.
+pub(crate) struct Installed {
+    pub program: Arc<Program>,
+    pub data: SystemFont,
+}
+
+impl Installed {
+    pub(crate) fn named(name: &str) -> Option<Installed> {
+        static KNOWN: Mutex<BTreeMap<String, Option<(Arc<Program>, SystemFont)>>> = Mutex::new(BTreeMap::new());
+        let find = NAMED_FONTS.get()?;
+        let mut known = KNOWN.lock().unwrap();
+        let found = known.entry(name.to_string()).or_insert_with(|| {
+            let data = find(name)?;
+            Some((Arc::new(Program::load(data.0.clone(), data.1)?), data))
+        });
+        found.clone().map(|(program, data)| Installed { program, data })
+    }
+
+    pub(crate) fn with(c: char) -> Option<Installed> {
+        let data = SYSTEM_FONTS.get()?(Wanted { script: Script::Character(c), serif: false, bold: false })?;
+        Some(Installed { program: program_with(c)?, data })
+    }
+}
+
 impl Program {
     fn system(wanted: Wanted) -> Option<Program> {
         let (data, index) = SYSTEM_FONTS.get()?(wanted)?;
@@ -94,13 +134,13 @@ impl Program {
         Some(Program { font, scaler, outlines: Default::default() })
     }
 
-    fn is_sfnt(&self) -> bool {
+    pub(crate) fn is_sfnt(&self) -> bool {
         matches!(self.font.kind(), Kind::Sfnt(..))
     }
     fn by_name(&self, name: &str) -> Option<u32> {
         self.font.glyph_by_name(name).map(|g| g.to_u32()).filter(|g| *g != 0)
     }
-    fn by_char(&self, c: char) -> Option<u32> {
+    pub(crate) fn by_char(&self, c: char) -> Option<u32> {
         self.font.charmap().map_unicode(c).map(|g| g.to_u32()).filter(|g| *g != 0)
     }
     fn by_cmap(&self, platform: u16, encoding: u16, code: u32) -> Option<u32> {
@@ -130,12 +170,12 @@ impl Program {
         let name = self.font.glyph_name(GlyphId::new(glyph))?;
         (!name.is_synthesized()).then(|| name.as_str().to_string())
     }
-    fn advance(&self, glyph: u32) -> Option<f32> {
+    pub(crate) fn advance(&self, glyph: u32) -> Option<f32> {
         self.is_sfnt().then(|| {
             self.font.glyph_metrics().h_advance(GlyphId::new(glyph)) * 1000.0 / self.font.units_per_em() as f32
         })
     }
-    fn outline(&self, glyph: u32) -> Option<Arc<Path>> {
+    pub(crate) fn outline(&self, glyph: u32) -> Option<Arc<Path>> {
         if let Some(path) = self.outlines.read().unwrap().get(&glyph) {
             return path.clone();
         }
@@ -178,12 +218,16 @@ pub struct Font {
     pub type3: Option<Type3>,
     names: Vec<Option<String>>,
     to_unicode: Option<CMap>,
+    /// The codes for each character, once somebody asks.
+    codes: OnceLock<HashMap<char, Vec<Vec<u8>>>>,
     pub substituted: bool,
     pub missing_cjk: bool,
 }
 
 pub struct Glyph {
     pub code: u32,
+    /// How many bytes the code has.
+    pub count: u8,
     pub id: u32,
     /// In thousandths of an em.
     pub advance: f32,
@@ -444,6 +488,7 @@ impl Font {
             type3: None,
             names,
             to_unicode: None,
+            codes: OnceLock::new(),
             substituted,
             missing_cjk: false,
         }
@@ -470,6 +515,7 @@ impl Font {
             type3: Some(Type3 { matrix, resources: file.get(dict, "Resources"), procs }),
             names,
             to_unicode: None,
+            codes: OnceLock::new(),
             substituted: false,
             missing_cjk: false,
         }
@@ -587,8 +633,18 @@ impl Font {
             type3: None,
             names: Vec::new(),
             to_unicode: None,
+            codes: OnceLock::new(),
             substituted,
         }
+    }
+
+    /// How large its letters are compared to the text size. The glyphs of a Type 3 font can have any size.
+    pub(crate) fn em(&self) -> f32 {
+        let (Some(_), Encoder::Simple { widths, .. }) = (&self.type3, &self.encoder) else { return 1.0 };
+        let mut widths: Vec<f32> = widths.iter().copied().filter(|w| *w > 0.0 && w.is_finite()).collect();
+        widths.sort_by(f32::total_cmp);
+        let usual = widths.get(widths.len() / 2).map_or(1.0, |w| w / 500.0);
+        if (0.45..2.2).contains(&usual) { 1.0 } else { usual }
     }
 
     pub fn is_vertical(&self) -> bool {
@@ -602,6 +658,7 @@ impl Font {
                 let i = *b as usize;
                 Glyph {
                     code: *b as u32,
+                    count: 1,
                     id: glyphs[i],
                     advance: widths[i],
                     stretch: stretch[i],
@@ -642,11 +699,62 @@ impl Font {
                     } else {
                         (width, (0.0, 0.0))
                     };
-                    out.push(Glyph { code, id, advance, stretch: 1.0, is_space: len == 1 && code == 32, origin });
+                    out.push(Glyph { code, count: len as u8, id, advance, stretch: 1.0, is_space: len == 1 && code == 32, origin });
                 }
             }
         }
         out
+    }
+
+    /// The code of a character, if the font can surely draw it.
+    pub(crate) fn encode(&self, c: char) -> Option<Vec<u8>> {
+        let codes = self.codes.get_or_init(|| {
+            let mut codes: HashMap<char, Vec<Vec<u8>>> = HashMap::new();
+            let mut add = |bytes: &[u8]| {
+                let glyphs = self.glyphs(bytes);
+                let [glyph] = &glyphs[..] else { return };
+                let named = || self.names.get(glyph.code as usize).is_some_and(Option::is_some);
+                let told = self.to_unicode.as_ref().is_some_and(|m| m.lookup_bf_string(glyph.code).is_some());
+                // Without either, what a code of a simple font stands for is only a guess.
+                if glyph.count as usize != bytes.len() || !told && !matches!(self.encoder, Encoder::Composite { .. }) && !named() {
+                    return;
+                }
+                let Some(text) = self.unicode(glyph) else { return };
+                let mut chars = text.chars();
+                if let (Some(c), None) = (chars.next(), chars.next()) {
+                    let all = codes.entry(c).or_default();
+                    if all.len() < 4 {
+                        all.push(bytes.to_vec());
+                    }
+                }
+            };
+            (0..=255u8).for_each(|b| add(&[b]));
+            if matches!(self.encoder, Encoder::Composite { .. }) {
+                (0..=0xFFFFu16).for_each(|v| add(&v.to_be_bytes()));
+            }
+            codes
+        });
+        codes.get(&c)?.iter().find(|bytes| self.can_draw(bytes, c)).cloned()
+    }
+
+    fn can_draw(&self, bytes: &[u8], c: char) -> bool {
+        let glyphs = self.glyphs(bytes);
+        let [glyph] = &glyphs[..] else { return false };
+        if let Some(type3) = &self.type3 {
+            return glyph.advance > 0.0 && type3.procs.get(glyph.id as usize).is_some_and(Option::is_some);
+        }
+        if glyph.advance <= 0.0 || glyph.advance > 3000.0 {
+            return false;
+        }
+        if let Encoder::Composite { cmap, widths, .. } = &self.encoder {
+            // Subset fonts leave out widths, and the default one would be wrong.
+            let stated = cmap.lookup_cid_code(glyph.code, glyph.count).is_some_and(|cid| widths.contains_key(&cid));
+            let natural = self.program.as_ref().and_then(|p| p.advance(glyph.id));
+            if !stated && !self.substituted && natural.is_none_or(|n| (n - glyph.advance).abs() > 20.0) {
+                return false;
+            }
+        }
+        c.is_whitespace() || glyph.id != 0 && self.outline(glyph).is_some()
     }
 
     pub fn outline(&self, glyph: &Glyph) -> Option<Arc<Path>> {

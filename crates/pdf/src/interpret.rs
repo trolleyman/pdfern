@@ -123,6 +123,10 @@ struct State {
     miter: f32,
     dash: (Vec<f32>, f32),
     font: Option<Arc<Font>>,
+    /// What the resources call it. Not if it came with a graphics state.
+    font_name: Option<Arc<str>>,
+    /// The operators that chose the colours in force, for areas and for lines: the first and the last.
+    inks: [Option<(usize, usize)>; 2],
     size: f32,
     char_space: f32,
     word_space: f32,
@@ -149,6 +153,33 @@ impl Step {
         let length = self.op.iter().position(|b| *b == 0).unwrap_or(3);
         &self.op[..length]
     }
+}
+
+/// How text is drawn.
+pub struct Look {
+    pub font: Arc<Font>,
+    pub name: Option<Arc<str>>,
+    pub size: f32,
+    pub char_space: f32,
+    pub word_space: f32,
+    pub scale: f32,
+    /// The operators that chose the colours, for areas and for lines.
+    pub inks: [Option<(usize, usize)>; 2],
+    /// The colour, unless it is a pattern.
+    pub color: Option<[f32; 3]>,
+}
+
+/// A glyph that an operator of the page draws.
+#[derive(Clone, Copy)]
+pub struct Shown {
+    /// How far it is from where the text of the operator starts, and how far the next one is from it without kerning.
+    pub x: f32,
+    pub wide: f32,
+    /// Its code, as so many bytes.
+    pub bytes: [u8; 4],
+    pub count: u8,
+    /// Which character of the text of the page it is, unless it is hidden.
+    pub char: usize,
 }
 
 /// Lines or an area that the page draws.
@@ -183,6 +214,12 @@ pub enum StepKind {
         quoted: Option<(Vec<u8>, Option<(f32, f32)>)>,
         /// Whether it is filled, outlined, unseen or part of the clip, as `Tr` has it.
         mode: i64,
+        /// Where the line begins, as the operators after it see it.
+        line: Transform,
+        /// The glyphs it draws, among those of the page, and how far it goes along the line.
+        glyphs: std::ops::Range<usize>,
+        long: f32,
+        look: Option<Arc<Look>>,
     },
     /// An image or a form, which fills this box.
     Picture { ctm: Transform, bbox: [f32; 4] },
@@ -200,6 +237,10 @@ pub struct Interpreter<'a> {
     pub text: Option<Vec<TextChar>>,
     /// The operators of the page itself, if they are wanted.
     pub steps: Option<Vec<Step>>,
+    /// The glyphs of these operators.
+    pub shown: Vec<Shown>,
+    /// How far the text of the last operator has come.
+    along: f32,
     traced_points: usize,
     pub show: crate::Show,
     pub warnings: BTreeSet<String>,
@@ -357,6 +398,8 @@ impl<'a> Interpreter<'a> {
             miter: 10.0,
             dash: (vec![], 0.0),
             font: None,
+            font_name: None,
+            inks: [None; 2],
             size: 1.0,
             char_space: 0.0,
             word_space: 0.0,
@@ -371,6 +414,8 @@ impl<'a> Interpreter<'a> {
             canvas: None,
             text: None,
             steps: None,
+            shown: vec![],
+            along: 0.0,
             traced_points: 0,
             show: crate::Show::All,
             warnings: BTreeSet::new(),
@@ -400,6 +445,15 @@ impl<'a> Interpreter<'a> {
     /// Goes through what the page itself draws, and returns the content.
     pub fn trace(&mut self, page: &Page) -> Vec<u8> {
         self.contents(page)
+    }
+
+    /// The same for a form, whose coordinates are placed on the page by `ctm`.
+    pub fn trace_form(&mut self, form: &Stream, ctm: Transform, outer: &Dict) -> Vec<u8> {
+        let data = self.file.decode(form);
+        self.state.ctm = ctm.pre_concat(matrix(&self.file.numbers(form.dict.raw("Matrix"))));
+        let own = self.file.get(&form.dict, "Resources");
+        self.run(&data, own.dict().unwrap_or(outer));
+        data
     }
 
     fn contents(&mut self, page: &Page) -> Vec<u8> {
@@ -1033,6 +1087,7 @@ impl<'a> Interpreter<'a> {
                 ("Font", _) => {
                     if let Some([font, size]) = value.array() {
                         self.state.font = self.load_font(font);
+                        self.state.font_name = None;
                         self.state.size = file.resolve(size).num().unwrap_or(1.0) as f32;
                     }
                 }
@@ -1071,6 +1126,7 @@ impl<'a> Interpreter<'a> {
             self.warn("East Asian font not embedded");
         }
         let vertical = font.is_vertical();
+        let traced = self.steps.is_some() && self.depth == 0;
         for glyph in font.glyphs(bytes) {
             let s = &self.state;
             let (size, scale, mode) = (s.size, s.scale, s.mode);
@@ -1079,6 +1135,14 @@ impl<'a> Interpreter<'a> {
             let em = place.pre_scale(0.001, 0.001).pre_translate(-glyph.origin.0, -glyph.origin.1);
             let spacing = s.char_space + if glyph.is_space { s.word_space } else { 0.0 };
 
+            let wide = (glyph.advance / 1000.0 * size + spacing) * if vertical { 1.0 } else { scale };
+            if traced {
+                let char = self.text.as_ref().filter(|_| !hidden).map_or(usize::MAX, Vec::len);
+                let mut bytes = [0; 4];
+                bytes[..glyph.count as usize].copy_from_slice(&glyph.code.to_be_bytes()[4 - glyph.count as usize..]);
+                self.shown.push(Shown { x: self.along, wide, bytes, count: glyph.count, char });
+                self.along += wide;
+            }
             if self.text.is_some() && !hidden {
                 let text = font.unicode(&glyph).unwrap_or_else(|| "\u{FFFD}".into());
                 let w = if vertical { 1000.0 } else { glyph.advance };
@@ -1200,6 +1264,8 @@ impl<'a> Interpreter<'a> {
             let Some(op) = next_operator(&mut p, &mut operands) else { break };
             if traced {
                 let kind = self.step(op, &operands, tm, line, marks.contains(&true), &named);
+                self.along = 0.0;
+                self.note_ink(op);
                 if let Some(steps) = &mut self.steps {
                     let mut short = [0; 3];
                     short.iter_mut().zip(op).for_each(|(a, b)| *a = *b);
@@ -1397,6 +1463,7 @@ impl<'a> Interpreter<'a> {
                 b"Tf" if count >= 2 => {
                     let font = named("Font", &operands[..1]);
                     self.state.font = self.load_font(&font);
+                    self.state.font_name = if let Some(Object::Name(n)) = operands.first() { Some(n.clone()) } else { None };
                     if self.state.font.is_none() {
                         // Acrobat falls back to a default font here.
                         self.state.font = Some(Arc::new(Font::new(file, &Dict::default())));
@@ -1439,6 +1506,9 @@ impl<'a> Interpreter<'a> {
                         } else if let Some(k) = item.num() {
                             let shift = -k as f32 / 1000.0 * self.state.size;
                             let vertical = self.state.font.as_ref().is_some_and(|f| f.is_vertical());
+                            if traced {
+                                self.along += if vertical { shift } else { shift * self.state.scale };
+                            }
                             tm = if vertical {
                                 tm.pre_translate(0.0, shift)
                             } else {
@@ -1484,13 +1554,26 @@ impl<'a> Interpreter<'a> {
         }
     }
 
+    /// Remembers which operator, about to be the next step, chose a colour.
+    fn note_ink(&mut self, op: &[u8]) {
+        let at = self.steps.as_ref().map_or(0, Vec::len);
+        let which = op.first().is_some_and(u8::is_ascii_uppercase) as usize;
+        match op {
+            b"g" | b"rg" | b"k" | b"cs" | b"G" | b"RG" | b"K" | b"CS" => self.state.inks[which] = Some((at, at)),
+            b"sc" | b"scn" | b"SC" | b"SCN" => self.state.inks[which] = Some((self.state.inks[which].map_or(at, |i| i.0), at)),
+            _ => {}
+        }
+    }
+
     /// Now it is known how far the last operator reached.
     fn end_step(&mut self, end: usize) {
         let count = self.text.as_ref().map_or(0, Vec::len);
+        let (shown, along) = (self.shown.len(), self.along);
         if let Some(step) = self.steps.as_mut().and_then(|s| s.last_mut()) {
             step.end = end;
-            if let StepKind::Show { chars, .. } = &mut step.kind {
+            if let StepKind::Show { chars, glyphs, long, .. } = &mut step.kind {
                 chars.end = count;
+                (glyphs.end, *long) = (shown, along);
             }
         }
     }
@@ -1511,9 +1594,19 @@ impl<'a> Interpreter<'a> {
                     let text = operands.last().and_then(Object::str).unwrap_or_default().to_vec();
                     (text, (op == b"\"").then(|| (n(0), n(1))))
                 });
-                let tm = if next_line { line.pre_translate(0.0, -self.state.leading) } else { tm };
+                let line = if next_line { line.pre_translate(0.0, -self.state.leading) } else { line };
+                let tm = if next_line { line } else { tm };
                 let count = self.text.as_ref().map_or(0, Vec::len);
-                StepKind::Show { ctm, tm, chars: count..count, quoted, mode: self.state.mode }
+                let shown = self.shown.len();
+                let s = &self.state;
+                let spacing = quoted.as_ref().and_then(|q| q.1).unwrap_or((s.word_space, s.char_space));
+                let look = s.font.clone().map(|font| {
+                    let color = if let Ink::Solid(c) = &s.fill { Some(*c) } else { None };
+                    let (word_space, char_space) = spacing;
+                    Look { font, name: s.font_name.clone(), size: s.size, char_space, word_space, scale: s.scale, inks: s.inks, color }
+                });
+                let look = look.map(Arc::new);
+                StepKind::Show { ctm, tm, chars: count..count, quoted, mode: s.mode, line, glyphs: shown..shown, long: 0.0, look }
             }
             // Still there, but not to be moved.
             b"BI" | b"Do" if hidden => StepKind::Other,

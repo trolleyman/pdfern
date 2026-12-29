@@ -1776,6 +1776,19 @@ impl Document {
         Ok(edit.done())
     }
 
+    /// A version in which a highlight or the like is on other parts of the page, as its text moved. `turn` is which way that runs.
+    pub(crate) fn remark(&self, page: usize, id: usize, parts: &[[f32; 4]], turn: u8) -> Result<Document, Error> {
+        let mut edit = Edit::new(self, page)?;
+        let missing = || Error("it is not there any more".into());
+        let object = self.file.resolve(edit.annotations.get(id).ok_or_else(missing)?);
+        let mut a = object.dict().ok_or_else(missing)?.clone();
+        let now = self.annotation(edit.page, id, &a).ok_or_else(missing)?;
+        let Kind::Mark(mark) = now.kind else { return Err(missing()) };
+        edit.mark(&mut a, mark, parts, turn, now.color);
+        edit.put(Some(id), a);
+        Ok(edit.done())
+    }
+
     /// A version without something on a page, nor what belongs to it.
     pub fn remove_annotation(&self, page: usize, id: usize) -> Result<Document, Error> {
         let mut edit = Edit::new(self, page)?;
