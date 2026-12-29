@@ -1,6 +1,7 @@
 //! Fonts that stand in for one of a document, for letters that it lacks or for a bold or italic look.
 use crate::annotate::{compressed, dict, name, numbers};
 use crate::document::File;
+use crate::cff::{Keys, Letter};
 use crate::font::{Font, Installed, plain_name, win_ansi_byte};
 use crate::object::{Dict, Object};
 use skrifa::raw::{FontRef, TableProvider};
@@ -105,7 +106,8 @@ enum Source {
     /// Another font of the same page.
     Page(Arc<str>, Arc<Font>),
     Standard(&'static str, Box<Font>),
-    Installed(Installed, Vec<(char, u32)>),
+    /// With the code, the character and the glyph of each letter.
+    Installed(Installed, Vec<(u16, char, u32)>),
 }
 
 pub(crate) struct StandIn {
@@ -178,11 +180,15 @@ impl StandIn {
                 if !c.is_whitespace() {
                     font.program.outline(glyph)?;
                 }
-                let place = glyphs.iter().position(|g| g.0 == c).unwrap_or_else(|| {
-                    glyphs.push((c, glyph));
-                    glyphs.len() - 1
+                let code = glyphs.iter().find(|g| g.1 == c).map(|g| g.0).unwrap_or_else(|| {
+                    // Not in the order in which they come, as that could tell what a word was that is no longer there.
+                    // The few characters that do not fit get codes that stand for none.
+                    let large = glyphs.iter().filter(|g| g.1 as u32 > 0xFFFF).count() as u16;
+                    let code = u16::try_from(c as u32).unwrap_or(0xD800 + large);
+                    glyphs.push((code, c, glyph));
+                    code
                 });
-                Some(((place as u16 + 1).to_be_bytes().to_vec(), wide))
+                Some((code.to_be_bytes().to_vec(), wide))
             }
         }
     }
@@ -247,18 +253,17 @@ pub(crate) fn top(font: &Font, c: char) -> Option<f32> {
 }
 
 /// The objects of a font with only some of its letters. The font itself comes first.
-fn embedded(file: &File, font: &Installed, glyphs: &[(char, u32)]) -> Option<Vec<(u32, Object)>> {
+fn embedded(file: &File, font: &Installed, glyphs: &[(u16, char, u32)]) -> Option<Vec<(u32, Object)>> {
     let data = (*font.data.0).as_ref();
+    let mut glyphs = glyphs.to_vec();
+    glyphs.sort();
     let mut remapper = subsetter::GlyphRemapper::new();
     glyphs.iter().for_each(|g| {
-        remapper.remap(g.1 as u16);
+        remapper.remap(g.2 as u16);
     });
     let small = subsetter::subset(data, font.data.1, &remapper).ok()?;
-    // Two letters can share a glyph, so the codes go through a map of their own.
-    let places: Vec<u16> = glyphs.iter().map(|g| remapper.get(g.1 as u16).unwrap_or(0)).collect();
     let sfnt = FontRef::from_index(data, font.data.1).ok()?;
     let subset = FontRef::new(&small).ok()?;
-    let cff = subset.table_data(Tag::new(b"CFF ")).map(|t| t.as_bytes().to_vec());
     let per_em = 1000.0 / sfnt.head().ok()?.units_per_em() as f32;
     let head = sfnt.head().ok()?;
     let bbox = [head.x_min(), head.y_min(), head.x_max(), head.y_max()].map(|v| v as f32 * per_em);
@@ -281,21 +286,29 @@ fn embedded(file: &File, font: &Installed, glyphs: &[(char, u32)]) -> Option<Vec
         "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /Adobe-Identity-UCS def /CMapType 2 def\n\
          1 begincodespacerange <0000> <FFFF> endcodespacerange\n",
     );
-    for (part, chunk) in glyphs.chunks(100).enumerate() {
+    for chunk in glyphs.chunks(100) {
         let _ = writeln!(map, "{} beginbfchar", chunk.len());
-        for (i, (c, _)) in chunk.iter().enumerate() {
+        for (code, c, _) in chunk {
             let mut units = [0; 2];
             let text = c.encode_utf16(&mut units).iter().fold(String::new(), |mut t, u| {
                 let _ = write!(t, "{u:04X}");
                 t
             });
-            let _ = writeln!(map, "<{:04X}> <{text}>", part * 100 + i + 1);
+            let _ = writeln!(map, "<{code:04X}> <{text}>");
         }
         map.push_str("endbfchar\n");
     }
     map.push_str("endcmap CMapName currentdict /CMap defineresource pop end end");
 
-    let widths = glyphs.iter().map(|g| font.program.advance(g.1).unwrap_or(0.0));
+    let width = |g: &(u16, char, u32)| font.program.advance(g.2).unwrap_or(0.0);
+    let widths = glyphs.iter().flat_map(|g| [Object::Int(g.0 as i64), numbers([width(g)])]);
+    // Those go by glyphs, and two letters can share one. So this kind of font is written with the codes as they are.
+    let cff = subset.table_data(Tag::new(b"CFF ")).map(|_| {
+        let outlines: Vec<_> = glyphs.iter().map(|g| font.program.outline(g.2)).collect();
+        let letters: Vec<Letter> = glyphs.iter().zip(&outlines).map(|(g, o)| Letter { outline: o.as_deref(), width: width(g) }).collect();
+        let codes: Vec<u16> = glyphs.iter().map(|g| g.0).collect();
+        crate::cff::font(&full, &letters, &Keys::Numbers(&codes), bbox.map(|v| v as i32))
+    });
     let info = dict([
         ("Registry", Object::Str(b"Adobe"[..].into())),
         ("Ordering", Object::Str(b"Identity"[..].into())),
@@ -333,14 +346,16 @@ fn embedded(file: &File, font: &Installed, glyphs: &[(char, u32)]) -> Option<Vec
         ("CIDSystemInfo", Object::Dict(info.into())),
         ("FontDescriptor", descriptor),
         ("DW", Object::Int(0)),
-        ("W", Object::Array(vec![Object::Int(1), numbers(widths)].into())),
+        ("W", Object::Array(widths.collect::<Vec<_>>().into())),
     ]);
     if !is_cff {
-        let bytes: Vec<u8> = [0].iter().chain(&places).flat_map(|p| p.to_be_bytes()).collect();
+        let mut bytes = vec![0; glyphs.last().map_or(0, |g| g.0 as usize * 2 + 2)];
+        for (code, _, glyph) in &glyphs {
+            let at = *code as usize * 2;
+            bytes[at..at + 2].copy_from_slice(&remapper.get(*glyph as u16).unwrap_or(0).to_be_bytes());
+        }
         let places = add(compressed(Dict::default(), &bytes));
         below.0.insert("CIDToGIDMap".into(), places);
-    } else if places.iter().enumerate().any(|(i, p)| *p != i as u16 + 1) {
-        return None;
     }
     let below = add(Object::Dict(below.into()));
     let whole = dict([

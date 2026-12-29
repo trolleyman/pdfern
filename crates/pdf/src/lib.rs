@@ -1,6 +1,7 @@
 //! PDFrond's own PDF library: parsing, rendering and text extraction.
 
 mod annotate;
+mod cff;
 mod collect;
 mod color;
 mod content;
@@ -33,6 +34,7 @@ mod shrink;
 mod sign;
 mod stand_in;
 mod tables;
+mod traces;
 mod words;
 
 pub use annotate::{Annotation, Change, Face, Family, Figure, Kind, LINE, Mark, New, PADDING, Picture, Rgb, Shape, Stack, TextRow};

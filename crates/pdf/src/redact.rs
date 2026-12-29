@@ -12,6 +12,7 @@ use crate::object::{Data, Dict, Object, Stream};
 use crate::parser::Parser;
 use crate::save::write_plain;
 use crate::shrink::{Pixels, jpeg, picture, refilled};
+use crate::traces::mark_of;
 use crate::{Document, Error, page_transform};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -38,6 +39,8 @@ pub struct Redacted {
     pub document: Document,
     /// The text that was in each area, if there was any.
     pub texts: Vec<String>,
+    /// The fonts that may still tell which letters were there, as they could not be made anew.
+    pub fonts: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -83,6 +86,9 @@ struct Work<'a> {
     /// Where the last letter that was taken out ended, to tell words apart.
     last: Vec<Option<Spot>>,
     fonts: HashMap<u32, Arc<Font>>,
+    /// The marks of those fonts by their own numbers, and of those that lost letters.
+    marks: HashMap<usize, u32>,
+    lost: HashSet<u32>,
     changes: Vec<(u32, Object)>,
     /// New versions of images and forms by number, place and areas. `None` means that they stay as they are.
     known: HashMap<(u32, [u32; 6]), Option<Object>>,
@@ -281,6 +287,7 @@ impl Work<'_> {
         }
         let dict = self.file.resolve(object);
         let font = Arc::new(Font::new(self.file, dict.dict().unwrap_or(&Dict::default())));
+        self.marks.extend(mark_of(self.file, object).map(|m| (font.number, m)));
         if let Object::Ref(num, _) = object {
             self.fonts.insert(*num, font.clone());
         }
@@ -677,6 +684,7 @@ impl Work<'_> {
                 match covered {
                     Some(area) => {
                         (cut, lost) = (true, true);
+                        self.lost.extend(self.marks.get(&font.number));
                         if !now.is_empty() {
                             out.push(Object::Str(std::mem::take(&mut now).into()));
                         }
@@ -1075,6 +1083,7 @@ impl Document {
         pages.dedup();
         let mut new = self.with([]);
         let mut texts = vec![];
+        let mut lost = HashSet::new();
         for page in pages {
             let own: Vec<Area> = areas.iter().filter(|a| a.0 == page).map(|a| a.1).filter(|a| a[2] > a[0] && a[3] > a[1]).collect();
             if own.is_empty() {
@@ -1084,10 +1093,10 @@ impl Document {
             if new.file.pages[page].num.is_none() {
                 new = new.with_sound_tree()?.0;
             }
-            new = new.without_annotations_in(page, &own, &mut texts)?;
+            new = new.without_annotations_in(page, &own, &mut texts, &mut lost)?;
             let numbers;
             let mut found;
-            (new, found, numbers) = new.redact_page(page, &own)?;
+            (new, found, numbers) = new.redact_page(page, &own, &mut lost)?;
             new = new.without_descriptions(page, &numbers).without_settings(page);
             // The page is read again, in case something was missed.
             let left = |c: &crate::TextChar| own.iter().any(|a| {
@@ -1101,9 +1110,9 @@ impl Document {
         }
         texts.iter_mut().for_each(|t| *t = t.split_whitespace().collect::<Vec<_>>().join(" "));
         texts.retain(|t| !t.is_empty());
-        let mut new = new.without_mentions(&texts);
+        let (mut new, fonts) = new.without_mentions(&texts).without_traces(&lost);
         new.file.anew = true;
-        Ok(Redacted { document: new, texts })
+        Ok(Redacted { document: new, texts, fonts })
     }
 
     /// The pages that still have one of these texts.
@@ -1118,8 +1127,8 @@ impl Document {
         }).collect()
     }
 
-    /// Without the comments and fields there. Their text goes to `texts`.
-    fn without_annotations_in(&self, page: usize, areas: &[Area], texts: &mut Vec<String>) -> Result<Document, Error> {
+    /// Without the comments and fields there. Their text goes to `texts`, and the marks of their fonts to `lost`.
+    fn without_annotations_in(&self, page: usize, areas: &[Area], texts: &mut Vec<String>, lost: &mut HashSet<u32>) -> Result<Document, Error> {
         let reaches = |d: &Document| -> Vec<(usize, bool)> {
             let place = page_transform(&d.file.pages[page], 1.0);
             let list = d.file.get(&d.file.pages[page].dict, "Annots");
@@ -1142,6 +1151,8 @@ impl Document {
             let object = self.file.resolve(&list.array().unwrap_or_default()[id]);
             let said = |key: &str| object.dict().map(|d| self.file.get(d, key)).and_then(|o| Some(decode_text(o.str()?)));
             texts.extend(["Contents", "V"].into_iter().filter_map(said));
+            let looks = object.dict().map(|d| self.file.get(d, "AP")).unwrap_or_default();
+            looks.dict().iter().flat_map(|d| d.0.values()).for_each(|o| self.font_marks(o, 0, lost));
         }
         let mut new = self.with([]);
         let fields: Vec<usize> = reaches(self).into_iter().filter(|r| r.1).map(|r| r.0).collect();
@@ -1181,20 +1192,13 @@ impl Document {
     }
 
     /// What the page itself draws. With the text of each area, and the numbers of the marked content that lost something.
-    fn redact_page(&self, index: usize, areas: &[Area]) -> Result<(Document, Vec<String>, HashSet<i64>), Error> {
+    fn redact_page(&self, index: usize, areas: &[Area], lost: &mut HashSet<u32>) -> Result<(Document, Vec<String>, HashSet<i64>), Error> {
         let file = &self.file;
         let page = self.page(index)?;
         let num = page.num.ok_or_else(|| Error("this page is stored in a way that can't be edited".into()))?;
         let place = page_transform(page, 1.0);
         let back = place.invert().ok_or_else(|| Error("this page has no size".into()))?;
-        let mut data = vec![];
-        let contents = file.get(&page.dict, "Contents");
-        for part in contents.array().unwrap_or(std::slice::from_ref(&contents)) {
-            if let Some(stream) = file.resolve(part).stream() {
-                data.extend(file.decode(stream));
-                data.push(b'\n');
-            }
-        }
+        let data = self.content_of(index);
         let resources = page.resources.dict().cloned().unwrap_or_default();
         let mut patterns = HashSet::new();
         // Which patterns paint in the areas is only known at the end, and then those have to change as well.
@@ -1205,6 +1209,8 @@ impl Document {
                 texts: vec![String::new(); areas.len()],
                 last: vec![None; areas.len()],
                 fonts: HashMap::new(),
+                marks: HashMap::new(),
+                lost: HashSet::new(),
                 changes: vec![],
                 known: HashMap::new(),
                 open: vec![],
@@ -1255,6 +1261,7 @@ impl Document {
         dict.0.insert("Contents".into(), stream);
         dict.0.insert("Resources".into(), Object::Dict(resources.into()));
         work.changes.push((num, Object::Dict(dict.into())));
+        lost.extend(&work.lost);
         let Work { changes, texts, numbers, .. } = work;
         Ok((self.with(changes), texts, numbers))
     }

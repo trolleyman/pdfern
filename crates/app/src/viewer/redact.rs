@@ -192,7 +192,7 @@ impl Viewer {
         let work = cx.background_executor().spawn(async move {
             let done = document.redact(&areas)?;
             let pages = done.document.pages_with(&done.texts);
-            Ok::<_, pdfrond_pdf::Error>((done.document, pages))
+            Ok::<_, pdfrond_pdf::Error>((done.document, pages, done.fonts))
         });
         cx.spawn(async move |this, cx| {
             let done = work.await;
@@ -203,11 +203,16 @@ impl Viewer {
                     return this.say("The document has changed. Apply the redactions again.", cx);
                 }
                 match done {
-                    Ok((new, pages)) => {
+                    Ok((new, pages, fonts)) => {
                         this.redaction.areas.clear();
                         this.edit(new, cx);
                         let also = if pages.is_empty() { String::new() } else { format!(" The same text is still on {}.", listed(&pages)) };
-                        this.say(format!("Redacted {}. It becomes permanent when you save.{also}", counted(count)), cx);
+                        let fonts = match &fonts[..] {
+                            [] => String::new(),
+                            [font] => format!(" The embedded font {font} may still show which letters were used."),
+                            all => format!(" The embedded fonts {} may still show which letters were used.", all.join(", ")),
+                        };
+                        this.say(format!("Redacted {}. It becomes permanent when you save.{also}{fonts}", counted(count)), cx);
                     }
                     Err(e) => this.say(format!("Nothing was redacted: {}", e.0), cx),
                 }

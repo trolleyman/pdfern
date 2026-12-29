@@ -34,7 +34,7 @@ fn differences(a: &Document, b: &Document, page: usize, area: [f32; 4]) -> (usiz
 fn main() {
     let mut all = vec![];
     std::env::args().skip(1).for_each(|a| files(Path::new(&a), &mut all));
-    let (mut words, mut images, mut refused, mut differ, mut stay) = (0, 0, 0, 0, 0);
+    let (mut words, mut images, mut refused, mut differ, mut stay, mut whole_fonts) = (0, 0, 0, 0, 0, 0);
     for path in all {
         let Ok(old) = std::fs::read(&path).map_err(|_| ()).and_then(|d| Document::open(d).map_err(|_| ())) else { continue };
         for page in 0..old.page_count().min(3) {
@@ -76,11 +76,25 @@ fn main() {
                         continue;
                     }
                 };
+                if !new.fonts.is_empty() {
+                    whole_fonts += 1;
+                    println!("keeps fonts: {place}: {}", new.fonts.join(", "));
+                }
                 let Ok(again) = old.reopen(new.document.save()) else {
                     println!("does not open: {place}");
                     continue;
                 };
                 let (count, first) = differences(&old, &again, page, area);
+                // The other pages use the same fonts.
+                for other in (0..old.page_count().min(6)).filter(|p| *p != page) {
+                    let (count, first) = differences(&old, &again, other, [0.0; 4]);
+                    let said = |d: &Document| d.page_text(other).slice(0..d.page_text(other).len()).split_whitespace().collect::<String>();
+                    let same = said(&old) == said(&again);
+                    if count > 12 || !same {
+                        differ += 1;
+                        println!("differs: {place} on page {}: {count} from {first:?}, text {}", other + 1, if same { "same" } else { "differs" });
+                    }
+                }
                 // Comments and fields go entirely.
                 if count > 12 && !old.dump_page(page).contains("Annots") {
                     differ += 1;
@@ -101,5 +115,5 @@ fn main() {
             }
         }
     }
-    println!("{words} words and {images} images: {refused} refused, {differ} differ elsewhere, {stay} stay");
+    println!("{words} words and {images} images: {refused} refused, {differ} differ elsewhere, {stay} stay, {whole_fonts} keep whole fonts");
 }

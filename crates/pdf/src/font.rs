@@ -762,6 +762,11 @@ impl Font {
         c.is_whitespace() || glyph.id != 0 && self.outline(glyph).is_some()
     }
 
+    /// The name of a letter of a simple font.
+    pub(crate) fn name(&self, glyph: &Glyph) -> Option<&str> {
+        self.names.get(glyph.code as usize)?.as_deref()
+    }
+
     pub fn outline(&self, glyph: &Glyph) -> Option<Arc<Path>> {
         // A substitute's .notdef box would only be noise.
         if self.substituted && glyph.id == 0 {
