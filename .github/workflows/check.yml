@@ -78,6 +78,23 @@ jobs:
           "The title is: $($app.MainWindowTitle)"
           if ($app.MainWindowTitle -notlike "*paper.pdf*") { throw "It did not open the file" }
           Stop-Process $app
+      - name: Is it a proper Windows program, and is the portable version portable?
+        shell: pwsh
+        run: |
+          $exe = Get-Item target/release/pdfrond.exe
+          $bytes = [System.IO.File]::ReadAllBytes($exe)
+          $subsystem = [BitConverter]::ToUInt16($bytes, [BitConverter]::ToInt32($bytes, 0x3c) + 0x5c)
+          if ($subsystem -ne 2) { throw "It opens a console: $subsystem" }
+          if ($exe.VersionInfo.FileDescription -ne "PDFrond") { throw "It has no resources" }
+          if (-not [System.Text.Encoding]::ASCII.GetString($bytes).Contains("PerMonitorV2")) { throw "It has no manifest" }
+          if ([System.Text.Encoding]::ASCII.GetString($bytes) -match "(?i)vcruntime140") { throw "It needs the C++ runtime" }
+          New-Item -ItemType Directory "portable/PDFrond data" | Out-Null
+          Copy-Item $exe portable
+          $app = Start-Process portable/pdfrond.exe -PassThru
+          Start-Sleep 10
+          Stop-Process $app
+          Get-ChildItem -Recurse "portable/PDFrond data"
+          if (-not (Get-ChildItem "portable/PDFrond data")) { throw "It keeps its data elsewhere" }
       - uses: actions/upload-artifact@v7
         if: always()
         with:

@@ -59,6 +59,9 @@ js-sys = "0.3"
 web-sys = { version = "0.3", features = ["Window", "Storage", "Response", "console", "Location", "Url", "UrlSearchParams"] }
 web-time = "1"
 
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"
+
 # For `cargo packager`, which makes the installers.
 [package.metadata.packager]
 product-name = "PDFrond"

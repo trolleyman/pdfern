@@ -13,6 +13,8 @@ It has to be safe to rely on:
 
 - [x] After a crash, offering the changes that were not saved. Not on the web, where the browser only warns before closing.
 - [ ] Windows: printing is written, and GitHub starts the app there with each change. Needs somebody with Windows to try both.
+- [x] Windows: no console next to the window, the icon of the app, and a portable version as a zip that keeps its settings next to
+  itself
 - [ ] Signing the installers: SignPath for Windows and an Apple developer account, both of which need the owner of the project
 
 What people open Acrobat for:
@@ -41,9 +43,56 @@ Expected, but few would leave over them:
   no dictionary.
 - [ ] Saving pages as pictures
 
+- [ ] Tabs in the title bar. Only planned so far, see [below](#plan-tabs).
+- [ ] Text boxes and the like that were added in PDFrond or another program and then saved by Acrobat can not be changed here. **Waiting for
+  a sample: ask Callum for a PDF that shows it.** Either Acrobat kept them as annotations, and PDFrond has to recognise them, or they are part
+  of the page by then. Editing the text of a page helps with that, but a box that moves as one would be better.
+
 Only if people ask: comparing two PDFs, and checking whether a certificate can be trusted.
 
 Left out: measuring, what print shops need, 3D and video, portfolios, accounts, a cloud and AI.
+
+### Plan: tabs
+
+Asked for on 29 December 2026, to be agreed before it is built.
+
+How it looks:
+
+- The tabs are in the title bar, as in Acrobat and browsers, so they take no room from the page. On macOS they start right of the three
+  buttons, on Windows and Linux they end left of them. The rest of the bar still moves the window, and a double click maximises it.
+- A tab shows the name of the file, a dot if it has unsaved changes, and a cross. Long names are cut in the middle, so that "report v2" and
+  "report v3" can be told apart, and the full path shows on hovering. Two files of the same name also show their folder.
+- The name of the file leaves the toolbar, where the title of the document stays as it is, and can be changed as now.
+- With one file open there is still a tab. The bar is there anyway, and nothing jumps when a second one comes.
+- With more tabs than fit, they get narrower down to about 120 pixels, and then scroll. A button at the end lists all of them.
+- On the web there are none, as the browser has its own. On narrow windows there is only the name of the file and a button with the list.
+
+How it behaves:
+
+- Opening a file, from the app or the system, makes a new tab in the window used last. An empty tab is used instead of making another. A file
+  that is open already comes to the front.
+- A plus after the last tab and Ctrl+T open an empty one, with the recent files. That key adds a text box now, which moves to plain T.
+  Ctrl+W closes a tab, and the window with the last one. Ctrl+Tab and Ctrl+Shift+Tab go through them, Ctrl+1 to 9 stay with the zoom.
+  Ctrl+Shift+T opens the last closed one again.
+- Tabs are dragged to change their order, out of the bar for a window of their own, and into the bar of another window.
+- Dragging pages over a tab brings it to the front, so that they can be dropped into the other file.
+- Closing a window with unsaved files asks once, with a list of them: save all, discard all, or cancel.
+- A right click has: close, close others, close to the right, copy path, show in folder, move to new window.
+- Tabs come back on the next start only after a crash, as now. A setting could do it always, if somebody asks.
+
+How it is built, in this order, each of which works by itself:
+
+1. The window gets a new root that holds the tabs, each with a `Viewer` as it is now, and draws the one in front. `Viewer` already keeps
+   everything about its document. What it takes from the window has to move: its title, closing, keys, menus and files from the system.
+2. Drawing the title bar: `appears_transparent` on macOS and Windows, with `WindowControlArea` for the buttons on Windows. On Linux `frame`
+   already draws one where the system does not, and has to do it always.
+3. Tabs that are not in front drop their page pictures after a while, and keep the document, undo and place. Text recognition goes on.
+4. Changing the order, then dragging between windows, then pages onto tabs.
+
+The largest risk is step 2 on Windows and Linux, as snapping, resizing and the buttons then depend on GPUI. If that goes badly, the same tabs
+can sit in a row of their own below the title bar.
+
+To be decided: whether Ctrl+T may move away from text boxes, and whether files open in tabs or windows by default (this says tabs).
 
 ### Plan: signatures
 

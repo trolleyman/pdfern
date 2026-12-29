@@ -175,6 +175,10 @@ mod store {
         if let Some(folder) = var("PDFROND_DATA") {
             return Some(folder.join("settings"));
         }
+        #[cfg(windows)]
+        if let Some(folder) = std::env::current_exe().ok().and_then(|exe| portable(&exe)) {
+            return Some(folder.join("settings"));
+        }
         let folder = if cfg!(target_os = "windows") {
             var("APPDATA")
         } else if cfg!(target_os = "macos") {
@@ -183,6 +187,21 @@ mod store {
             var("XDG_CONFIG_HOME").or_else(|| Some(var("HOME")?.join(".config")))
         };
         Some(folder?.join("pdfrond/settings"))
+    }
+
+    /// The folder of the portable version, which is next to the program and keeps everything there.
+    #[cfg(any(windows, test))]
+    fn portable(exe: &std::path::Path) -> Option<PathBuf> {
+        Some(exe.parent()?.join("PDFrond data")).filter(|f| f.is_dir())
+    }
+
+    #[test]
+    fn portable_needs_its_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        let exe = folder.path().join("pdfrond.exe");
+        assert_eq!(portable(&exe), None);
+        std::fs::create_dir(folder.path().join("PDFrond data")).unwrap();
+        assert_eq!(portable(&exe), Some(folder.path().join("PDFrond data")));
     }
 
     pub fn load() -> Option<String> {

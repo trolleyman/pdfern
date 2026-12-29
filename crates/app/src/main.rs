@@ -2,6 +2,8 @@
 //!
 //! Desktop: `pdfrond [file.pdf] [--bench]`. Web: `?file=path` opens a file from the same site.
 #![cfg_attr(target_family = "wasm", no_main)]
+// Without this, Windows opens a console next to the window.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod author;
 mod bench;

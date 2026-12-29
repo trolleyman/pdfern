@@ -4463,6 +4463,7 @@ dependencies = [
  "ashpd 0.13.13",
  "block2 0.6.2",
  "dispatch2",
+ "embed-resource",
  "fontdb 0.24.0",
  "futures-channel",
  "futures-util",

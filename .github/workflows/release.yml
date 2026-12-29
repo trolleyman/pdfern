@@ -49,6 +49,15 @@ jobs:
           dpkg-deb -x dist/packages/*.deb package
           cp -r package/usr/bin package/usr/share pdfrond/
           tar -czf dist/packages/pdfrond-linux-x86_64.tar.gz pdfrond
+      - name: A portable version, which keeps its settings next to itself
+        if: matrix.name == 'windows'
+        shell: pwsh
+        run: |
+          $name = (Get-Item dist/packages/*-setup.exe).BaseName -replace '-setup$', '-portable'
+          New-Item -ItemType Directory "portable/PDFrond/PDFrond data" | Out-Null
+          Copy-Item target/release/pdfrond.exe, LICENSE portable/PDFrond
+          Set-Content "portable/PDFrond/PDFrond data/README.txt" "PDFrond keeps its settings in this folder. Without it, they go to your user folder."
+          Compress-Archive portable/PDFrond "dist/packages/$name.zip"
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.name }}
@@ -56,6 +65,7 @@ jobs:
             dist/packages/*.deb
             dist/packages/*.tar.gz
             dist/packages/*.exe
+            dist/packages/*.zip
             dist/packages/*.dmg
           if-no-files-found: error
 
@@ -149,7 +159,7 @@ jobs:
           merge-multiple: true
       - name: Is every installer there?
         run: |
-          for kind in _amd64.deb linux-x86_64.tar.gz web.tar.gz -setup.exe _x64.dmg _aarch64.dmg; do
+          for kind in _amd64.deb linux-x86_64.tar.gz web.tar.gz -setup.exe -portable.zip _x64.dmg _aarch64.dmg; do
             ls files/*"$kind" || { echo "::error::There is no $kind"; missing=1; }
           done
           [ -z "$missing" ]
