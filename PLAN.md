@@ -55,7 +55,8 @@ For v0.1.2. Finished ones are ticked, and removed with the next release.
 - [x] A review of the code for bugs, and fixes for what it found
 - [x] Pasting with the keyboard on the web does not ask for permission
 - [x] The keys in tooltips and menus have the symbols of a Mac there, also on the web
-- [ ] Dragging pages out of the sidebar gives a PDF of them: to the Finder, other programs, and other windows
+- [ ] Dragging pages out of the sidebar gives a PDF of them: to the Finder, other programs, and other windows. Done on macOS, but not tried
+  by hand yet. GPUI has no way to start such a drag on Linux and Windows.
 - [x] Spelling in text boxes on macOS: words that may be wrong are underlined, with suggestions on a right click
 - [ ] Spelling elsewhere. Linux and the web: the `spellbook` crate with SCOWL's dictionaries for British and American English, about 190 KB each
   and free to use. The web fetches one with the first text box. Windows: its own `ISpellChecker`, which needs no dictionary.
