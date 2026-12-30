@@ -137,6 +137,10 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      # To sign where the files come from.
+      id-token: write
+      attestations: write
+      artifact-metadata: write
     steps:
       - uses: actions/checkout@v7
         with:
@@ -163,6 +167,13 @@ jobs:
             ls files/*"$kind" || { echo "::error::There is no $kind"; missing=1; }
           done
           [ -z "$missing" ]
+      - name: Checksums, for package managers and for whoever wants to compare
+        working-directory: files
+        run: sha256sum * > ../SHA256SUMS && mv ../SHA256SUMS . && cat SHA256SUMS
+      # Says that this workflow made the files from this commit. `gh attestation verify` checks that, and so does mise. There is no key to keep.
+      - uses: actions/attest@v4
+        with:
+          subject-path: files/*
       - run: gh release create "$TAG" files/* --draft --title "PDFrond $TAG" --notes-file notes.md --repo "$REPOSITORY"
         env:
           GH_TOKEN: ${{ github.token }}

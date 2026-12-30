@@ -82,24 +82,41 @@ Left out: measuring, what print shops need, 3D and video, portfolios, accounts, 
 
 ### Plan: signing and package managers
 
-Proposed on 30 December 2026, with the rules as they were that day. Nothing is applied for or submitted yet. The project is three days old
-and has no stars, which rules out several of these for now.
+Proposed on 30 December 2026, with the rules and prices as they were that day. Nothing is applied for or submitted yet. The project is three days
+old and has no stars, which rules out several of these for now.
 
-First, as nothing stands in the way:
+Done, from the release after v0.1.6:
 
-- [ ] A section "Code signing policy" in the README and on the releases, with who reviews and approves. SignPath asks for it.
-  The privacy statement that it also asks for is `PRIVACY.md`, which is at `/pdfrond/#privacy` too.
+- [x] `SHA256SUMS` on each release, and an attestation of GitHub that its files were made by our workflow from that commit. That needs no key of
+  ours, so there is none to lose. `gh attestation verify` checks it, and mise does by itself.
+
+What to pay for, so that systems do not warn:
+
+- [ ] **macOS: the Apple Developer Program, 99 USD a year.** The warning goes away for everybody at once, and Homebrew needs it too. Callum makes the
+  account, a "Developer ID Application" certificate and a key for notarising. Those go in the secrets of the repository, and `cargo packager`
+  signs and notarises with them.
+- [ ] **Windows**, any one of these. None removes the warning of SmartScreen at once, not even the expensive EV certificates any more. It goes
+  once enough people have downloaded the app, but with a signature that carries over to the next version, and the name of the publisher shows.
+  - Artifact Signing of Microsoft: 9.99 USD a month, and made for GitHub Actions. For people only in the US and Canada, and for companies also in
+    the EU, the UK and some other countries.
+  - Otherwise a certificate for a person, whose key is in the cloud: about 209 EUR a year at Certum, or 129 USD at SSL.com and from 20 USD a month
+    for signing. To ask before buying: whether it signs on GitHub without somebody typing a code.
+  - The cheaper one of Certum for open source, about 50 EUR. The same question goes for that.
+  - SignPath is free, but only for what has "a certain verifiable reputation", so it will likely refuse for now. It also wants a section "Code
+    signing policy" in the README and on the releases, with who reviews and approves. The privacy statement that it asks for is `PRIVACY.md`.
+  - The Microsoft Store: it signs by itself, and there is no warning at all. Needs a package in another format (MSIX), and Callum's account.
+- [ ] **Linux: nothing to pay.** Packages are not signed one by one. Only a list of our own for `apt` would need a key (GPG), whose private half would be
+  a secret of the repository. It is the way to get updates on Debian and Ubuntu.
+
+Recommended: Apple first, as it helps the most. For Windows the Store, as it is the only way without a warning, and beside it a certificate for the
+installer on GitHub.
+
+Package managers that nothing stands in the way of:
+
+- [x] mise: `mise use -g github:trolleyman/pdfrond` works since v0.1.5, straight from the releases. Tried on Linux only.
 - [ ] winget (Windows). It takes installers that are not signed if they install silently and pass its virus scans, and has no rule about how
   known an app is. Callum has to agree to Microsoft's contributor licence and open the pull request. Files can be prepared here.
 - [ ] AUR (Arch Linux), as `pdfrond-bin`, made of the `.tar.gz`. Needs an account there with an SSH key, which is Callum's.
-
-Signing:
-
-- [ ] macOS: the Apple Developer Program, 99 USD a year. It is the only way to have no warning, and Homebrew needs it too. `cargo packager` can
-  sign and notarise already, so the work is the account, a certificate and five or so secrets on GitHub.
-- [ ] Windows: SignPath is free, but only signs what has "a certain verifiable reputation", so it will likely refuse for now. Apply once people
-  use the app. If it should be sooner: Certum's certificate for open source, about 50 EUR a year. Still to find out is whether that can sign
-  on GitHub, as it asks for a code from a phone. Either way, SmartScreen goes on warning until enough people have downloaded a version.
 
 Once the app is better known:
 
@@ -113,7 +130,8 @@ Once the app is better known:
 After that, a release can update winget and the AUR by itself, with a token for each on GitHub. The app does not look for updates, so
 package managers are how people get new versions.
 
-Rules: [SignPath](https://signpath.org/terms), [winget](https://github.com/microsoft/winget-pkgs/blob/master/doc/Validation.md),
+Rules: [mise](https://mise.jdx.dev/dev-tools/backends/github.html), [SmartScreen](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation),
+[Artifact Signing](https://learn.microsoft.com/en-us/azure/artifact-signing/quickstart), [SignPath](https://signpath.org/terms), [winget](https://github.com/microsoft/winget-pkgs/blob/master/doc/Validation.md),
 [AUR](https://wiki.archlinux.org/title/AUR_submission_guidelines), [Homebrew](https://docs.brew.sh/Package-Acceptance-Policy),
 [its apps](https://docs.brew.sh/Acceptable-Casks), [Scoop](https://github.com/ScoopInstaller/Extras),
 [Flathub](https://docs.flathub.org/docs/for-app-authors/requirements).
