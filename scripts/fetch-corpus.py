@@ -101,7 +101,9 @@ def pdfjs(work):
 
 
 def pdfbox(work):
-    install("pdfbox", checkout(work, "pdfbox", "https://github.com/apache/pdfbox", PDFBOX_COMMIT), [".pdf"])
+    # With the certificates that open some of them.
+    install("pdfbox", checkout(work, "pdfbox", "https://github.com/apache/pdfbox", PDFBOX_COMMIT,
+                               ("*.pdf", "*.PDF", "*.pfx", "*.p12")), [".pdf", ".pfx", ".p12"])
 
 
 def hayro(work):

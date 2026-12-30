@@ -1,5 +1,6 @@
-//! Signing with a certificate, and checking such signatures. The signatures are in the format CMS, as PDF files have them.
+//! Signing with a certificate, checking such signatures, and opening what is locked for one. The signatures are in the format CMS, as PDF files have them.
 mod der;
+mod envelope;
 
 use der::{INTEGER, OCTETS, OID, Reader, SEQUENCE, SET, group, set, value};
 use p12_keystore::Pkcs12Archive;

@@ -4540,6 +4540,7 @@ dependencies = [
  "miniz_oxide 0.8.9",
  "moxcms",
  "phf",
+ "sha1 0.10.7",
  "sha2 0.10.9",
  "skrifa 0.50.0",
  "subsetter",
@@ -4553,10 +4554,14 @@ dependencies = [
 name = "pdfrond-sign"
 version = "0.1.0"
 dependencies = [
+ "aes 0.9.4",
+ "cbc 0.2.1",
+ "des",
  "p12-keystore",
  "p256",
  "p384",
  "pdfrond-pdf",
+ "rc2",
  "rsa",
  "sha1 0.11.0",
  "sha2 0.11.3",

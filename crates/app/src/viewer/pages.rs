@@ -697,20 +697,20 @@ impl Viewer {
         }
         // Pages can move while the files are read.
         let adding = Adding { done: vec![], problems: vec![], rest: files.into(), at, shown: self.versions.file(), from: self.document.clone() };
-        self.add_files(adding, String::new(), cx);
+        self.add_files(adding, Key::default(), cx);
     }
 
     /// Opens the files one after the other, the first one with a password, and adds them at the end. Stops to ask for a password.
-    pub(super) fn add_files(&mut self, mut adding: Adding, password: String, cx: &mut Context<Self>) {
+    pub(super) fn add_files(&mut self, mut adding: Adding, key: Key, cx: &mut Context<Self>) {
         let executor = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
-            let mut password = password;
+            let mut key = key;
             let mut asks = None;
             while let Some(file) = adding.rest.pop_front() {
                 let origin = crate::open::Origin::of(&file);
                 crate::open::prepare(&file.data, &origin).await;
-                let with = std::mem::take(&mut password);
-                let tried = !with.is_empty();
+                let with = std::mem::take(&mut key);
+                let tried = with.clone();
                 let work = executor.spawn(async move {
                     let opened = crate::open::document(file.data.clone(), &origin, &with, markup::read_picture).map(|o| o.0);
                     (opened, file)
@@ -718,12 +718,14 @@ impl Viewer {
                 let (opened, file) = work.await;
                 match opened {
                     Ok(other) => adding.done.push(other),
-                    Err(e) if e.needs_password() => {
-                        adding.rest.push_front(file);
-                        asks = Some(tried);
-                        break;
+                    Err(e) => {
+                        asks = tried.missing(&e);
+                        if asks.is_some() {
+                            adding.rest.push_front(file);
+                            break;
+                        }
+                        adding.problems.push(format!("Could not open {}: {}", file.name, e.0));
                     }
-                    Err(e) => adding.problems.push(format!("Could not open {}: {}", file.name, e.0)),
                 }
             }
             let _ = this.update(cx, |this, cx| {
@@ -731,8 +733,8 @@ impl Viewer {
                     this.password.take_if(|p| p.file.is_none());
                     return cx.notify();
                 }
-                if let Some(wrong) = asks {
-                    this.password = Some(Password { file: None, adding: Some(adding), begins: true, wrong });
+                if let Some((asks, wrong)) = asks {
+                    this.password = Some(Password { file: None, adding: Some(adding), begins: true, asks, wrong });
                     return cx.notify();
                 }
                 this.password = None;

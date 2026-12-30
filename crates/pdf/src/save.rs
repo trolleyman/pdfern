@@ -596,7 +596,7 @@ mod tests {
         let page = |name: &str| format!("3 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]/{name} true>> endobj\n");
         let start = "%PDF-1.7\n1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj\n2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj\n";
         let text = format!("{start}{}{middle}trailer <</Root 1 0 R>>\n", page("Outer"));
-        File::open(text.into_bytes(), "").unwrap()
+        File::open(text.into_bytes(), crate::crypt::Secret::Password("".into())).unwrap()
     }
 
     #[test]

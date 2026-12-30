@@ -72,3 +72,36 @@ fn signatures_agree_with_openssl() {
 
     let _ = std::fs::remove_dir_all(folder);
 }
+
+#[test]
+fn envelopes_of_openssl_open() {
+    let folder = std::env::temp_dir().join(format!("pdfrond-envelope-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    if !Command::new("openssl").arg("version").output().is_ok_and(|v| v.stdout.starts_with(b"OpenSSL")) {
+        return;
+    }
+    let run = |command: &str| assert!(openssl(&folder, command), "{command}");
+    let read = |name: &str| std::fs::read(folder.join(name)).unwrap();
+    let data = b"Twenty bytes and four.....";
+    std::fs::write(folder.join("data"), data).unwrap();
+    for name in ["ada", "bea", "eve"] {
+        run(&format!("req -x509 -newkey rsa:2048 -nodes -keyout {name}.key -out {name}.pem -days 30 -subj /CN={name}"));
+        run(&format!("pkcs12 -export -inkey {name}.key -in {name}.pem -out {name}.p12 -passout pass:"));
+    }
+    let [ada, bea, eve] = ["ada", "bea", "eve"].map(|n| Identity::open(&read(&format!("{n}.p12")), "").unwrap());
+    let ciphers = ["-aes128", "-aes-192-cbc", "-aes256", "-des3", "-rc2-128 -provider legacy -provider default", "-rc2-40 -provider legacy -provider default"];
+    for cipher in ciphers {
+        run(&format!("cms -encrypt -binary {cipher} -in data -outform DER -out locked ada.pem bea.pem"));
+        for identity in [&ada, &bea] {
+            assert_eq!(identity.open_envelope(&read("locked")).unwrap().as_deref(), Some(&data[..]), "{cipher}");
+        }
+        assert_eq!(eve.open_envelope(&read("locked")).unwrap(), None);
+    }
+    for more in ["-keyid", "-keyopt rsa_padding_mode:oaep", "-keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256"] {
+        run(&format!("cms -encrypt -binary -aes256 -in data -outform DER -out locked -recip ada.pem {more}"));
+        assert_eq!(ada.open_envelope(&read("locked")).unwrap().as_deref(), Some(&data[..]), "{more}");
+        assert_eq!(eve.open_envelope(&read("locked")).unwrap(), None);
+    }
+    assert!(ada.open_envelope(b"nothing").is_err());
+    std::fs::remove_dir_all(folder).unwrap();
+}

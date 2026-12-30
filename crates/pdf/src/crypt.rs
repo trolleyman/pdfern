@@ -1,8 +1,10 @@
-//! Standard security handler: opens files given the user or owner password, and locks them with a new one.
+//! Opens files given the user or owner password, or somebody's certificate, and locks them with a new password.
 use crate::object::{Dict, Object};
 use aes::cipher::{BlockDecryptMut, BlockEncryptMut, KeyIvInit, block_padding::NoPadding};
 use md5::{Digest, Md5};
+use sha1::Sha1;
 use sha2::{Sha256, Sha384, Sha512};
+use std::sync::Arc;
 
 const PAD: [u8; 32] = [
     0x28, 0xBF, 0x4E, 0x5E, 0x4E, 0x75, 0x8A, 0x41, 0x64, 0x00, 0x4E, 0x56, 0xFF, 0xFA, 0x01, 0x08, 0x2E, 0x2E, 0x00,
@@ -11,6 +13,19 @@ const PAD: [u8; 32] = [
 
 /// The error for a missing or wrong password.
 pub const PASSWORD: &str = "password required";
+
+/// The error for a file that is locked for certificates, without the right one.
+pub const CERTIFICATE: &str = "certificate required";
+
+/// Opens an envelope, in the format CMS, with the private key of a certificate. None if it is not for that one.
+pub type Opener = Arc<dyn Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync>;
+
+/// What opens a locked file.
+#[derive(Clone)]
+pub enum Secret {
+    Password(Arc<str>),
+    Certificate(Opener),
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Method {
@@ -181,13 +196,15 @@ impl Crypt {
     }
 
     /// `dict` must have its values resolved.
-    pub fn new(dict: &Dict, id: &[u8], password: &str) -> Result<Crypt, &'static str> {
+    pub fn new(dict: &Dict, id: &[u8], secret: &Secret) -> Result<Crypt, &'static str> {
         let int = |k: &str, d| dict.raw(k).int().unwrap_or(d);
         let (v, r) = (int("V", 0), int("R", 2));
         let bytes = |k: &str| dict.raw(k).str().unwrap_or_default().to_vec();
         let (o, u) = (bytes("O"), bytes("U"));
         let encrypt_metadata = dict.raw("EncryptMetadata").bool().unwrap_or(true);
-        if dict.raw("Filter").name().is_some_and(|f| f != "Standard") {
+        // Several programs lock for certificates, all in the same way, which has a name of its own.
+        let for_certificates = dict.raw("SubFilter").name().is_some_and(|f| f.starts_with("adbe.pkcs7."));
+        if !for_certificates && dict.raw("Filter").name().is_some_and(|f| f != "Standard") {
             return Err("it is locked in a way that PDFrond can't open");
         }
         let by_name = |name: &str| {
@@ -204,6 +221,33 @@ impl Crypt {
         let files = if v >= 4 && dict.has("EFF") { method("EFF") } else { streams };
         let names = dict.raw("CF").dict().map(|d| d.0.keys().map(|k| k.to_string()).collect()).unwrap_or_else(Vec::new);
         let named = names.into_iter().map(|n| (by_name(&n), n)).map(|(m, n)| (n, m)).collect();
+
+        if for_certificates {
+            let Secret::Certificate(open) = secret else { return Err(CERTIFICATE) };
+            // Newer files have them with the filter for the streams.
+            let filter = dict.raw("StmF").name().filter(|_| v >= 4).and_then(|n| dict.raw("CF").dict()?.raw(n).dict().cloned());
+            let about = filter.as_ref().filter(|f| f.has("Recipients")).unwrap_or(dict);
+            let encrypt_metadata = about.raw("EncryptMetadata").bool().unwrap_or(encrypt_metadata);
+            let envelopes: Vec<&[u8]> = match about.raw("Recipients") {
+                Object::Array(all) => all.iter().filter_map(Object::str).collect(),
+                one => one.str().into_iter().collect(),
+            };
+            // A seed of 20 bytes, and what its owner may do.
+            let seed = envelopes.iter().find_map(|e| open(e)).filter(|s| s.len() >= 20).ok_or(CERTIFICATE)?;
+            let mut all = seed[..20].to_vec();
+            envelopes.iter().for_each(|e| all.extend(*e));
+            if v >= 4 && !encrypt_metadata {
+                all.extend([255; 4]);
+            }
+            let is_long = streams == Method::Aes256 || strings == Method::Aes256;
+            let mut key = if is_long { Sha256::digest(&all).to_vec() } else { Sha1::digest(&all).to_vec() };
+            if !is_long {
+                key.truncate(if v >= 4 { 16 } else { (int("Length", 40) / 8).clamp(5, 16) as usize });
+            }
+            return Ok(Crypt { key, strings, streams, files, named, encrypt_metadata });
+        }
+        let Secret::Password(password) = secret else { return Err(PASSWORD) };
+        let password: &str = password;
 
         let key = if r >= 5 {
             let ue = bytes("UE");
@@ -386,10 +430,10 @@ mod tests {
     fn locks_open_with_their_password() {
         for password in ["a", "Gr\u{FC}n \u{1F331}(\\)", "\u{FB01}ne", &"x".repeat(127)] {
             let (crypt, dict) = Crypt::lock(password).unwrap();
-            let opened = Crypt::new(&dict, &[], password).ok().unwrap();
+            let opened = Crypt::new(&dict, &[], &Secret::Password(password.into())).ok().unwrap();
             assert_eq!(opened.key, crypt.key);
-            assert_eq!(Crypt::new(&dict, &[], "wrong").err(), Some(PASSWORD));
-            assert_eq!(Crypt::new(&dict, &[], "").err(), Some(PASSWORD));
+            assert_eq!(Crypt::new(&dict, &[], &Secret::Password("wrong".into())).err(), Some(PASSWORD));
+            assert_eq!(Crypt::new(&dict, &[], &Secret::Password("".into())).err(), Some(PASSWORD));
             // What is allowed is there a second time, encrypted.
             let perms = aes_decrypt(&crypt.key, &[0; 16], dict.raw("Perms").str().unwrap());
             assert_eq!(perms[..12], *b"\xFC\xFF\xFF\xFF\xFF\xFF\xFF\xFFTadb");

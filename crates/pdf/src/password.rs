@@ -1,5 +1,5 @@
 //! Giving a document a password, changing it, and taking it off. It takes effect when the document is saved.
-use crate::crypt::Crypt;
+use crate::crypt::{Crypt, Secret};
 use crate::document::Lock;
 use crate::{Document, Error};
 
@@ -9,7 +9,7 @@ impl Document {
         match self.file.lock {
             Lock::AsBefore => self.file.crypt.is_some() && {
                 let ids = self.file.trailer.raw("ID").array().and_then(|a| a.first()).cloned().unwrap_or_default();
-                Crypt::new(&self.file.locks, ids.str().unwrap_or_default(), "").is_err()
+                Crypt::new(&self.file.locks, ids.str().unwrap_or_default(), &Secret::Password("".into())).is_err()
             },
             Lock::Open => false,
             Lock::New(_) => true,
@@ -35,7 +35,7 @@ impl Document {
         let lock = Crypt::lock(password).map_err(|e| Error(e.into()))?;
         let mut new = self.with([]);
         new.file.lock = Lock::New(lock.into());
-        new.file.password = password.into();
+        new.file.secret = Secret::Password(password.into());
         Ok(new)
     }
 
@@ -43,7 +43,7 @@ impl Document {
     pub fn without_password(&self) -> Document {
         let mut new = self.with([]);
         new.file.lock = if self.file.crypt.is_some() { Lock::Open } else { Lock::AsBefore };
-        new.file.password = "".into();
+        new.file.secret = Secret::Password("".into());
         new
     }
 }

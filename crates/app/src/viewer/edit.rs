@@ -537,7 +537,7 @@ impl Viewer {
             }
             After::Open(file) => {
                 let instead_of = self.document.clone();
-                self.try_open(Opening { file, instead_of }, String::new(), window, cx)
+                self.try_open(Opening { file, instead_of }, Key::default(), window, cx)
             }
             After::Show(opened) => self.show(*opened, window, cx),
         }

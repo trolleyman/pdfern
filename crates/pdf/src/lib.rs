@@ -83,6 +83,11 @@ impl Error {
     pub fn needs_password(&self) -> bool {
         self.0 == crypt::PASSWORD
     }
+
+    /// Whether it is locked for certificates, and none was given or not one of those.
+    pub fn needs_certificate(&self) -> bool {
+        self.0 == crypt::CERTIFICATE
+    }
 }
 
 impl std::fmt::Display for Error {
@@ -158,12 +163,22 @@ impl Document {
     }
 
     pub fn open_with_password(data: Vec<u8>, password: &str) -> Result<Document, Error> {
-        Ok(Document { file: document::File::open(data, password)?, cache: Default::default(), targets: Default::default(), completed: Default::default() })
+        Self::open_with(data, crypt::Secret::Password(password.into()))
+    }
+
+    /// Opens a file that is locked for certificates. `open` gets envelopes in the format CMS, and returns what is in one if it has the
+    /// private key for it. `pdfrond_sign::Identity::open_envelope` does that.
+    pub fn open_with_certificate(data: Vec<u8>, open: impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static) -> Result<Document, Error> {
+        Self::open_with(data, crypt::Secret::Certificate(std::sync::Arc::new(open)))
+    }
+
+    fn open_with(data: Vec<u8>, secret: crypt::Secret) -> Result<Document, Error> {
+        Ok(Document { file: document::File::open(data, secret)?, cache: Default::default(), targets: Default::default(), completed: Default::default() })
     }
 
     /// Opens what was made from this document, which has the same password if there is one.
     pub fn reopen(&self, data: Vec<u8>) -> Result<Document, Error> {
-        Self::open_with_password(data, &self.file.password)
+        Self::open_with(data, self.file.secret.clone())
     }
 
     /// The contents of a file with this document and its changes, locked with the same password if there was one.

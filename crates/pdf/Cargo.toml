@@ -22,6 +22,7 @@ md-5 = "0.10"
 miniz_oxide = "0.8"
 moxcms = "0.8"
 phf = { version = "0.13", features = ["macros"] }
+sha1 = "0.10"
 sha2 = "0.10"
 skrifa = { version = "0.50", features = ["type1"] }
 subsetter = { version = "0.2", default-features = false }

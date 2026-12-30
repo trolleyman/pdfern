@@ -124,3 +124,37 @@ fn agrees_with_poppler_about_real_signatures() {
     }
     println!("{compared} files");
 }
+
+/// Files of the PDFBox tests, which are locked for a certificate.
+#[test]
+fn files_locked_for_a_certificate_open() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/pdfbox/pdfbox/src/test/resources/org/apache/pdfbox/encryption");
+    let read = |name: &str| std::fs::read(folder.join(name)).inspect_err(|_| eprintln!("skipped: no {name}")).ok();
+    let files = [
+        ("AESkeylength128.pdf", "PDFBOX-4421-keystore.pfx"),
+        ("AESkeylength256.pdf", "PDFBOX-4421-keystore.pfx"),
+        ("AES128ExposedMeta.pdf", "PDFBOX-5249.p12"),
+        ("AES256ExposedMeta.pdf", "PDFBOX-5249.p12"),
+    ];
+    for (name, certificate) in files {
+        let (Some(data), Some(own), Some(other)) = (read(name), read(certificate), read("test1.pfx")) else { return };
+        assert!(Document::open(data.clone()).is_err_and(|e| e.needs_certificate() && !e.needs_password()), "{name}");
+        let open = |data: Vec<u8>, file: &[u8], password: &str| {
+            let identity = Identity::open(file, password).unwrap();
+            Document::open_with_certificate(data, move |envelope| identity.open_envelope(envelope).ok().flatten())
+        };
+        assert!(open(data.clone(), &other, "test1").is_err_and(|e| e.needs_certificate()), "{name}");
+        let password = if certificate.contains("4421") { "w!z%C*F-JaNdRgUk" } else { "" };
+        let document = open(data, &own, password).unwrap();
+        let words: String = document.text(0).unwrap().iter().map(|c| c.text.as_str()).collect();
+        assert!(words.chars().filter(|c| c.is_alphabetic()).count() > 5, "{name}: {words}");
+        // Changed and saved, it opens in the same way, and without the lock for anybody.
+        let turned = document.rotate_page(0, 1).unwrap();
+        for saved in [turned.save(), turned.save_anew()] {
+            assert!(Document::open(saved.clone()).is_err_and(|e| e.needs_certificate()), "{name}");
+            let again = open(saved, &own, password).unwrap();
+            assert_eq!(again.render(0, 1.0).unwrap().rgba, turned.render(0, 1.0).unwrap().rgba, "{name}");
+        }
+        assert!(Document::open(turned.without_password().save()).is_ok(), "{name}");
+    }
+}

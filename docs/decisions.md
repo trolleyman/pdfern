@@ -10,7 +10,7 @@ The aim is that nobody has to go back to Acrobat, without what most people never
 - **The models for text recognition are part of the app** rather than a separate download, as they are small.
 
 Left out on purpose: measuring, what print shops need, 3D and video, portfolios, accounts, a cloud and AI.
-Only if people ask: Bates numbering, PDF/A, comparing two PDFs, checking whether a certificate can be trusted, and opening files that are locked with one.
+Only if people ask: Bates numbering, PDF/A, comparing two PDFs, checking whether a certificate can be trusted, and locking files with one.
 
 ## How it looks
 

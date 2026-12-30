@@ -51,6 +51,7 @@ pub use tab::TabEvent;
 use comments::{Scrolled, Side};
 use crate::field::{Cut, Field, FieldEvent, Placed};
 use crate::frame;
+use crate::open::{Asks, Key};
 use crate::touch::{self, Hold};
 use crate::platform::{self, Chosen};
 use crate::settings::{Acceleration, Appearance, History, HomeEnd, PageMarks, SIDEBAR_WIDTH, SIDEBAR_WIDTHS, THUMB_COLUMNS, Settings, Sidebar, Smooth, Spelling, ToolsSide, Zoom};
@@ -231,7 +232,9 @@ struct Password {
     adding: Option<pages::Adding>,
     /// Whether the field for it still has to get the focus.
     begins: bool,
-    wrong: bool,
+    asks: Asks,
+    /// What was wrong with the last one.
+    wrong: Option<&'static str>,
 }
 
 #[derive(Default)]
@@ -836,7 +839,7 @@ impl Viewer {
         self.unless_modified(edit::After::Open(file), window, cx);
     }
 
-    fn try_open(&mut self, mut opening: edit::Opening, password: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn try_open(&mut self, mut opening: edit::Opening, key: Key, window: &mut Window, cx: &mut Context<Self>) {
         self.opening += 1;
         let number = self.opening;
         let data = std::mem::take(&mut opening.file.data);
@@ -847,16 +850,16 @@ impl Viewer {
             // Opening takes the data, so keep a copy in case it needs a password.
             let encrypted = data.windows(8).any(|w| w == b"/Encrypt") || pdfrond_office::is_locked(&data);
             let copy = if encrypted { data.clone() } else { vec![] };
-            let opened = crate::open::document(data, &from, &password, markup::read_picture).map(|(document, is_picture)| {
+            let opened = crate::open::document(data, &from, &key, markup::read_picture).map(|(document, is_picture)| {
                 let bookmarks = document.bookmarks();
                 let signed = certificate::describe(&document);
                 (document, bookmarks, is_picture, signed)
             });
-            (opened, copy, password)
+            (opened, copy, key)
         };
         cx.spawn_in(window, async move |this, cx| {
             crate::open::prepare(&data, &origin).await;
-            let (result, data, password) = executor.spawn(open(data)).await;
+            let (result, data, key) = executor.spawn(open(data)).await;
             let _ = this.update_in(cx, |this, window, cx| match result {
                 // Another file was chosen since.
                 _ if this.opening != number => {}
@@ -871,16 +874,18 @@ impl Viewer {
                     // The changes there were at the start may go, but not any made since.
                     if same { this.go_on(after, window, cx) } else { this.unless_modified(after, window, cx) }
                 }
-                Err(e) if e.needs_password() => {
-                    opening.file.data = data;
-                    this.password = Some(Password { file: Some(opening), adding: None, begins: false, wrong: !password.is_empty() });
-                    this.password_field.update(cx, |f, cx| {
-                        f.set_text("", cx);
-                        f.take_focus(window, cx);
-                    });
-                    cx.notify();
-                }
-                Err(e) => this.say(format!("Could not open {}: {}", opening.file.name, e.0), cx),
+                Err(e) => match key.missing(&e) {
+                    Some((asks, wrong)) => {
+                        opening.file.data = data;
+                        this.password = Some(Password { file: Some(opening), adding: None, begins: false, asks, wrong });
+                        this.password_field.update(cx, |f, cx| {
+                            f.set_text("", cx);
+                            f.take_focus(window, cx);
+                        });
+                        cx.notify();
+                    }
+                    None => this.say(format!("Could not open {}: {}", opening.file.name, e.0), cx),
+                },
             });
         })
         .detach();
@@ -1011,21 +1016,46 @@ impl Viewer {
 
     fn unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let password = self.password_field.read(cx).text().to_string();
-        if password.is_empty() {
-            return;
-        }
+        let certificate = match self.password.as_ref().map(|p| &p.asks) {
+            // Its own password can be empty.
+            Some(Asks::Certificate(Some(file))) => Some(file.clone()),
+            Some(Asks::Password) if !password.is_empty() => None,
+            _ => return,
+        };
+        let key = Key { password, certificate };
         if let Some(opening) = self.password.as_mut().and_then(|p| p.file.take()) {
-            self.try_open(opening, password, window, cx);
+            self.try_open(opening, key, window, cx);
         } else if let Some(adding) = self.password.as_mut().and_then(|p| p.adding.take()) {
-            self.add_files(adding, password, cx);
+            self.add_files(adding, key, cx);
         }
+    }
+
+    /// Chooses the certificate that opens the file.
+    fn choose_opener(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = platform::choose(platform::Files::Certificates, window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let chosen = chosen.await;
+            let _ = this.update_in(cx, |this, window, cx| match (chosen, &mut this.password) {
+                (Ok(Some(chosen)), Some(Password { asks: Asks::Certificate(file), wrong, .. })) => {
+                    (*file, *wrong) = (Some((chosen.name, chosen.data.into())), None);
+                    this.password_field.update(cx, |f, cx| {
+                        f.set_text("", cx);
+                        f.take_focus(window, cx);
+                    });
+                    cx.notify();
+                }
+                (Err(e), _) => this.say(e, cx),
+                _ => {}
+            });
+        })
+        .detach();
     }
 
     fn close_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(mut adding) = self.password.take().and_then(|p| p.adding) {
             // The others can still be added.
             adding.skip();
-            self.add_files(adding, String::new(), cx);
+            self.add_files(adding, Key::default(), cx);
         }
         self.focus.focus(window, cx);
         cx.notify();
@@ -3347,19 +3377,32 @@ impl Viewer {
         div().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).child(title)
     }
 
-    fn password_panel(&self, wrong: bool, t: Theme, cx: &mut Context<Self>) -> Div {
+    fn password_panel(&self, t: Theme, cx: &mut Context<Self>) -> Div {
         let asked = self.password.as_ref();
+        let wrong = asked.and_then(|p| p.wrong);
+        let certificate = match asked.map(|p| &p.asks) {
+            Some(Asks::Certificate(file)) => Some(file.as_ref().map(|f| SharedString::from(f.0.clone()))),
+            _ => None,
+        };
         let adding = asked.and_then(|p| p.adding.as_ref()).and_then(|a| a.name());
         let name = asked.and_then(|p| p.file.as_ref()).map(|f| f.file.name.as_str()).or(adding).unwrap_or("this file");
         let action = if adding.is_some() { "Add" } else { "Open" };
         let panel = Self::panel(t)
-            .child(Self::panel_title("Password required"))
-            .child(
-                div()
-                    .text_color(t.faint)
-                    .child(if wrong { "Incorrect password. Try again.".to_string() } else { format!("{name} is password protected. Enter the password to {}.", if adding.is_some() { "add it" } else { "open it" }) }),
-            )
-            .child(password::password_box("open-password", &self.password_field, None, t, cx))
+            .child(Self::panel_title(if certificate.is_some() { "Certificate required" } else { "Password required" }))
+            .child(div().text_color(t.faint).child(match (wrong, &certificate) {
+                (Some(wrong), _) => wrong.to_string(),
+                (None, Some(_)) => format!("{name} is locked for the owners of some certificates. Choose yours to {}.", if adding.is_some() { "add it" } else { "open it" }),
+                (None, None) => format!("{name} is password protected. Enter the password to {}.", if adding.is_some() { "add it" } else { "open it" }),
+            }))
+            .when_some(certificate.clone(), |d, file| {
+                let choose = text_button("opener-file", if file.is_some() { "Change..." } else { "Choose file..." }, file.is_none(), t)
+                    .on_click(cx.listener(|this, _, window, cx| this.choose_opener(window, cx)));
+                let has = file.is_some();
+                let shown = div().flex_1().min_w_0().truncate().when(!has, |d| d.text_color(t.faint)).child(file.unwrap_or("A .p12 or .pfx file".into()));
+                d.child(div().flex().items_center().gap_3().child(choose).child(shown))
+                    .when(has, |d| d.child(div().text_color(t.faint).child("Certificate password")))
+            })
+            .when(!matches!(certificate, Some(None)), |d| d.child(password::password_box("open-password", &self.password_field, None, t, cx)))
             .child(
                 div()
                     .flex()
@@ -3372,6 +3415,7 @@ impl Viewer {
                     )
                     .child(
                         text_button("unlock", action, true, t)
+                            .when(matches!(certificate, Some(None)), |d| d.opacity(0.4))
                             .on_click(cx.listener(|this, _, window, cx| this.unlock(window, cx))),
                     ),
             );
@@ -3689,7 +3733,7 @@ impl Render for Viewer {
                         }))),
                 )
         });
-        let password = self.password.as_ref().map(|p| p.wrong).map(|wrong| self.password_panel(wrong, t, cx));
+        let password = self.password.is_some().then(|| self.password_panel(t, cx));
 
         let page_menu = self.draw_page_menu(t, cx);
         let popup = self.draw_popup(t, cx);

@@ -47,4 +47,4 @@ Each file begins with a comment that says more.
 
 - Brotli streams (`BrotliDecode`), which newer versions of the format allow
 - JPEG 2000, JBIG2 and fax pictures, by the crates of [hayro](https://github.com/LaurenzV/hayro)
-- Encryption with RC4 and AES up to 256 bits, for passwords. Not with certificates.
+- Encryption with RC4 and AES up to 256 bits, for passwords and for certificates

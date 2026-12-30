@@ -1,6 +1,6 @@
 //! File structure: cross references, object loading, repair, and the page tree.
 use crate::Error;
-use crate::crypt::{Crypt, PASSWORD};
+use crate::crypt::{CERTIFICATE, Crypt, PASSWORD, Secret};
 use crate::filter;
 use crate::object::{Data, Dict, Object, Stream};
 use crate::parser::{Item, Parser, find, is_space};
@@ -61,7 +61,7 @@ pub struct File {
     /// There was something in front of the file, which is left out.
     pub(crate) had_junk: bool,
     /// To open other versions of the same file.
-    pub(crate) password: Arc<str>,
+    pub(crate) secret: Secret,
     /// New and changed objects by number, which replace those in the file.
     pub(crate) changes: BTreeMap<u32, Object>,
     /// Objects as they are in the file.
@@ -79,7 +79,7 @@ pub struct File {
 const MAX_PAGES: usize = 200_000;
 
 impl File {
-    pub fn open(mut data: Vec<u8>, password: &str) -> Result<File, Error> {
+    pub fn open(mut data: Vec<u8>, secret: Secret) -> Result<File, Error> {
         let mut had_junk = false;
         // Offsets count from the header, which some files put after junk.
         if let Some(start) = find(&data[..data.len().min(1024)], b"%PDF-", 0).filter(|s| *s > 0) {
@@ -96,7 +96,7 @@ impl File {
             anew: false,
             rebuilt: false,
             had_junk,
-            password: password.into(),
+            secret,
             changes: BTreeMap::new(),
             cache: Default::default(),
             unpacked: Default::default(),
@@ -109,12 +109,12 @@ impl File {
         if let Some((xref, trailer)) = file.read_xref() {
             *file.xref.write().unwrap() = xref;
             file.trailer = trailer;
-            problem = file.load(password).err();
+            problem = file.load().err();
         }
-        if file.pages.is_empty() && problem.is_none_or(|p| p != PASSWORD) {
+        if file.pages.is_empty() && problem.is_none_or(|p| p != PASSWORD && p != CERTIFICATE) {
             file.rebuilt = true;
-            file.rebuild(password);
-            file.load(password).map_err(|e| Error(e.into()))?;
+            file.rebuild();
+            file.load().map_err(|e| Error(e.into()))?;
         }
         if let Some(p) = problem
             && file.pages.is_empty()
@@ -127,7 +127,7 @@ impl File {
         Ok(file)
     }
 
-    fn load(&mut self, password: &str) -> Result<(), &'static str> {
+    fn load(&mut self) -> Result<(), &'static str> {
         self.crypt = None;
         self.clear_caches();
         let encrypt = self.resolve(self.trailer.raw("Encrypt"));
@@ -140,7 +140,7 @@ impl File {
                 self.trailer.0.insert("ID".into(), ids);
             }
             self.locks = resolved.clone();
-            self.crypt = Some(Crypt::new(&resolved, id.str().unwrap_or_default(), password)?.into());
+            self.crypt = Some(Crypt::new(&resolved, id.str().unwrap_or_default(), &self.secret)?.into());
             self.clear_caches();
         }
         self.pages = self.read_pages();
@@ -272,7 +272,7 @@ impl File {
     }
 
     /// Finds objects by scanning the whole file, for when the cross references are unusable.
-    fn rebuild(&mut self, password: &str) {
+    fn rebuild(&mut self) {
         let data = &self.data.clone();
         let next_header = |pos: &mut usize| {
             while let Some(at) = find(data, b"obj", *pos) {
@@ -338,7 +338,7 @@ impl File {
         }
         // Object streams may be encrypted, so set that up before unpacking them.
         self.trailer = trailer;
-        let _ = self.load(password);
+        let _ = self.load();
         for (start, stream) in packed {
             // Replaced by a later object with the same number.
             if places.get(&stream) != Some(&start) {

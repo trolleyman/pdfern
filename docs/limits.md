@@ -2,7 +2,8 @@
 
 ## PDF files
 
-- Files that are locked with a certificate instead of a password (public key encryption) do not open. The app says so.
+- Files that are locked with a certificate instead of a password open with a `.p12` or `.pfx` file with an RSA key. Certificates on cards or in the
+  system can not be used, and the app can not lock files in this way.
 - XFA forms, an older kind, can not be filled in.
 - Of layers, what a file says about showing one only on screen or only in print is ignored. Printing shows what the screen does.
 - Very large JPEG 2000 pictures are less sharp than they could be when zoomed in far, and take 2 GB of memory (`issue19517` of pdf.js, with 212
