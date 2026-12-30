@@ -4,7 +4,7 @@ use super::*;
 /// How long the line in the button is.
 const SHOWN: f32 = 46.0;
 /// How long those in the panel are, so that they fill it: with nothing beside them, and with the ends of a line below.
-const ROW: f32 = 108.0;
+const ROW: f32 = 128.0;
 const WIDE_ROW: f32 = 176.0;
 /// Thicker lines than this are not shown any thicker, as they would not fit.
 const THICKEST: f32 = 14.0;
@@ -161,16 +161,8 @@ impl Viewer {
             .on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| this.wheel_size(what, chosen, e, cx)))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.close_picker(cx);
-                if this.markup.list == Some(List::Line) {
-                    return this.close_sizes(window, cx);
-                }
-                (this.markup.list, this.markup.sizes) = (Some(List::Line), Some((what, chosen)));
-                let now = what.label(this.size_now(what, chosen));
-                this.size_field.update(cx, |f, cx| {
-                    f.set_text(now, cx);
-                    f.take_focus(window, cx);
-                });
-                cx.notify();
+                this.close_sizes(window, cx);
+                this.markup.list = (this.markup.list != Some(List::Line)).then_some(List::Line);
             }));
         let panel = open.then(|| self.line_panel(what, chosen, t, cx));
         div().relative().flex_none().child(button).children(panel)
@@ -201,9 +193,9 @@ impl Viewer {
             row.map(|d| if *size == now { d.bg(t.pressed) } else { d.hover(|s| s.bg(t.hover)) })
                 .child(div().w(px(24.0)).text_right().child(what.label(*size)))
                 .child(div().relative().w(px(long)).h(px(16.0)).child(shown))
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, window, cx| {
                     this.use_size(what, chosen, *size, cx);
-                    this.size_field.update(cx, |f, cx| f.set_text(what.label(*size), cx));
+                    this.close_sizes(window, cx);
                 }))
         });
         let sizes: Vec<_> = sizes.collect();
@@ -234,8 +226,25 @@ impl Viewer {
             };
             div().flex().flex_col().child(row(0)).child(row(1))
         });
-        let other = div().px(px(6.0)).pb(px(4.0)).flex().items_center().gap_2().text_color(t.faint).child("Thickness");
-        let other = other.child(boxed(&self.size_field, t).w(px(52.0)).text_color(t.text)).child("pt");
+        // As elsewhere, a press on the number is for typing one. There it opens a list too, which is right below here.
+        let step = |by: f32| cx.listener(move |this, _: &ClickEvent, _, cx| this.step_size(what, chosen, by, cx));
+        let (thinner, thicker) = (step(-1.0), step(1.0));
+        let number = if self.markup.sizes == Some((what, chosen)) {
+            boxed(&self.size_field, t).w(px(40.0)).px(px(4.0)).into_any_element()
+        } else {
+            let number = div().id("line-number").w(px(40.0)).py(px(5.0)).text_center().rounded(px(6.0)).hover(|s| s.bg(t.hover)).child(what.label(now));
+            number.on_click(cx.listener(move |this, _, window, cx| this.type_size(what, chosen, window, cx))).into_any_element()
+        };
+        let other = div()
+            .pl(px(6.0))
+            .pb(px(4.0))
+            .flex()
+            .items_center()
+            .on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| this.wheel_size(what, chosen, e, cx)))
+            .child(div().flex_1().text_color(t.faint).child("Thickness"))
+            .child(icon_button("minus", "Thinner line", Look::Normal, t).on_click(thinner))
+            .child(number)
+            .child(icon_button("plus", "Thicker line", Look::Normal, t).on_click(thicker));
         let panel = div()
             .p(px(6.0))
             .flex()
@@ -250,6 +259,7 @@ impl Viewer {
             .on_mouse_down_out(cx.listener(|this, _, window, cx| {
                 // A click on the button closes it too, by itself.
                 if !this.markup.over_list {
+                    this.markup.list = None;
                     this.close_sizes(window, cx);
                 }
             }))

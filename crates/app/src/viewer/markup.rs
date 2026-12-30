@@ -3132,9 +3132,19 @@ impl Viewer {
         }
     }
 
+    /// Lets a size be typed.
+    fn type_size(&mut self, what: Measure, chosen: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.markup.sizes = Some((what, chosen));
+        let now = what.label(self.size_now(what, chosen));
+        self.size_field.update(cx, |f, cx| {
+            f.set_text(now, cx);
+            f.take_focus(window, cx);
+        });
+        cx.notify();
+    }
+
     fn close_sizes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.markup.sizes = None;
-        self.markup.list.take_if(|l| *l == List::Line);
         self.refocus(window, cx);
         cx.notify();
     }
@@ -3206,13 +3216,7 @@ impl Viewer {
                     return this.close_sizes(window, cx);
                 }
                 this.close_picker(cx);
-                this.markup.sizes = Some((what, chosen));
-                let now = what.label(this.size_now(what, chosen));
-                this.size_field.update(cx, |f, cx| {
-                    f.set_text(now, cx);
-                    f.take_focus(window, cx);
-                });
-                cx.notify();
+                this.type_size(what, chosen, window, cx);
             }));
         let list = open.then(|| {
             let rows = what.choices().iter().enumerate().map(|(i, size)| {
