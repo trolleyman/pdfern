@@ -2,7 +2,7 @@
 
 What is done, what comes next, and why things are the way they are. For what PDFrond is, see [README.md](README.md).
 
-**Status (29 December 2026): steps 1 to 9 are finished on Linux, and most of them were tried on macOS.** What comes next is in the list below.
+**Status (30 December 2026): v0.1.5. Steps 1 to 9 are finished on Linux, and most of them were tried on macOS.** What comes next is in the list below.
 
 ## Next
 
@@ -14,65 +14,31 @@ It has to be safe to rely on:
 - [ ] Windows: printing is written, and GitHub starts the app there with each change. Needs somebody with Windows to try both.
 - [ ] Signing the installers: SignPath for Windows and an Apple developer account, both of which need the owner of the project
 
-To be tried by a person: moving a tab to another window, the title bars of Windows and GNOME (`scripts/test-desktop.py` was changed for tabs
-but not run), spelling on Windows and Linux, text recognition with real scans, bookmarks, links, comments, forms, headers and watermarks in
-Acrobat, both ways, a few exports in Word, and forms on turned pages in Preview. Known limits: Preview does not open files whose password
+To be tried by a person: moving a tab to another window, the title bar of Windows, spelling on Windows and Linux, text recognition with
+real scans, bookmarks, links, comments, forms, headers and watermarks in Acrobat, both ways, a few exports in Word, and forms on turned pages in Preview. Known limits: Preview does not open files whose password
 has accented letters, and redaction can not make some fonts anew, mostly those that forms are filled in with, which the app then says.
 
 Expected, but few would leave over them:
 
-- [x] Watermarks are exported to Word as watermarks of its own, also those of other programs, instead of a line for each letter
-- [x] Adding the pages of a PDF with a password asks for it
-- [x] Compressing keeps headers, footers and watermarks changeable
 - [ ] Text boxes and the like that were added in PDFrond or another program and then saved by Acrobat can not be changed here. **Waiting for
   a sample: ask Callum for a PDF that shows it.** Either Acrobat kept them as annotations, and PDFrond has to recognise them, or they are part
   of the page by then. Editing the text of a page helps with that, but a box that moves as one would be better.
 
-Agreed on 30 December 2026, in this order:
+To be tried by hand:
 
-- [x] Document details: author, subject and keywords can be changed next to the title. When and with what the file was made is shown. A
-  button removes personal information.
-- [x] Tabs glide to their new places while one is dragged, as pages do in the sidebar
-- [x] Undo and redo say what they are about, such as "Undo move pages"
-- [x] Flatten: forms, drawings, highlights and signatures become part of the page. Notes, links and attached files stay.
-- [x] Split into several files: "Split..." in the menu asks for every few pages, bookmarks of the first level, or the largest size of a file,
-  and says how many files that makes. Then it asks for a folder, and saves "Report 1.pdf" and so on there. On the web they come as one zip.
-  The open document stays as it is.
-- [x] Attachments: "Add attachment..." in the menu, and a tab in the sidebar once the file has one. Open, save, rename and delete. PDFs open
-  in a tab of PDFrond, and programs and scripts can only be saved.
-- [x] Find and replace, from the menu and not the toolbar
-- [x] Stamps: "Approved", "Paid", "Draft" and the like with name and date, and own pictures
-- [ ] Layers: a tab in the sidebar, only if the file has some. Showing and hiding them changes the view and what is printed, not the file.
-- [ ] An eraser for drawings
-- [ ] Markdown files: open them, "Open with" from the system, and add them as pages. No export to Markdown yet.
-- [ ] Publish v0.1.5 once layers, the eraser and Markdown are in. On hold since 30 December 2026.
-
-Small things, asked for on 30 December 2026:
-
-- [x] The plus for a new tab is in line with the crosses of the tabs
-- [x] The tab of a Word file or picture shows its full path
-- [x] Messages are in the bottom right corner, without a full stop
-- [x] The dot before "Edited" is in the middle
-- [x] No rotate button in the toolbar, and a clearer icon in the menus
-- [x] Pages that fly to their place go below the header of the sidebar
-- [x] No copy button below text chosen with the Move tool. The keys still copy it.
-- [x] The progress of exporting images and recognising text is in the bottom right corner
-- [x] Crash on a Mac with a Touch Bar when a window closes, such as when its only tab moves to another one. Fixed in
-  `vendor/accesskit_macos`, still to be tried by hand.
-- [x] Copy copies whatever is selected, also several things on a page, and paste adds them as what they are
-- [x] Cmd+K (Ctrl+K elsewhere) searches everything in the menu and does it. Adding a link moves to Cmd+Shift+K.
-- [x] The button for the sidebar is left of back and forward, and not lit up. Cmd+B toggles it, except for bold in a text box.
-- [x] A blue line at the edge of the sidebar while the mouse is over it, as it can be dragged
-- [x] Messages stay in the corner while a tool is chosen, if there is room beside it
-- [x] Messages slide in, and fade away by themselves after some seconds, but not while the mouse is over them
-- [x] The sidebar slides in and out
-- [x] What is in a tab stays in place when it comes to the front
-- [x] What lies below a drawing can be clicked between its lines
-- [x] Plainer words in the password dialogs, and an eye in the field that shows or hides the password
 - [ ] A tab that is dragged out of its window follows the mouse as a small picture (macOS and Windows), and other bars make room
-  for it. Written, still to be tried by hand.
+  for it
+- [ ] The crash on a Mac with a Touch Bar when a window closes, fixed in `vendor/accesskit_macos`
+- [ ] "Open with" for Markdown files on Windows and macOS. The app is only offered there, and does not become what opens them, so they are
+  not in `file-associations` in `crates/app/Cargo.toml`. On Windows, uninstalling leaves the entry in the registry.
 
-With four or more tabs, the sidebar always shows icons.
+Known limits of what came with v0.1.5:
+
+- Layers: what a file says about showing a layer only on screen or only in print is ignored. Printing shows what the screen does.
+- Markdown has no colours for code and no formulas. Pictures from the web are not fetched, and show as a link.
+- Text can be turned with the Move tool, but not made larger or smaller.
+
+With more than three tabs, the sidebar always shows icons.
 
 Only if people ask: Bates numbering, PDF/A, comparing two PDFs, and checking whether a certificate can be trusted.
 
@@ -190,8 +156,8 @@ in `scripts/test-desktop.py`, the others were tried once:
   or adding pages with the right mouse button or the plus below the last page. A PDF or picture dropped on the sidebar should be
   added there too, but that was not tried. Pages that are deleted no longer show, but what they contained can stay in the file.
 - Moving the text and pictures that are part of a page, with the last tool for marking up: a click takes a paragraph, a double
-  click a line. Pictures can also be resized and turned, and Delete removes either. Text can not be typed over yet, and what is
-  inside of a form (a drawing within the page, as some programs make) only moves as a whole.
+  click a line. Pictures can also be resized and turned, and Delete removes either. Text and pictures can be turned. A double click, or the tool
+  for editing text, types in it. What is inside of a form (a drawing within the page, as some programs make) only moves as a whole.
 - Signing with a certificate from a `.p12` or `.pfx` file (RSA, or P-256 and P-384), and saying about signed files who signed
   them and whether they changed since. Poppler and OpenSSL accept the signatures. Whether a certificate can be trusted is not
   checked, and the message says so. There are no time stamps from a server.
@@ -212,7 +178,7 @@ searching have been tried.
 
 ### Not tried or missing
 
-- KDE and Windows. The installer for Windows builds, but nobody has started it, and printing only shows a message there.
+- KDE and Windows. On Windows, only GitHub has started the app.
 - On macOS, tried by hand on an Intel Mac with macOS 15: opening from the Finder, the choosers for files, saving, the print dialog,
   marking up, text boxes, forms, the menu bar and quitting. Not tried: a trackpad, dropping files, pasting pictures, the `.dmg` itself.
 - Touch was only tried with made-up events in Chrome, not on a phone. Text boxes and comments can not be typed in there yet for all we know.
@@ -248,7 +214,7 @@ searching have been tried.
 - `crates/sign`: certificates and their signatures, apart from PDF.
 - `crates/app`: the app. `viewer.rs` is the window, `viewer/edit.rs` undo and saving, `viewer/forms.rs` forms, `viewer/pages.rs` changing pages, `viewer/arrange.rs` moving what is on them, `viewer/float.rs` what is chosen and drawn by the app itself, `viewer/menu.rs` the menus, `viewer/certificate.rs` signing, `ocr.rs` recognising text, `field.rs` the text field, `platform.rs` files and printing, `macos.rs` what GPUI leaves out there,
   `style.rs` colours and buttons, `frame.rs` the window's title bar and edges, `touch.rs` dragging with a finger, `viewer/group.rs` several chosen things, `settings.rs` the settings, `bench.rs` the `--bench` option.
-- `crates/office`: Word and PowerPoint files as PDFs, with krilla for writing and parley for laying out text. Apart from the PDF library.
+- `crates/office`: Word, PowerPoint and Markdown files as PDFs, with krilla for writing and parley for laying out text. Apart from the PDF library.
 - `crates/bench`: compares rendering with hayro and Poppler.
 - `crates/wasm` and `web`: the earlier plain web viewer, now replaced by `crates/app` and kept only for comparison.
 - `scripts/fetch-corpus.sh`: downloads the test PDFs, which are not in git.
@@ -259,7 +225,7 @@ See [README.md](README.md#releasing). The web version goes to GitHub Pages, whic
 
 ## Testing
 
-- `scripts/licences.py` writes the licences that the About panel shows. To be run when dependencies change.
+- `python3 scripts/licences.py` writes the licences that the About panel shows. To be run when dependencies change.
 - `--profile fast` builds much quicker after small changes than `--release`, and runs nearly as fast.
 - `cargo test -p pdfrond-pdf` and `cargo test -p pdfrond-app`
 - `scripts/test-macos.swift` tries the app on macOS with real keys. It is made for GitHub Actions, as it types into whatever is in front.
