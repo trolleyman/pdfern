@@ -12,6 +12,7 @@ mod crop;
 mod drag_out;
 mod edit;
 mod edit_text;
+mod finder;
 mod float;
 mod form_maker;
 mod forms;
@@ -65,7 +66,7 @@ actions!(
     pdfrond,
     [
         Open, Print, Find, FindNext, FindPrevious, CopyText, SelectAll, ZoomIn, ZoomOut, ActualSize, FitWidth, FitPage, OneColumn, TwoColumns, ThreeColumns, FourColumns, NewDocument, NewWindow, Quit, ToggleSidebar,
-        LineUp, LineDown, ScrollLeft, ScrollRight, PageUp, PageDown, FirstPage, LastPage, Dismiss, Close, Back, Forward, Home, End, ToPage, DeleteAnnotations, Flatten, ShowSettings,
+        LineUp, LineDown, ScrollLeft, ScrollRight, PageUp, PageDown, FirstPage, LastPage, Dismiss, Close, Back, Forward, Home, End, ToPage, DeleteAnnotations, Flatten, FindAction, ShowSettings,
         Highlight, Underline, TextBox, Markup, PastePicture, Remove, Save, SaveAs, SaveClean, SaveWord, SaveImages, SetPassword, Compress, Undo, Redo, RotateRight, RotateLeft, Confirm,
         ShowAbout, ShowLicences, ShowSource, ShowDocument, Recognize, Redact, AddSignature, SignWithCertificate, AddPageNumbers, EditHeaderFooter, EditWatermark, CropPages, AddLink,
         Bold, Italic, Hide, HideOthers, ShowAll, Minimize, ZoomWindow, FullScreen, NewTab, NextTab, PreviousTab, ReopenTab, CloseWindow, AddTextBox
@@ -82,7 +83,7 @@ pub fn keys(cx: &App) -> Vec<KeyBinding> {
         "secondary-+" ZoomIn, "secondary--" ZoomOut, "secondary-0" ActualSize, "secondary-1" ActualSize,
         "secondary-2" FitWidth, "secondary-3" FitPage, "f4" ToggleSidebar, "f6" Markup, "secondary-," ShowSettings,
         "secondary-s" Save, "secondary-shift-s" SaveAs, "secondary-]" RotateRight, "secondary-[" RotateLeft,
-        "secondary-alt-g" ToPage, "secondary-b" Bold, "secondary-i" Italic,
+        "secondary-alt-g" ToPage, "secondary-k" FindAction, "secondary-b" Bold, "secondary-i" Italic,
     ];
     // Browsers have these keys for their own tabs and windows.
     if crate::tabs::are_shown() {
@@ -96,7 +97,7 @@ pub fn keys(cx: &App) -> Vec<KeyBinding> {
         "left" ScrollLeft, "right" ScrollRight, "pageup" PageUp, "pagedown" PageDown, "shift-space" PageUp,
         "space" PageDown, "home" Home, "end" End, "secondary-home" FirstPage, "secondary-end" LastPage,
         "escape" Dismiss, "alt-left" Back, "alt-right" Forward, "secondary-z" Undo, "secondary-shift-z" Redo, "secondary-y" Redo, "enter" Confirm,
-        "secondary-u" Underline, "secondary-k" AddLink, "t" TextBox, "delete" Remove, "backspace" Remove,
+        "secondary-u" Underline, "secondary-shift-k" AddLink, "t" TextBox, "delete" Remove, "backspace" Remove,
     ]);
     // A browser asks before it shows the clipboard, unless it does the pasting itself. See `platform::on_paste`.
     #[cfg(not(target_family = "wasm"))]
@@ -402,6 +403,7 @@ pub struct Viewer {
     /// The panel that saves a compressed copy.
     compressing: Option<compress::Compressing>,
     imaging: Option<images::Imaging>,
+    finder: Option<finder::Finder>,
     exporting: Option<images::Exporting>,
     /// The panel beside the pages.
     beside: Option<beside::Beside>,
@@ -583,6 +585,7 @@ impl Viewer {
             locking: None,
             compressing: None,
             imaging: None,
+            finder: None,
             exporting: None,
             beside: None,
             glide: Default::default(),
@@ -793,6 +796,7 @@ impl Viewer {
         self.locking = None;
         self.compressing = None;
         self.imaging = None;
+        self.finder = None;
         self.beside = None;
         self.glide = Default::default();
         self.arrange.leave();
@@ -3269,6 +3273,7 @@ impl Render for Viewer {
         let linking = self.linking_panel(t, cx);
         let compressing = self.compressing_panel(t, cx);
         let imaging = self.imaging_panel(t, cx);
+        let finder = self.draw_finder(t, cx);
         let exporting = self.draw_exporting(t, cx);
         let redacting = self.redact_panel(t, cx);
         let asking = self.versions.asking.is_some().then(|| self.save_panel(t, cx));
@@ -3295,6 +3300,7 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &ShowDocument, window, cx| this.show_document(window, cx)))
             .on_action(cx.listener(|this, _: &Recognize, window, cx| this.recognize(window, cx)))
             .on_action(cx.listener(|this, _: &Redact, _, cx| this.pick(Some(markup::Tool::Redact), cx)))
+            .on_action(cx.listener(|this, _: &FindAction, window, cx| this.open_finder(window, cx)))
             .on_action(cx.listener(|this, _: &AddLink, window, cx| this.add_link(window, cx)))
             .on_action(cx.listener(|this, _: &AddSignature, window, cx| this.sign(window, cx)))
             .on_action(cx.listener(|this, _: &SignWithCertificate, window, cx| this.sign_with_certificate(window, cx)))
@@ -3424,7 +3430,7 @@ impl Render for Viewer {
                 if this.close_page_menu() {
                     return cx.notify();
                 }
-                if this.close_page_size(window, cx) || this.close_locking(window, cx) || this.close_linking(window, cx) || this.close_compressing(window, cx) || this.close_imaging(window, cx) || this.close_beside(window, cx) || this.put_pages_back(cx) || this.leave_markup(window, cx) {
+                if this.close_finder(window, cx) || this.close_page_size(window, cx) || this.close_locking(window, cx) || this.close_linking(window, cx) || this.close_compressing(window, cx) || this.close_imaging(window, cx) || this.close_beside(window, cx) || this.put_pages_back(cx) || this.leave_markup(window, cx) {
                     return;
                 }
                 this.selection = None;
@@ -3482,6 +3488,7 @@ impl Render for Viewer {
             .children(linking)
             .children(compressing)
             .children(imaging)
+            .children(finder)
             .children(redacting)
             .children(recognition)
             .children(exporting)

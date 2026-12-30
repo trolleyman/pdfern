@@ -10,7 +10,7 @@ const TAP: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// What there has to be for something in a menu to be of use.
 #[derive(Clone, Copy, PartialEq)]
-enum Needs {
+pub(super) enum Needs {
     Nothing,
     Document,
     Undo,
@@ -21,18 +21,18 @@ enum Needs {
     Scans,
 }
 
-struct Entry {
-    icon: &'static str,
-    name: &'static str,
-    needs: Needs,
-    action: Box<dyn Action>,
+pub(super) struct Entry {
+    pub(super) icon: &'static str,
+    pub(super) name: &'static str,
+    pub(super) needs: Needs,
+    pub(super) action: Box<dyn Action>,
 }
 
 /// The menus with what is in them. `None` is a line between groups.
-type Menus = Vec<(&'static str, Vec<Option<Entry>>)>;
+pub(super) type Menus = Vec<(&'static str, Vec<Option<Entry>>)>;
 
 /// `single` is whether the document has only one page.
-fn menus(single: bool) -> Menus {
+pub(super) fn menus(single: bool) -> Menus {
     use Needs::*;
     fn e(icon: &'static str, name: &'static str, needs: Needs, action: impl Action) -> Option<Entry> {
         Some(Entry { icon, name, needs, action: Box::new(action) })
@@ -122,9 +122,9 @@ fn menus(single: bool) -> Menus {
         e("layers", "Flatten", Document, super::Flatten),
         e("delete", "Delete annotations", Document, DeleteAnnotations),
     ];
-    let mut help = vec![e("licence", "Licences", Nothing, ShowLicences), e("source", "Source code", Nothing, ShowSource)];
+    let mut help = vec![e("search", "Search actions...", Nothing, FindAction), None, e("licence", "Licences", Nothing, ShowLicences), e("source", "Source code", Nothing, ShowSource)];
     if !cfg!(target_os = "macos") {
-        help.insert(0, e("info", "About PDFrond", Nothing, ShowAbout));
+        help.insert(2, e("info", "About PDFrond", Nothing, ShowAbout));
     }
     vec![("File", file), ("Edit", edit), ("View", view), ("Go", go), ("Tools", tools), ("Help", help)]
 }
@@ -214,13 +214,13 @@ pub fn menu_bar(columns: usize, recent: &[std::path::PathBuf]) -> Vec<Menu> {
 }
 
 /// How many pages an action puts in a row, if it is for that.
-fn columns_of(action: &dyn Action) -> Option<usize> {
+pub(super) fn columns_of(action: &dyn Action) -> Option<usize> {
     let all: [&dyn Action; 4] = [&OneColumn, &TwoColumns, &ThreeColumns, &FourColumns];
     all.iter().position(|a| a.partial_eq(action)).map(|i| i + 1)
 }
 
 /// The keys for an action, as they are written.
-fn shortcut(action: &dyn Action, cx: &App) -> Option<String> {
+pub(super) fn shortcut(action: &dyn Action, cx: &App) -> Option<String> {
     let keys = cx.key_bindings();
     let keys = keys.borrow();
     // The first is the usual one, others are for other keyboards.
@@ -262,7 +262,7 @@ impl Viewer {
         }
     }
 
-    fn can_use(&self, needs: Needs, cx: &App) -> bool {
+    pub(super) fn can_use(&self, needs: Needs, cx: &App) -> bool {
         let open = self.document.is_some();
         match needs {
             Needs::Nothing => true,
