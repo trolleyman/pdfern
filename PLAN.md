@@ -62,7 +62,8 @@ Small things, asked for on 30 December 2026:
 - [x] Cmd+K (Ctrl+K elsewhere) searches everything in the menu and does it. Adding a link moves to Cmd+Shift+K.
 - [x] The button for the sidebar is left of back and forward, and not lit up. Cmd+B toggles it, except for bold in a text box.
 - [x] A blue line at the edge of the sidebar while the mouse is over it, as it can be dragged
-- [ ] A tab that is dragged out of its window or into another one is shown on its way, rather than only moving once it is let go
+- [ ] A tab that is dragged out of its window follows the mouse as a small picture (macOS and Windows), and other bars make room
+  for it. Written, still to be tried by hand.
 
 With four or more tabs, the sidebar always shows icons.
 

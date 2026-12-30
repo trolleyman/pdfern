@@ -51,6 +51,17 @@ struct Carried {
     at: Point<Pixels>,
 }
 
+/// What shows where a tab is that was dragged out.
+#[cfg(not(target_family = "wasm"))]
+#[derive(Default)]
+struct Pulled {
+    ghost: Option<WindowHandle<crate::ghost::Ghost>>,
+    /// The window whose bar it is over.
+    over: Option<WindowHandle<Tabs>>,
+    /// Whether the others closed up, as it would leave them.
+    left: bool,
+}
+
 struct Tab {
     view: Entity<Viewer>,
     _subscriptions: [Subscription; 2],
@@ -74,6 +85,13 @@ pub struct Tabs {
     away: HashMap<EntityId, f32>,
     moved: Option<Instant>,
     carried: Option<Carried>,
+    /// A tab of this window that is outside of it now, with the mouse.
+    #[cfg(not(target_family = "wasm"))]
+    pulled: Option<Pulled>,
+    /// Where a tab of another window would go, which is held over the bar.
+    gap: Option<usize>,
+    /// Where the tabs start, and how wide each is.
+    slots: (f32, f32),
     /// The tab that pages are held over, and a number for each time that this changes.
     hovered: (Option<EntityId>, usize),
     /// The bar is held, and moving the mouse moves the window.
@@ -148,6 +166,10 @@ impl Tabs {
             away: HashMap::new(),
             moved: None,
             carried: None,
+            #[cfg(not(target_family = "wasm"))]
+            pulled: None,
+            gap: None,
+            slots: (0.0, WIDEST),
             hovered: (None, 0),
             bar_held: false,
             listed: false,
@@ -411,7 +433,117 @@ impl Tabs {
 
     // Dragging tabs
 
-    fn follow(&mut self, at: Point<Pixels>, slots: (f32, f32), cx: &mut Context<Self>) {
+    /// Whether a point is far enough from the bar to take a tab out of it.
+    fn is_out(at: Point<Pixels>, window: &Window) -> bool {
+        let (x, y) = (f32::from(at.x), f32::from(at.y));
+        let top = f32::from(frame::content(window).origin.y);
+        !cfg!(target_family = "wasm") && (y < top - PULL || y > top + BAR + PULL || x < -PULL || x > f32::from(window.viewport_size().width) + PULL)
+    }
+
+    /// Whether places of windows are known. Wayland tells nobody.
+    #[cfg(not(target_family = "wasm"))]
+    fn knows_places() -> bool {
+        !cfg!(target_os = "linux") || std::env::var_os("WAYLAND_DISPLAY").is_none()
+    }
+
+    /// The other window whose bar is at a point in this one.
+    #[cfg(not(target_family = "wasm"))]
+    fn bar_at(at: Point<Pixels>, window: &Window, cx: &mut App) -> Option<WindowHandle<Tabs>> {
+        let there = window.bounds().origin + at;
+        let own = window.window_handle().window_id();
+        let others: Vec<_> = cx.windows().into_iter().filter_map(|w| w.downcast::<Tabs>()).filter(|w| Self::knows_places() && w.window_id() != own).collect();
+        others.into_iter().rfind(|other| {
+            let hit = other.update(cx, |_, window, _| {
+                let bounds = window.bounds();
+                bounds.contains(&there) && f32::from(there.y - bounds.origin.y) < BAR + PULL
+            });
+            hit.unwrap_or(false)
+        })
+    }
+
+    /// Shows where the tab that is held would go: a small picture of it at the mouse, and room for it in the bar that it is over.
+    #[cfg(not(target_family = "wasm"))]
+    fn pull(&mut self, tab: usize, at: Point<Pixels>, wide: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let view = self.all[tab].view.read(cx);
+        if view.is_busy() {
+            return;
+        }
+        let there = window.bounds().origin + at;
+        let over = Self::bar_at(at, window, cx);
+        if self.pulled.is_none() {
+            self.pulled = Some(Pulled::default());
+            let view = self.all[tab].view.read(cx);
+            let (name, page) = (view.name().to_string(), view.picture());
+            if crate::ghost::WORKS {
+                let opening = cx.spawn(async move |this, cx| {
+                    let Ok(ghost) = cx.update(|cx| crate::ghost::open(name, page, there, cx)).await else { return };
+                    let kept = this.update(cx, |this, _| this.pulled.as_mut().map(|p| p.ghost = Some(ghost)).is_some());
+                    // It was let go meanwhile.
+                    if !kept.unwrap_or(false) {
+                        let _ = ghost.update(cx, |_, window, _| window.remove_window());
+                    }
+                });
+                opening.detach();
+            }
+        }
+        // The only tab stays in its window unless there is another one to go to.
+        let left = self.all.len() > 1;
+        let Some(pulled) = &mut self.pulled else { return };
+        if left && !pulled.left {
+            pulled.left = true;
+            for later in &self.all[tab + 1..] {
+                *self.away.entry(later.view.entity_id()).or_default() += wide;
+            }
+        }
+        if pulled.over != over
+            && let Some(old) = std::mem::replace(&mut pulled.over, over)
+        {
+            let _ = old.update(cx, |tabs, _, cx| tabs.make_room(None, cx));
+        }
+        if let Some(over) = over {
+            let _ = over.update(cx, |tabs, window, cx| tabs.make_room(Some(f32::from(there.x - window.bounds().origin.x)), cx));
+        }
+        if let Some(ghost) = pulled.ghost {
+            crate::ghost::follow(ghost, cx);
+        }
+        cx.notify();
+    }
+
+    /// Ends showing that. The others make room again if the tab is `back` in its bar.
+    #[cfg(not(target_family = "wasm"))]
+    fn end_pull(&mut self, back: Option<(usize, f32)>, cx: &mut Context<Self>) {
+        let Some(pulled) = self.pulled.take() else { return };
+        if let Some(ghost) = pulled.ghost {
+            cx.defer(move |cx| drop(ghost.update(cx, |_, window, _| window.remove_window())));
+        }
+        if let Some(over) = pulled.over {
+            let _ = over.update(cx, |tabs, _, cx| tabs.make_room(None, cx));
+        }
+        if let Some((tab, wide)) = back.filter(|_| pulled.left) {
+            for later in &self.all[tab + 1..] {
+                *self.away.entry(later.view.entity_id()).or_default() -= wide;
+            }
+        }
+        cx.notify();
+    }
+
+    /// Makes room for a tab that is held over the bar here, or closes up again.
+    #[cfg(not(target_family = "wasm"))]
+    fn make_room(&mut self, x: Option<f32>, cx: &mut Context<Self>) {
+        let (left, wide) = self.slots;
+        let gap = x.map(|x| (((x - left) / wide).max(0.0) as usize).min(self.all.len()));
+        if gap == self.gap {
+            return;
+        }
+        let shift = |gap: Option<usize>, i: usize| if gap.is_some_and(|g| i >= g) { wide } else { 0.0 };
+        for (i, tab) in self.all.iter().enumerate() {
+            *self.away.entry(tab.view.entity_id()).or_default() += shift(self.gap, i) - shift(gap, i);
+        }
+        self.gap = gap;
+        cx.notify();
+    }
+
+    fn follow(&mut self, at: Point<Pixels>, slots: (f32, f32), window: &mut Window, cx: &mut Context<Self>) {
         let (left, wide) = slots;
         let Some(held) = &mut self.held else { return };
         held.at = at;
@@ -421,6 +553,15 @@ impl Tabs {
         }
         let (tab, start) = (held.tab, f32::from(at.x) - held.grab - left);
         let Some(now) = self.place(tab) else { return };
+        #[cfg(not(target_family = "wasm"))]
+        {
+            if Self::is_out(at, window) {
+                return self.pull(now, at, wide, window, cx);
+            }
+            self.end_pull(Some((now, wide)), cx);
+        }
+        #[cfg(target_family = "wasm")]
+        let _ = window;
         // To the place that its middle is over.
         let to = (((start + wide / 2.0) / wide).max(0.0) as usize).min(self.all.len() - 1);
         if to != now {
@@ -441,13 +582,11 @@ impl Tabs {
     fn let_go(&mut self, slots: (f32, f32), window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
         let Some(held) = self.held.take().filter(|h| h.moves) else { return };
-        let size = window.viewport_size();
-        let (x, y) = (f32::from(held.at.x), f32::from(held.at.y));
-        let top = f32::from(frame::content(window).origin.y);
-        let is_out = y < top - PULL || y > top + BAR + PULL || x < -PULL || x > f32::from(size.width) + PULL;
         let Some(at) = self.place(held.tab) else { return };
-        if !is_out || cfg!(target_family = "wasm") {
-            self.away.insert(held.tab, x - held.grab - slots.0 - slots.1 * at as f32);
+        if !Self::is_out(held.at, window) {
+            #[cfg(not(target_family = "wasm"))]
+            self.end_pull(Some((at, slots.1)), cx);
+            self.away.insert(held.tab, f32::from(held.at.x) - held.grab - slots.0 - slots.1 * at as f32);
             return;
         }
         #[cfg(not(target_family = "wasm"))]
@@ -474,34 +613,22 @@ impl Tabs {
     #[cfg(not(target_family = "wasm"))]
     fn move_tab(&mut self, tab: usize, at: Point<Pixels>, grab: f32, window: &mut Window, cx: &mut Context<Self>) {
         let view = self.all[tab].view.clone();
-        if view.read(cx).is_busy() {
-            return;
-        }
-        // Wayland tells nobody where windows are.
-        let known = !cfg!(target_os = "linux") || std::env::var_os("WAYLAND_DISPLAY").is_none();
-        let there = window.bounds().origin + at;
-        let own = window.window_handle().window_id();
-        let mut target = None;
-        for other in cx.windows().into_iter().filter_map(|w| w.downcast::<Tabs>()).filter(|w| known && w.window_id() != own) {
-            let hit = other.update(cx, |_, window, _| {
-                let bounds = window.bounds();
-                let below = f32::from(there.y - bounds.origin.y);
-                bounds.contains(&there) && below < BAR + PULL
-            });
-            if hit.unwrap_or(false) {
-                target = Some(other);
-            }
-        }
+        let target = Self::bar_at(at, window, cx);
+        let gap = target.and_then(|t| t.update(cx, |tabs, _, _| tabs.gap).ok()).flatten();
+        let stays = view.read(cx).is_busy() || target.is_none() && self.all.len() == 1;
+        self.end_pull(stays.then_some((tab, self.slots.1)), cx);
         // The only tab in a new window would be the same as before.
-        if target.is_none() && self.all.len() == 1 {
+        if stays {
             return;
         }
+        let known = Self::knows_places();
+        let there = window.bounds().origin + at;
         let moved = view.update(cx, |v, cx| v.move_out(window, cx));
         self.take(tab, window, cx);
         cx.defer(move |cx| match target {
             Some(target) => {
                 let _ = target.update(cx, |tabs, window, cx| {
-                    tabs.take_in(moved, window, cx);
+                    tabs.take_in(moved, gap, window, cx);
                     window.activate_window();
                 });
             }
@@ -514,8 +641,16 @@ impl Tabs {
 
     /// Goes on with a document from another window.
     #[cfg(not(target_family = "wasm"))]
-    pub fn take_in(&mut self, moved: Moved, window: &mut Window, cx: &mut Context<Self>) {
-        self.empty_tab(window, cx).update(cx, |v, cx| v.move_in(moved, cx));
+    pub fn take_in(&mut self, moved: Moved, at: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = match at {
+            Some(at) if !self.viewer().read(cx).is_empty() => {
+                // The room for it was there already.
+                self.away.clear();
+                self.add(at.min(self.all.len()), window, cx)
+            }
+            _ => self.empty_tab(window, cx),
+        };
+        tab.update(cx, |v, cx| v.move_in(moved, cx));
     }
 
     // Dragging pages to another tab
@@ -659,16 +794,23 @@ impl Tabs {
         let buttons = if mac { MAC_BUTTONS } else if cfg!(windows) { 3.0 * CAPTION_BUTTON } else { 120.0 };
         // Besides the tabs there are a plus, the list and something to hold the window by.
         let free = (room - buttons - 130.0).max(NARROWEST);
-        let wide = (free / self.all.len() as f32).clamp(NARROWEST, WIDEST);
-        let is_long = wide * self.all.len() as f32 > free + 1.0;
+        #[cfg(not(target_family = "wasm"))]
+        let gone = self.held.as_ref().filter(|_| self.pulled.as_ref().is_some_and(|p| p.left)).and_then(|h| self.place(h.tab));
+        #[cfg(target_family = "wasm")]
+        let gone: Option<usize> = None;
+        let count = (self.all.len() + self.gap.is_some() as usize) as f32;
+        let wide = (free / count).clamp(NARROWEST, WIDEST);
+        let is_long = wide * count > free + 1.0;
         let left = f32::from(self.scroll.bounds().left() + self.scroll.offset().x);
+        self.slots = (left, wide);
         if self.glide() {
             window.request_animation_frame();
         }
-        let tabs: Vec<AnyElement> = if small {
+        let mut tabs: Vec<AnyElement> = if small {
             vec![]
         } else {
             (0..self.all.len())
+                .filter(|i| Some(*i) != gone)
                 .map(|i| {
                     let held = self.held.as_ref().filter(|h| h.moves && h.tab == self.all[i].view.entity_id());
                     let away = self.away.get(&self.all[i].view.entity_id()).copied().unwrap_or(0.0);
@@ -679,6 +821,10 @@ impl Tabs {
                 })
                 .collect()
         };
+        if let Some(gap) = self.gap.filter(|_| !small) {
+            let room = div().flex_none().w(px(wide)).h_full().pt(px(TAB_TOP)).child(div().size_full().rounded_t(px(8.0)).bg(t.hover));
+            tabs.insert(gap.min(tabs.len()), room.into_any_element());
+        }
         let list = (small && self.all.len() > 1 || is_long).then(|| {
             icon_button("down", "All tabs", if self.listed { Look::On } else { Look::Normal }, t).on_click(cx.listener(|this, _, _, cx| {
                 this.listed = !this.listed;
@@ -753,9 +899,9 @@ impl Tabs {
             let slots = (left, wide);
             let paint = move |_: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
                 let moved = this.clone();
-                window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
                     if phase == DispatchPhase::Capture {
-                        moved.update(cx, |this, cx| this.follow(e.position, slots, cx));
+                        moved.update(cx, |this, cx| this.follow(e.position, slots, window, cx));
                     }
                 });
                 window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {

@@ -130,6 +130,13 @@ impl Viewer {
 #[cfg(not(target_family = "wasm"))]
 impl Viewer {
     /// Whether something still goes on that would be lost in another window.
+    /// A picture of the page in view, if there is one.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn picture(&self) -> Option<Arc<RenderImage>> {
+        let page = self.current_page();
+        self.thumbs.get(&page).or(self.pages.get(&page)).map(|b| b.image.clone())
+    }
+
     pub fn is_busy(&self) -> bool {
         self.is_saving() || self.recognition.is_some() || self.exporting.is_some() || self.password.is_some() || self.document.is_none()
     }

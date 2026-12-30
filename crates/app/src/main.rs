@@ -9,6 +9,8 @@ mod author;
 mod bench;
 mod field;
 mod frame;
+#[cfg(not(target_family = "wasm"))]
+mod ghost;
 #[cfg(target_os = "macos")]
 mod macos;
 mod ocr;
@@ -171,7 +173,7 @@ fn open_moved(moved: viewer::Moved, corner: Option<Point<Pixels>>, cx: &mut App)
     cx.open_window(window_options(bounds), move |window, cx| {
         cx.new(|cx| {
             let mut tabs = Tabs::new(window, cx);
-            tabs.take_in(moved, window, cx);
+            tabs.take_in(moved, None, window, cx);
             tabs
         })
     })
