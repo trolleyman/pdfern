@@ -29,9 +29,13 @@ pub(super) enum Tool {
     Comment,
     Text,
     Draw,
+    /// Rubbing out parts of drawings.
+    Erase,
     Figure(Figure),
     /// Choosing things with a rectangle.
     Select,
+    /// Typing in the text of the page.
+    Edit,
     /// Moving what is part of the page.
     Arrange,
     /// Making a form.
@@ -52,6 +56,8 @@ enum Action {
     Resize(Spot, Annotation),
     Turn(Annotation),
     Draw,
+    /// The page and place where the eraser is.
+    Erase(usize, Spot),
     /// Selecting text to mark.
     Mark(Mark),
     /// Dragging out a new text box.
@@ -214,6 +220,7 @@ pub(super) enum Measure {
     Pen,
     /// The highlighter where there is no text.
     Marker,
+    Eraser,
     /// The line around a figure.
     Edge,
     /// The corners of a box.
@@ -226,6 +233,7 @@ impl Measure {
             Measure::Text => &[8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 24.0, 32.0, 48.0, 72.0, 96.0],
             Measure::Field => &[0.0, 6.0, 8.0, 9.0, 10.0, 11.0, 12.0, 14.0, 16.0, 18.0, 24.0, 32.0],
             Measure::Marker => &[6.0, 8.0, 10.0, 12.0, 14.0, 18.0, 24.0, 32.0, 48.0, 96.0, 200.0],
+            Measure::Eraser => &[4.0, 6.0, 8.0, 12.0, 16.0, 24.0, 32.0, 48.0, 72.0],
             Measure::Edge => &[0.0, 0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0],
             Measure::Round => &[0.0, 4.0, 8.0, 12.0, 16.0, 24.0, 32.0, 48.0],
             Measure::Pen => &[0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 24.0],
@@ -238,6 +246,7 @@ impl Measure {
             Measure::Field => (0.0, 144.0),
             Measure::Pen => (0.25, 100.0),
             Measure::Marker => (0.25, 1000.0),
+            Measure::Eraser => (1.0, 200.0),
             Measure::Edge => (0.0, 100.0),
             Measure::Round => (0.0, 1000.0),
         }
@@ -280,6 +289,30 @@ pub(super) struct Typing {
     answer: Option<super::comments::Paused>,
 }
 
+/// The mouse wheel over a number.
+#[derive(Default)]
+pub(super) struct Wheel {
+    /// How far it was turned since the last step.
+    turned: f32,
+    /// The version that the last step made, and when.
+    made: Option<(Arc<Document>, Instant)>,
+}
+
+impl Wheel {
+    /// Which way the number goes: 1 for up, -1 for down, and 0 as long as it was not turned far enough.
+    pub(super) fn turned(&mut self, e: &ScrollEvent) -> f32 {
+        // One notch is a line or more. A touchpad gives pixels, and fine wheels parts of a line.
+        self.turned += match e.delta {
+            ScrollDelta::Lines(lines) => lines.y,
+            ScrollDelta::Pixels(pixels) => f32::from(pixels.y) / 24.0,
+        };
+        if self.turned.abs() < 0.99 {
+            return 0.0;
+        }
+        std::mem::take(&mut self.turned).signum()
+    }
+}
+
 pub(super) struct Markup {
     /// Whether the tools are shown.
     pub(super) open: bool,
@@ -294,6 +327,7 @@ pub(super) struct Markup {
     face: Face,
     pen: f32,
     marker: f32,
+    eraser: f32,
     /// For figures: the last one, its line and corners, and what is inside.
     figure: Figure,
     edge: f32,
@@ -333,6 +367,7 @@ pub(super) struct Markup {
     marked_word: Option<Arc<Document>>,
     clicks: usize,
     known: HashMap<usize, Arc<Vec<Annotation>>>,
+    pub(super) wheel: Wheel,
 }
 
 impl Markup {
@@ -355,6 +390,7 @@ impl Markup {
             face: Face::default(),
             pen: 2.0,
             marker: 14.0,
+            eraser: 12.0,
             figure: Figure::Box,
             edge: 2.0,
             round: 0.0,
@@ -382,6 +418,7 @@ impl Markup {
             marked_word: None,
             clicks: 0,
             known: HashMap::new(),
+            wheel: Wheel::default(),
         }
     }
 
@@ -1265,6 +1302,25 @@ impl Viewer {
         }
     }
 
+    pub(super) fn is_erasing(&self) -> bool {
+        self.markup.tool == Some(Tool::Erase)
+    }
+
+    /// Rubs out what is along a path. Until the mouse is let go, all of it is one step to undo.
+    fn erase(&mut self, page: usize, path: &[Spot], cx: &mut Context<Self>) {
+        cx.notify();
+        let Some(document) = &self.document else { return };
+        match document.erase(page, path, self.markup.eraser / 2.0) {
+            Ok(Some(new)) => {
+                // It would show what goes now.
+                self.forget_kept();
+                self.preview(new, "erase", cx);
+            }
+            Ok(None) => {}
+            Err(e) => self.say(failed(e), cx),
+        }
+    }
+
     // Pictures
 
     /// Puts a picture in the middle of what is visible, as large as on the screen it came from if there is room.
@@ -1425,6 +1481,7 @@ impl Viewer {
             Kind::Figure(f) if f.is_line() => &[(-1.0, 0.0), (1.0, 0.0)],
             Kind::Figure(_) => &ALL,
             Kind::Picture | Kind::Drawing => &CORNERS,
+            Kind::Text if a.id == super::arrange::PART => &[],
             Kind::Text => &[(-1.0, 0.0), (1.0, 0.0)],
             _ => &[],
         }
@@ -1612,7 +1669,7 @@ impl Viewer {
                 self.start_editing(Editing::NewComment(page, at), String::new(), window, cx);
                 return true;
             }
-            Some(Tool::Text) if inside => {
+            Some(tool @ (Tool::Text | Tool::Edit)) if inside => {
                 if was_editing {
                     // This press only finished the last one.
                     self.markup.chosen = None;
@@ -1628,6 +1685,13 @@ impl Viewer {
                     return true;
                 }
                 self.markup.chosen = None;
+                if tool == Tool::Edit {
+                    if self.type_over(page, (x, y), window, cx) {
+                        self.cursor_to_mouse(window, cx);
+                    }
+                    cx.notify();
+                    return true;
+                }
                 self.markup.action = Some(Action::Text(page, (x, y)));
                 self.drag = Some(Drag::Markup);
                 return true;
@@ -1659,6 +1723,13 @@ impl Viewer {
                 self.markup.action = Some(Action::Draw);
                 self.drag = Some(Drag::Markup);
                 cx.notify();
+                return true;
+            }
+            Some(Tool::Erase) if inside => {
+                self.markup.chosen = None;
+                self.markup.action = Some(Action::Erase(page, (x, y)));
+                self.drag = Some(Drag::Markup);
+                self.erase(page, &[(x, y)], cx);
                 return true;
             }
             Some(Tool::Comment) if inside => {}
@@ -1773,6 +1844,12 @@ impl Viewer {
                 }
                 cx.notify();
                 return;
+            }
+            Some(Action::Erase(on, last)) => {
+                // On the way to another page there is nothing.
+                let path = if *on == page { vec![*last, (x, y)] } else { vec![(x, y)] };
+                (*on, *last) = (page, (x, y));
+                return self.erase(page, &path, cx);
             }
             Some(Action::Text(..) | Action::Figure(..)) | None => return cx.notify(),
             Some(Action::Mark(_)) => return,
@@ -2056,14 +2133,16 @@ impl Viewer {
             Some(Tool::Mark(mark)) => {
                 let (page, x, y) = self.point_on_page(self.mouse);
                 let draws = mark == Mark::Highlight && !self.is_over_text(page, (x, y));
-                return Some(if draws { CursorStyle::Crosshair } else { CursorStyle::IBeam });
+                return Some(if draws { CursorStyle::Crosshair } else { self.cursor_of_text(page) });
             }
             Some(Tool::Arrange) if !over_added => return Some(self.arrange_cursor()),
             Some(Tool::Arrange) => {}
             Some(Tool::Field) => return Some(self.maker_cursor()),
             Some(Tool::Redact) => return Some(self.redact_cursor()),
             Some(Tool::Link) => return Some(self.link_cursor()),
-            Some(Tool::Select) | None => {}
+            Some(Tool::Edit) if self.markup.draft.is_none() => return Some(self.edit_cursor()),
+            // What is chosen or typed in comes first, as it does for a press.
+            Some(Tool::Select | Tool::Edit | Tool::Text | Tool::Figure(_) | Tool::Draw) | None => {}
             Some(_) => return Some(CursorStyle::Crosshair),
         }
         let at = self.local(self.mouse);
@@ -2084,10 +2163,20 @@ impl Viewer {
             }
         }
         if let Some(on_text) = self.on_draft() {
-            return Some(if on_text { CursorStyle::IBeam } else { CursorStyle::OpenHand });
+            let angle = self.markup.draft.as_ref().map_or(0.0, |d| d.now.shape.angle);
+            return Some(if on_text { text_cursor(angle) } else { CursorStyle::OpenHand });
         }
         let (page, x, y) = self.point_on_page(self.mouse);
         let list = self.annotations(page);
+        if let Some(tool @ (Tool::Text | Tool::Figure(_) | Tool::Draw)) = self.markup.tool {
+            // A press on another text box starts typing in it.
+            let types = list.iter().rev().find(|a| tool == Tool::Text && a.kind == Kind::Text && !a.locked && a.contains((x, y)));
+            return Some(types.map_or(CursorStyle::Crosshair, |a| text_cursor(a.shape.angle)));
+        }
+        if self.is_editing_text() {
+            // A text box is open, and the mouse is beside it.
+            return Some(self.edit_cursor());
+        }
         let Some(a) = list.iter().rev().find(|a| a.contains((x, y))) else {
             if self.markup.tool == Some(Tool::Select) {
                 return Some(CursorStyle::Crosshair);
@@ -2141,6 +2230,13 @@ impl Viewer {
             let outline: Vec<Spot> = points.into_iter().map(|p| (p.0 * zoom, p.1 * zoom)).collect();
             let ink = color(self.markup.strong).opacity(self.markup.strong_opacity);
             out.push(lines(move |at| vec![outline.iter().map(|p| at(*p)).collect()], self.markup.edge.max(0.5) * zoom, ink));
+        }
+        if self.is_erasing() && self.point_on_page(self.mouse).0 == page {
+            let ((x, y), (w, h), side) = (self.mouse_on(page), self.sizes[page], self.markup.eraser * zoom);
+            if (0.0..=w).contains(&x) && (0.0..=h).contains(&y) {
+                let ring = div().absolute().left(px(x * zoom - side / 2.0)).top(px(y * zoom - side / 2.0)).size(px(side)).rounded_full();
+                out.push(ring.border_1().border_color(black().opacity(0.6)).bg(white().opacity(0.5)).into_any_element());
+            }
         }
         if let Some((on, a)) = self.chosen()
             && on == page
@@ -2700,6 +2796,7 @@ impl Viewer {
             (Measure::Round, None) => self.markup.round,
             (Measure::Text, None) => self.markup.text_size,
             (Measure::Pen, None) => self.markup.pen,
+            (Measure::Eraser, _) => self.markup.eraser,
         }
     }
 
@@ -2717,6 +2814,7 @@ impl Viewer {
             Measure::Text => self.markup.text_size = size,
             Measure::Pen if !chosen => self.markup.pen = size,
             Measure::Marker if !chosen => self.markup.marker = size,
+            Measure::Eraser => self.markup.eraser = size,
             Measure::Edge => self.markup.edge = size,
             Measure::Round => self.markup.round = size,
             Measure::Pen | Measure::Marker | Measure::Field => {}
@@ -2762,30 +2860,56 @@ impl Viewer {
         cx.notify();
     }
 
+    /// Makes a size one larger or smaller.
+    fn step_size(&mut self, what: Measure, chosen: bool, by: f32, cx: &mut Context<Self>) {
+        let now = self.size_now(what, chosen);
+        // Whole numbers, and below them a half.
+        let next = if by > 0.0 { (now + 1.0).floor() } else { (now - 1.0).ceil() };
+        let next = match next {
+            // Text that small is not wanted, so what is as large as fits is next to 4.
+            v if what == Measure::Field && v < 4.0 => if by > 0.0 { 4.0 } else { 0.0 },
+            v if v >= 1.0 => v,
+            // Half, and then nothing if that is possible.
+            _ if by < 0.0 && now <= 0.5 => what.limits().0,
+            _ if by > 0.0 && now >= 0.5 => 1.0,
+            _ => 0.5,
+        };
+        self.use_size(what, chosen, next, cx);
+    }
+
+    /// The same with the wheel over it. Turning it on and on is one step to undo.
+    fn wheel_size(&mut self, what: Measure, chosen: bool, e: &ScrollEvent, cx: &mut Context<Self>) {
+        // The page below stays where it is.
+        cx.stop_propagation();
+        let by = self.markup.wheel.turned(e);
+        // At the end of its range, nothing would change.
+        let (now, (least, most)) = (self.size_now(what, chosen), what.limits());
+        if by == 0.0 || self.markup.sizes.is_some() || by < 0.0 && now <= least || by > 0.0 && now >= most {
+            return;
+        }
+        let goes_on = match (&self.markup.wheel.made, &self.document) {
+            (Some((made, at)), Some(document)) => Arc::ptr_eq(made, document) && at.elapsed() < Duration::from_millis(1500),
+            _ => false,
+        };
+        let before = self.undo_count();
+        self.step_size(what, chosen, by, cx);
+        if self.undo_count() > before {
+            if goes_on {
+                self.join_steps();
+            }
+            self.markup.wheel.made = self.document.clone().map(|d| (d, Instant::now()));
+        }
+    }
+
     /// A size with buttons to change it, and a list to choose from. The list has at most `room` above or below.
     pub(super) fn size_control(&mut self, what: Measure, chosen: bool, (up, room): (bool, f32), t: Theme, cx: &mut Context<Self>) -> Div {
         let now = self.size_now(what, chosen);
         let open = self.markup.sizes == Some((what, chosen));
-        let step = |by: f32| {
-            cx.listener(move |this, _: &ClickEvent, _, cx| {
-                let now = this.size_now(what, chosen);
-                // Whole numbers, and below them a half.
-                let next = if by > 0.0 { (now + 1.0).floor() } else { (now - 1.0).ceil() };
-                let next = match next {
-                    // Text that small is not wanted, so what is as large as fits is next to 4.
-                    v if what == Measure::Field && v < 4.0 => if by > 0.0 { 4.0 } else { 0.0 },
-                    v if v >= 1.0 => v,
-                    // Half, and then nothing if that is possible.
-                    _ if by < 0.0 && now <= 0.5 => what.limits().0,
-                    _ if by > 0.0 && now >= 0.5 => 1.0,
-                    _ => 0.5,
-                };
-                this.use_size(what, chosen, next, cx);
-            })
-        };
+        let step = |by: f32| cx.listener(move |this, _: &ClickEvent, _, cx| this.step_size(what, chosen, by, cx));
         let (smaller, larger) = match what {
             Measure::Text | Measure::Field => ("Smaller text", "Larger text"),
             Measure::Round => ("Sharper corners", "Rounder corners"),
+            Measure::Eraser => ("Smaller eraser", "Larger eraser"),
             _ => ("Thinner line", "Thicker line"),
         };
         let button = div()
@@ -2852,7 +2976,7 @@ impl Viewer {
             place.child(deferred(panel))
         });
         // How thick the line is on the page, as it is shown now.
-        let dot = (!matches!(what, Measure::Text | Measure::Field | Measure::Round)).then(|| {
+        let dot = (!matches!(what, Measure::Text | Measure::Field | Measure::Round | Measure::Eraser)).then(|| {
             let wide = px((now * self.zoom).clamp(1.0, DOT));
             let ink = color(self.line_color(chosen).unwrap_or(self.markup.strong)).opacity(self.opacity_now(chosen));
             div().size(px(DOT)).mx(px(2.0)).flex_none().flex().items_center().justify_center().child(div().size(wide).rounded_full().bg(ink))
@@ -2861,6 +2985,7 @@ impl Viewer {
             .flex()
             .items_center()
             .gap(px(2.0))
+            .on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| this.wheel_size(what, chosen, e, cx)))
             .children(dot)
             .child(icon_button("minus", smaller, Look::Normal, t).on_click(step(-1.0)))
             .child(div().relative().child(button).children(list))
@@ -2960,6 +3085,7 @@ impl Viewer {
                 let row = row.child(self.colors(all, Some(now).filter(|_| shown), chosen, true, t, cx)).children(size).children(round).children(more);
                 Some(bar(t).flex_col().items_start().max_w(px(self.view.0 - 16.0)).children(faces).child(row))
             }
+            Some(Tool::Erase) => Some(bar(t).child(self.size_control(Measure::Eraser, false, (true, room), t, cx))),
             Some(Tool::Select) => {
                 let on = self.group.deep;
                 let deep = div().id("deep").h(px(30.0)).px(px(8.0)).flex().items_center().rounded(px(6.0));
@@ -2985,6 +3111,10 @@ impl Viewer {
         };
         let line = || div().w(px(1.0)).h(px(20.0)).mx_1().bg(t.line);
         let tools = bar(t)
+            // In two rows where there is no room for one.
+            .max_w(px(self.view.0 - 16.0))
+            .flex_wrap()
+            .justify_center()
             .child(tool("highlight", "Highlight (Ctrl+H)", Tool::Mark(Mark::Highlight), cx))
             .child(tool("underline", "Underline (Ctrl+U)", Tool::Mark(Mark::Underline), cx))
             .child(tool("strike", "Strikethrough", Tool::Mark(Mark::StrikeOut), cx))
@@ -2992,6 +3122,7 @@ impl Viewer {
             .child(tool("comment", "Add comment", Tool::Comment, cx))
             .child(tool("text", "Add text box (T)", Tool::Text, cx))
             .child(tool("pen", "Draw", Tool::Draw, cx))
+            .child(tool("eraser", "Erase drawings", Tool::Erase, cx))
             .child(tool("shapes", "Add shape", Tool::Figure(self.markup.figure), cx))
             .child(
                 icon_button("picture", "Add picture", Look::Normal, t)
@@ -3001,9 +3132,14 @@ impl Viewer {
                 icon_button("sign", "Add signature", Look::Normal, t)
                     .on_click(cx.listener(|this, _, window, cx| this.sign(window, cx))),
             )
+            .child(
+                icon_button("stamp", "Add stamp", Look::Normal, t)
+                    .on_click(cx.listener(|this, _, window, cx| this.open_stamps(window, cx))),
+            )
             .child(tool("form", "Add form field", Tool::Field, cx))
             .child(line())
             .child(tool("select", "Select multiple", Tool::Select, cx))
+            .child(tool("edit-text", "Edit text", Tool::Edit, cx))
             .child(tool("arrange", "Move elements", Tool::Arrange, cx));
         div().absolute().bottom(px(16.0)).w_full().flex().flex_col().items_center().gap(px(8.0)).children(options).children(figures).child(tools)
     }

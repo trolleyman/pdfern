@@ -7,14 +7,15 @@ Fast, open source, local-first PDF editor for desktop and web.
 
 ## Features
 
-- Opens PDFs, pictures, and Word and PowerPoint files
+- Opens PDFs, pictures, and Word, PowerPoint and Markdown files
 - Viewer with thumbnails, bookmarks, search and printing
-- Highlights, comments with replies, drawing, shapes, text boxes and pictures
+- Highlights, comments with replies, drawing with an eraser, shapes, text boxes, pictures and your own stamps
 - Edit the text of a page, bookmarks and links
 - Fill in forms, make them, and flatten them
 - Reorder, rotate, crop, delete and add pages
 - Page numbers, headers, footers and watermarks
-- Move text, pictures and shapes, also to other pages
+- Move and turn text, pictures and shapes, also to other pages
+- Show and hide layers
 - OCR for scans, in languages with Latin letters
 - Signatures: drawn, from a photo, or with a certificate
 - Redact text and images, so that they are really gone
@@ -45,7 +46,7 @@ For the web version, run `scripts/build-web-app.sh` and serve `dist/web`.
 | --- | --- |
 | `crates/pdf` | PDF library |
 | `crates/sign` | Certificate signatures |
-| `crates/office` | Word and PowerPoint files as PDFs |
+| `crates/office` | Word, PowerPoint and Markdown files as PDFs |
 | `crates/app` | Desktop and web app, using [GPUI](https://www.gpui.rs) |
 | `crates/bench` | Rendering comparisons |
 

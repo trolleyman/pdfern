@@ -93,12 +93,27 @@ resources = [
     { src = "assets/ocr/README.md", target = "licences/ocr-models.md" },
     { src = "assets/ocr/LICENSE-APACHE", target = "licences/ocr-models-apache.txt" },
 ]
+# Being in this list makes the app what opens these files on Windows, so Markdown is not in it. For each system it is added below as something
+# that can be opened with the app if one wants to.
 file-associations = [{ extensions = ["pdf"], mime-type = "application/pdf", description = "PDF document", role = "editor", name = "PDF" }]
 
 [package.metadata.packager.deb]
 package-name = "pdfrond"
 depends = ["libc6", "libfontconfig1", "libfreetype6", "libxkbcommon0", "libxkbcommon-x11-0", "libxcb1", "libvulkan1", "libwayland-client0"]
 section = "text"
+desktop-template = "assets/app/pdfrond.desktop"
+
+[package.metadata.packager.macos]
+info-plist-path = "assets/app/Info.plist"
 
 [package.metadata.packager.nsis]
 installer-mode = "currentUser"
+preinstall-section = '''
+Section OpenMarkdownWith
+  WriteRegStr SHCTX "Software\Classes\PDFrond.Markdown" "" "Markdown document"
+  WriteRegStr SHCTX "Software\Classes\PDFrond.Markdown\DefaultIcon" "" "$INSTDIR\pdfrond.exe,0"
+  WriteRegStr SHCTX "Software\Classes\PDFrond.Markdown\shell\open\command" "" "$\"$INSTDIR\pdfrond.exe$\" $\"%1$\""
+  WriteRegStr SHCTX "Software\Classes\.md\OpenWithProgids" "PDFrond.Markdown" ""
+  WriteRegStr SHCTX "Software\Classes\.markdown\OpenWithProgids" "PDFrond.Markdown" ""
+SectionEnd
+'''

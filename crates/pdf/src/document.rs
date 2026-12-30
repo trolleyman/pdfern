@@ -70,6 +70,8 @@ pub struct File {
     pub pages: Vec<Page>,
     /// The first number not given to a new object in any version.
     numbers: Arc<AtomicU32>,
+    /// The layers that somebody chose to show or hide, for all versions.
+    pub(crate) layers: crate::optional::Chosen,
     /// ICC profiles by object number, or `None` for those not worth applying.
     pub(crate) profiles: Arc<RwLock<HashMap<u32, Option<Arc<crate::color::Profile>>>>>,
 }
@@ -100,6 +102,7 @@ impl File {
             unpacked: Default::default(),
             pages: Vec::new(),
             numbers: Default::default(),
+            layers: Default::default(),
             profiles: Default::default(),
         };
         let mut problem = None;

@@ -35,8 +35,8 @@ fn ending(name: &str) -> String {
 /// Only what is known to be a mere document opens. Old office files can have macros in them, and pages of the web scripts.
 fn way_of(name: &str) -> Way {
     match ending(name).as_str() {
-        "pdf" | "docx" | "pptx" | "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "tif" | "tiff" => Way::Here,
-        "txt" | "csv" | "md" | "json" | "xml" | "xlsx" | "odt" | "ods" | "odp" | "mp3" | "m4a" | "wav" | "mp4" | "mov" => Way::Outside,
+        "pdf" | "docx" | "pptx" | "md" | "markdown" | "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "tif" | "tiff" => Way::Here,
+        "txt" | "csv" | "json" | "xml" | "xlsx" | "odt" | "ods" | "odp" | "mp3" | "m4a" | "wav" | "mp4" | "mov" => Way::Outside,
         _ => Way::Saved,
     }
 }

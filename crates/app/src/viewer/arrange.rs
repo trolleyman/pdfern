@@ -14,6 +14,9 @@ struct Chosen {
     steps: Vec<usize>,
 }
 
+/// The number of what is part of the page rather than added to it, where it is shown like that.
+pub(super) const PART: usize = usize::MAX;
+
 enum Action {
     /// From this point.
     Move(Spot),
@@ -63,11 +66,13 @@ fn holds(r: [f32; 4], (x, y): Spot) -> bool {
 /// With the frame and handles that annotations have.
 fn as_annotation(c: &Chosen, shape: Shape) -> Annotation {
     let corners = shape.corners();
+    // Handles would only be in the way on text and thin lines, which can still be turned.
+    let bare = c.kind == ItemKind::Text || shape.size.0.min(shape.size.1) < 4.0;
     let edge = |f: fn(f32, f32) -> f32, get: fn(&Spot) -> f32| corners.iter().map(get).reduce(f).unwrap_or(0.0);
     Annotation {
         text: String::new(),
-        id: 0,
-        kind: if c.kind == ItemKind::Text { Kind::Other } else { Kind::Picture },
+        id: PART,
+        kind: if bare { Kind::Text } else { Kind::Picture },
         rect: [edge(f32::min, |p| p.0), edge(f32::min, |p| p.1), edge(f32::max, |p| p.0), edge(f32::max, |p| p.1)],
         parts: vec![],
         shape,
@@ -80,8 +85,7 @@ fn as_annotation(c: &Chosen, shape: Shape) -> Annotation {
         opacity: 1.0,
         fill: None,
         round: 0.0,
-        // Handles would only be in the way on a thin line.
-        locked: c.kind == ItemKind::Text || shape.size.0.min(shape.size.1) < 4.0,
+        locked: false,
         fixed_text: true,
         strokes: Default::default(),
     }
@@ -114,7 +118,7 @@ impl Viewer {
         if clicks == 2 && self.type_over(page, at, window, cx) {
             return self.cursor_to_mouse(window, cx);
         }
-        if let Some(chosen) = self.arrange.chosen.clone().filter(|c| clicks == 1 && c.kind != ItemKind::Text) {
+        if let Some(chosen) = self.arrange.chosen.clone().filter(|_| clicks == 1) {
             let a = as_annotation(&chosen, chosen.shape);
             let held = self.held_part(chosen.page, &a);
             if let Some(part) = held {
@@ -168,6 +172,10 @@ impl Viewer {
             // Its highlights and the like would mark the wrong words otherwise.
             Rework::Move(x, y) if chosen.kind == ItemKind::Text => {
                 group::move_marks(new, chosen.page, &group::marks_on(&base, chosen.page, &[chosen.rect]), (x, y))
+            }
+            Rework::Shape(from, to) if chosen.kind == ItemKind::Text => {
+                let marks = group::marks_on(&base, chosen.page, &[chosen.rect]);
+                if marks.is_empty() { Ok(new) } else { new.turn_marks(chosen.page, &marks, &from, &to) }
             }
             _ => Ok(new),
         });
@@ -227,8 +235,7 @@ impl Viewer {
         let page = away.unwrap_or(old.page);
         self.arrange.chosen = self.items(page).and_then(|new| {
             let (steps, rect) = if away.is_some() { new.added(&items)? } else { items.follow(&old.steps, &new)? };
-            let shape = if old.kind == ItemKind::Text { Shape::new(rect) } else { now };
-            Some(Chosen { page, steps, rect, shape, ..old })
+            Some(Chosen { page, steps, rect, shape: now, ..old })
         });
         cx.notify();
     }
@@ -285,22 +292,34 @@ impl Viewer {
         self.arrange.chosen.take().is_some()
     }
 
+    /// Which way the text at a point of a page runs, if there is some.
+    pub(super) fn text_angle_at(&mut self, page: usize, at: Spot) -> Option<f32> {
+        let items = self.items(page)?;
+        items.list.iter().find(|i| i.kind == ItemKind::Text && i.is_at(at, 1.0)).map(|i| i.angle)
+    }
+
     pub(super) fn arrange_cursor(&mut self) -> CursorStyle {
         let (page, x, y) = self.point_on_page(self.mouse);
         if self.is_typing_over() {
-            return if self.is_mouse_over_text() { CursorStyle::IBeam } else { CursorStyle::Arrow };
+            return self.cursor_while_typing().unwrap_or(CursorStyle::Arrow);
+        }
+        if let Some(chosen) = self.arrange.chosen.clone()
+            && self.held_part(chosen.page, &as_annotation(&chosen, chosen.shape)) == Some(None)
+        {
+            return CursorStyle::PointingHand;
         }
         if self.item_at(page, (x, y)).is_some() { CursorStyle::OpenHand } else { CursorStyle::Arrow }
     }
 
     pub(super) fn draw_arranging(&mut self, page: usize, t: Theme) -> Vec<AnyElement> {
-        if !self.is_arranging() || self.is_typing_over() {
+        if !(self.is_arranging() || self.is_editing_text()) || self.is_typing_over() {
             return vec![];
         }
         let mut out = vec![];
         if self.arrange.action.is_none() {
             let (on, x, y) = self.point_on_page(self.mouse);
             let hover = if on == page { self.item_at(page, (x, y)) } else { None };
+            let hover = hover.filter(|h| self.is_arranging() || h.kind == ItemKind::Text);
             if let Some(hover) = hover.filter(|h| self.arrange.chosen.as_ref().is_none_or(|c| middle(c.rect) != middle(h.rect))) {
                 let zoom = self.zoom;
                 let corners = hover.shape.corners().map(|p| (p.0 * zoom, p.1 * zoom));

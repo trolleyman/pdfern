@@ -172,7 +172,7 @@ impl Viewer {
         let (page, x, y) = self.point_on_page(self.mouse);
         match self.links.get(&page) {
             Some(links) if links.iter().any(|l| holds(l.rect, (x, y))) => CursorStyle::PointingHand,
-            _ if self.texts.get(&page).is_some_and(|text| text.is_over(x, y)) => CursorStyle::IBeam,
+            _ if self.texts.get(&page).is_some_and(|text| text.is_over(x, y)) => self.cursor_of_text(page),
             _ => CursorStyle::Crosshair,
         }
     }

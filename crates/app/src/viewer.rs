@@ -19,6 +19,7 @@ mod form_maker;
 mod forms;
 mod group;
 mod images;
+mod layers;
 mod links;
 mod markup;
 pub mod menu;
@@ -51,7 +52,7 @@ use crate::frame;
 use crate::touch::{self, Hold};
 use crate::platform::{self, Chosen};
 use crate::settings::{Acceleration, Appearance, History, HomeEnd, SIDEBAR_WIDTH, SIDEBAR_WIDTHS, THUMB_COLUMNS, Settings, Sidebar, Smooth, Spelling, Zoom};
-use crate::style::{Look, Theme, bind, boxed, icon_button, icon_button_for, options, text_button, tip};
+use crate::style::{Look, Theme, bind, boxed, icon_button, icon_button_for, options, text_button, text_cursor, tip};
 use gpui::{prelude::FluentBuilder, *};
 use pdfrond_pdf::{Bookmark, Document, Link, PageText, Target};
 use std::cell::Cell;
@@ -72,7 +73,7 @@ actions!(
         LineUp, LineDown, ScrollLeft, ScrollRight, PageUp, PageDown, FirstPage, LastPage, Dismiss, Close, Back, Forward, Home, End, ToPage, DeleteAnnotations, Flatten, FindAction, ShowSettings,
         Highlight, Underline, TextBox, Markup, PastePicture, Remove, Save, SaveAs, SaveClean, SaveWord, SaveImages, SplitFile, AddAttachment, SetPassword, Compress, Undo, Redo, RotateRight, RotateLeft, Confirm,
         ShowAbout, ShowLicences, ShowSource, ShowDocument, Recognize, Redact, AddSignature, AddStamp, SignWithCertificate, AddPageNumbers, EditHeaderFooter, EditWatermark, CropPages, AddLink,
-        Bold, Italic, Hide, HideOthers, ShowAll, Minimize, ZoomWindow, FullScreen, NewTab, NextTab, PreviousTab, ReopenTab, CloseWindow, AddTextBox
+        Bold, Italic, EditText, Hide, HideOthers, ShowAll, Minimize, ZoomWindow, FullScreen, NewTab, NextTab, PreviousTab, ReopenTab, CloseWindow, AddTextBox
     ]
 );
 
@@ -117,7 +118,7 @@ pub fn keys(cx: &App) -> Vec<KeyBinding> {
 pub const GLIDING: f32 = 21.0;
 const TOOLBAR: f32 = 44.0;
 /// About how wide the bar with the tools is.
-const TOOLS: f32 = 420.0;
+const TOOLS: f32 = 516.0;
 /// The size of the text of the app.
 const TEXT: f32 = 13.0;
 /// Where the view was, to go back to.
@@ -463,6 +464,7 @@ pub struct Viewer {
     sidebar_over: bool,
     slide: Slide,
     attached: attachments::Attached,
+    layers: layers::Layers,
     /// The same for thumbnails and bookmarks, so that switching moves nothing.
     sidebar_size: f32,
     thumb_scroll: ScrollHandle,
@@ -646,6 +648,7 @@ impl Viewer {
             sidebar: Settings::of(cx).sidebar == Sidebar::Shown,
             sidebar_over: false,
             attached: attachments::Attached::new(window, cx),
+            layers: Default::default(),
             slide: Slide { open: 0.0, goal: 0.0, moved: Instant::now(), kind: (u64::MAX, false, false) },
             sidebar_size: Settings::of(cx).sidebar_width,
             settings_open: false,
@@ -794,12 +797,14 @@ impl Viewer {
         self.opening += 1;
         let number = self.opening;
         let data = std::mem::take(&mut opening.file.data);
+        let origin = crate::open::Origin::of(&opening.file);
+        let from = origin.clone();
         let executor = cx.background_executor().clone();
         let open = move |data: Vec<u8>| async move {
             // Opening takes the data, so keep a copy in case it needs a password.
             let encrypted = data.windows(8).any(|w| w == b"/Encrypt") || pdfrond_office::is_locked(&data);
             let copy = if encrypted { data.clone() } else { vec![] };
-            let opened = crate::open::document(data, &password, markup::read_picture).map(|(document, is_picture)| {
+            let opened = crate::open::document(data, &from, &password, markup::read_picture).map(|(document, is_picture)| {
                 let bookmarks = document.bookmarks();
                 let signed = certificate::describe(&document);
                 (document, bookmarks, is_picture, signed)
@@ -807,7 +812,7 @@ impl Viewer {
             (opened, copy, password)
         };
         cx.spawn_in(window, async move |this, cx| {
-            crate::open::prepare(&data).await;
+            crate::open::prepare(&data, &origin).await;
             let (result, data, password) = executor.spawn(open(data)).await;
             let _ = this.update_in(cx, |this, window, cx| match result {
                 // Another file was chosen since.
@@ -989,7 +994,12 @@ impl Viewer {
         }
         self.finish_markup(cx);
         let Some(document) = &self.document else { return };
-        let done = platform::print(self.name.to_string(), document.clone(), cx);
+        // Other programs do the printing, and only know the layers as the file has them.
+        let document = match document.with_layers_as_shown() {
+            Ok(printed) => Arc::new(printed),
+            Err(e) => return self.say(format!("Could not print: {}", e.0), cx),
+        };
+        let done = platform::print(self.name.to_string(), document, cx);
         cx.spawn(async move |this, cx| {
             if let Err(e) = done.await {
                 let _ = this.update(cx, |this, cx| this.say(e, cx));
@@ -1752,8 +1762,8 @@ impl Viewer {
                 let over = inside && self.texts.get(&page).is_some_and(|t| t.is_over(x, y));
                 let link = if inside && self.markup.tool.is_none() { self.link_at(e.position).cloned() } else { None };
                 let cursor = if inside { self.markup_cursor() } else { None };
-                if self.is_arranging() {
-                    // For the outline of what is under the mouse.
+                if self.is_arranging() || self.is_erasing() || self.is_editing_text() {
+                    // For the outline of what is under the mouse, or of the eraser.
                     cx.notify();
                 }
                 if over != self.over_text || link != self.over_link || cursor != self.cursor {
@@ -1764,6 +1774,11 @@ impl Viewer {
                 }
             }
         }
+    }
+
+    /// The cursor for the text of a page, going by how most of it runs.
+    fn cursor_of_text(&self, page: usize) -> CursorStyle {
+        text_cursor(self.texts.get(&page).map_or(0.0, |t| t.turn() as f32 * 90.0))
     }
 
     /// Listens to the whole window and beyond, where elements get no mouse events.
@@ -2104,6 +2119,7 @@ impl Viewer {
             (_, Side::Bookmarks) => self.bookmark_scroll.0.borrow().base_handle.clone(),
             (_, Side::Comments) => return self.comments.scrolled(),
             (_, Side::Attachments) => self.attached.scroll(),
+            (_, Side::Layers) => self.layers.scroll(),
         })
     }
 
@@ -2738,12 +2754,14 @@ impl Viewer {
             Side::Bookmarks => self.draw_bookmarks(t, cx),
             Side::Comments => self.draw_comments(t, cx),
             Side::Attachments => self.draw_attachments(t, cx),
+            Side::Layers => self.draw_layers(t, cx),
         };
         let below = match self.side {
             Side::Pages => Some(self.draw_thumb_slider(t, cx)),
             Side::Bookmarks => Some(self.draw_bookmark_bar(t, cx)),
             Side::Comments => Some(self.draw_comment_filter(t, cx)),
             Side::Attachments => Some(self.draw_attachment_bar(t, cx)),
+            Side::Layers => Some(self.draw_layer_bar(t, cx)),
         };
         div()
             .w(px(self.sidebar_shown_width()))
@@ -3167,7 +3185,7 @@ impl Viewer {
         let bars = match self.markup.tool {
             None => TOOLS,
             Some(_) if self.has_field_bar() => 620.0,
-            Some(_) => 480.0,
+            Some(_) => TOOLS.max(500.0),
         };
         let room = (self.content.0 - self.sidebar_width() - bars) / 2.0 - 36.0;
         match () {
@@ -3297,7 +3315,7 @@ impl Viewer {
                 }),
                 _ if self.drag.is_none() && self.cursor.is_some() => d.cursor(self.cursor.unwrap_or(CursorStyle::Arrow)),
                 _ if self.drag.is_none() && self.over_link.is_some() => d.cursor(CursorStyle::PointingHand),
-                _ if self.over_text || matches!(self.drag, Some(Drag::Select(..))) => d.cursor(CursorStyle::IBeam),
+                _ if self.over_text || matches!(self.drag, Some(Drag::Select(..))) => d.cursor(self.cursor_of_text(self.point_on_page(self.mouse).0)),
                 _ => d,
             })
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
@@ -3404,6 +3422,7 @@ impl Render for Viewer {
         self.leave_title(window, cx);
         self.leave_naming(window, cx);
         self.follow_attachments(window, cx);
+        self.follow_layers();
         // The key is not kept longer than it is needed.
         if matches!(self.certifying, Some(certificate::Certifying::Placing { .. })) && !self.is_certifying() {
             self.certifying = None;
@@ -3625,6 +3644,7 @@ impl Render for Viewer {
                 }
             }))
             .on_action(cx.listener(|this, _: &Flatten, _, cx| this.flatten(cx)))
+            .on_action(cx.listener(|this, _: &EditText, _, cx| this.start_editing_text(cx)))
             .on_action(cx.listener(|this, _: &DeleteAnnotations, _, cx| this.delete_annotations(cx)))
             .on_action(cx.listener(|this, _: &SelectAll, _, cx| {
                 if this.pick_all_pages() || this.group_all(cx) {
@@ -3708,7 +3728,7 @@ impl Render for Viewer {
                 if this.close_page_menu() {
                     return cx.notify();
                 }
-                if this.close_finder(window, cx) || this.close_page_size(window, cx) || this.close_locking(window, cx) || this.close_linking(window, cx) || this.close_compressing(window, cx) || this.close_stamps(cx) || this.close_splitting(window, cx) || this.close_imaging(window, cx) || this.close_beside(window, cx) || this.put_pages_back(cx) || this.leave_markup(window, cx) {
+                if this.close_finder(window, cx) || this.close_page_size(window, cx) || this.close_locking(window, cx) || this.close_linking(window, cx) || this.close_compressing(window, cx) || this.close_stamps(window, cx) || this.close_splitting(window, cx) || this.close_imaging(window, cx) || this.close_beside(window, cx) || this.put_pages_back(cx) || this.leave_markup(window, cx) {
                     return;
                 }
                 this.selection = None;

@@ -217,7 +217,7 @@ impl Document {
         Ok((new, pages))
     }
 
-    fn clone_version(&self) -> Document {
+    pub(crate) fn clone_version(&self) -> Document {
         Document { file: self.file.clone(), cache: self.cache.clone(), targets: Default::default(), completed: Default::default() }
     }
 

@@ -69,6 +69,14 @@ struct Pulled {
     left: bool,
 }
 
+/// What is left of a tab that was closed, until the others have taken its room.
+struct Leaving {
+    name: String,
+    at: usize,
+    /// How much of its width it still has.
+    there: f32,
+}
+
 struct Tab {
     view: Entity<Viewer>,
     _subscriptions: [Subscription; 2],
@@ -91,6 +99,11 @@ pub struct Tabs {
     /// How far tabs still are from their places, so that they glide there, and when they last moved.
     away: HashMap<EntityId, f32>,
     moved: Option<Instant>,
+    /// How much of its width a tab has that was just opened.
+    coming: HashMap<EntityId, f32>,
+    leaving: Vec<Leaving>,
+    /// The tab that was let go and is on its way to its place, on top of the others.
+    landing: Option<EntityId>,
     carried: Option<Carried>,
     /// A tab of this window that is outside of it now, with the mouse.
     #[cfg(not(target_family = "wasm"))]
@@ -175,6 +188,9 @@ impl Tabs {
             held: None,
             away: HashMap::new(),
             moved: None,
+            coming: HashMap::new(),
+            leaving: vec![],
+            landing: None,
             carried: None,
             #[cfg(not(target_family = "wasm"))]
             pulled: None,
@@ -211,6 +227,8 @@ impl Tabs {
             if at <= self.front {
                 self.front += 1;
             }
+            self.leaving.iter_mut().filter(|l| l.at >= at).for_each(|l| l.at += 1);
+            self.coming.insert(view.entity_id(), 0.0);
             self.activate(at, window, cx);
         }
         view
@@ -327,7 +345,11 @@ impl Tabs {
             let more = self.closed.len().saturating_sub(CLOSED);
             self.closed.drain(..more);
         }
+        let name = self.all[at].view.read(cx).name().to_string();
+        let there = self.coming.remove(&tab).unwrap_or(1.0);
         self.take(at, window, cx);
+        self.leaving.iter_mut().filter(|l| l.at > at).for_each(|l| l.at -= 1);
+        self.leaving.push(Leaving { name, at, there });
         if self.closing && !self.all.is_empty() {
             self.close_next(window, cx);
         }
@@ -591,6 +613,9 @@ impl Tabs {
             return;
         }
         let (tab, start) = (held.tab, f32::from(at.x) - held.grab - left);
+        // Places are only clear once all have their width.
+        self.coming.clear();
+        self.leaving.clear();
         if self.all.len() == 1 {
             return self.follow_alone(at, wide, window, cx);
         }
@@ -638,6 +663,7 @@ impl Tabs {
             #[cfg(not(target_family = "wasm"))]
             self.end_pull(Some((at, slots.1)), cx);
             self.away.insert(held.tab, f32::from(held.at.x) - held.grab - slots.0 - slots.1 * at as f32);
+            self.landing = Some(held.tab);
             return;
         }
         #[cfg(not(target_family = "wasm"))]
@@ -650,14 +676,25 @@ impl Tabs {
     fn glide(&mut self) -> bool {
         let now = Instant::now();
         let seconds = self.moved.replace(now).map_or(1.0 / 60.0, |last| (now - last).as_secs_f32().min(0.05));
+        let left = (-crate::viewer::GLIDING * seconds).exp();
         self.away.retain(|_, away| {
-            *away *= (-crate::viewer::GLIDING * seconds).exp();
+            *away *= left;
             away.abs() > 0.3
         });
-        if self.away.is_empty() {
+        self.coming.retain(|_, there| {
+            *there = 1.0 - (1.0 - *there) * left;
+            *there < 0.997
+        });
+        self.leaving.retain_mut(|tab| {
+            tab.there *= left;
+            tab.there > 0.003
+        });
+        self.landing = self.landing.filter(|tab| self.away.contains_key(tab));
+        let goes_on = !(self.away.is_empty() && self.coming.is_empty() && self.leaving.is_empty());
+        if !goes_on {
             self.moved = None;
         }
-        !self.away.is_empty()
+        goes_on
     }
 
     /// Moves a tab to the window whose bar is at a point, or else to a new one there.
@@ -697,7 +734,9 @@ impl Tabs {
             Some(at) if !self.viewer().read(cx).is_empty() => {
                 // The room for it was there already.
                 self.away.clear();
-                self.add(at.min(self.all.len()), window, cx)
+                let tab = self.add(at.min(self.all.len()), window, cx);
+                self.coming.clear();
+                tab
             }
             _ => self.empty_tab(window, cx),
         };
@@ -853,14 +892,16 @@ impl Tabs {
         let gone = self.held.as_ref().filter(|_| self.pulled.as_ref().is_some_and(|p| p.left)).and_then(|h| self.place(h.tab));
         #[cfg(target_family = "wasm")]
         let gone: Option<usize> = None;
-        let count = (self.all.len() + self.gap.is_some() as usize) as f32;
+        if self.glide() {
+            window.request_animation_frame();
+        }
+        // Those that come and go only count for the width that they have.
+        let whole = (self.all.len() - self.coming.len().min(self.all.len()) + self.gap.is_some() as usize) as f32;
+        let count = whole + self.coming.values().sum::<f32>() + self.leaving.iter().map(|l| l.there).sum::<f32>();
         let wide = (free / count).clamp(NARROWEST, WIDEST);
         let is_long = wide * count > free + 1.0;
         let left = f32::from(self.scroll.bounds().left() + self.scroll.offset().x);
         self.slots = (left, wide);
-        if self.glide() {
-            window.request_animation_frame();
-        }
         let mut tabs: Vec<AnyElement> = if small {
             vec![]
         } else {
@@ -871,11 +912,26 @@ impl Tabs {
                     let away = self.away.get(&self.all[i].view.entity_id()).copied().unwrap_or(0.0);
                     let shift = held.map_or(away, |h| f32::from(h.at.x) - h.grab - left - wide * i as f32);
                     let tab = self.draw_tab(i, &names[i], wide, shift, t, cx);
-                    // The one that is held is on top of the others.
-                    if held.is_some() { deferred(tab).into_any_element() } else { tab }
+                    // The one that is held is on top of the others, also until it is back in its place. The row would cut it off.
+                    let id = self.all[i].view.entity_id();
+                    if held.is_some() || self.landing == Some(id) {
+                        return deferred(tab).into_any_element();
+                    }
+                    match self.coming.get(&id) {
+                        Some(there) => div().flex_none().w(px(wide * there)).h_full().overflow_hidden().child(tab).into_any_element(),
+                        None => tab,
+                    }
                 })
                 .collect()
         };
+        let mut leaving: Vec<&Leaving> = self.leaving.iter().filter(|_| !small).collect();
+        leaving.sort_by(|a, b| b.at.cmp(&a.at));
+        for tab in leaving {
+            let name = shortened(&tab.name, ((wide - 50.0) / 6.6).max(4.0) as usize);
+            let name = div().w(px(wide)).h_full().pt(px(TAB_TOP)).pl_3().flex().items_center().whitespace_nowrap().text_color(t.faint).child(name);
+            let rest = div().flex_none().w(px(wide * tab.there)).h_full().overflow_hidden().opacity(tab.there).child(name);
+            tabs.insert(tab.at.min(tabs.len()), rest.into_any_element());
+        }
         if let Some(gap) = self.gap.filter(|_| !small) {
             let room = div().flex_none().w(px(wide)).h_full().pt(px(TAB_TOP)).child(div().size_full().rounded_t(px(8.0)).bg(t.hover));
             tabs.insert(gap.min(tabs.len()), room.into_any_element());

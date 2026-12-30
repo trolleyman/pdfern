@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/trolleyman/pdfrond"
-description = "Turns Word and PowerPoint files into PDFs, for PDFrond"
+description = "Turns Word, PowerPoint and Markdown files into PDFs, for PDFrond"
 
 [dependencies]
 aes = "0.8"
@@ -17,3 +17,4 @@ pdfrond-pdf = { path = "../pdf" }
 roxmltree = "0.21"
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 flate2 = "1"
+pulldown-cmark = { version = "0.13.6", default-features = false }

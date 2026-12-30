@@ -1,9 +1,10 @@
-//! Turns Word and PowerPoint files into PDFs, and PDFs into Word files.
+//! Turns Word, PowerPoint and Markdown files into PDFs, and PDFs into Word files.
 mod chart;
 mod docx;
 mod drawing;
 mod lines;
 mod locked;
+mod markdown;
 mod metafile;
 mod numbering;
 mod package;
@@ -47,6 +48,13 @@ fn kind_of(package: &Package) -> Option<Kind> {
     } else {
         None
     }
+}
+
+/// Makes a PDF of a Markdown file. `pictures` gives those that it names, as they are not in the file.
+pub fn markdown_to_pdf(data: &[u8], fonts: &[Vec<u8>], pictures: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<Vec<u8>> {
+    let mut writer = text::Writer::new(fonts);
+    markdown::write(&package::decode(data), &mut writer, pictures)?;
+    writer.finish()
 }
 
 /// Makes a PDF of a file. `fonts` are font files to use besides those of the system, which the web has none of.

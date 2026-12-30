@@ -68,6 +68,11 @@ fn read_art(data: &[u8]) -> Option<Art> {
     read_image(data).map(Art::Image).or_else(|| metafile::read(data).map(|file| Art::Metafile(Rc::new(file))))
 }
 
+/// The width and height of a picture in pixels, if it can be shown.
+pub fn picture_size(data: &[u8]) -> Option<(f32, f32)> {
+    read_art(data).map(|art| art.size())
+}
+
 /// A picture that is made of pixels.
 fn read_image(data: &[u8]) -> Option<Image> {
     let copy = || data.to_vec().into();

@@ -40,22 +40,18 @@ impl Package {
         Ok(Package { parts })
     }
 
+    /// One that was made here.
+    pub fn of(parts: HashMap<String, Vec<u8>>) -> Package {
+        Package { parts }
+    }
+
     pub fn part(&self, name: &str) -> Option<&[u8]> {
         self.parts.get(name).map(Vec::as_slice)
     }
 
     /// The text of an XML part, to be parsed with `parse`.
     pub fn text(&self, name: &str) -> Option<String> {
-        let data = self.part(name)?;
-        let utf16 = |swap: bool| {
-            let unit = |b: &[u8]| if swap { u16::from_be_bytes([b[0], b[1]]) } else { u16::from_le_bytes([b[0], b[1]]) };
-            String::from_utf16_lossy(&data[2..].chunks_exact(2).map(unit).collect::<Vec<_>>())
-        };
-        Some(match data {
-            [0xFF, 0xFE, ..] => utf16(false),
-            [0xFE, 0xFF, ..] => utf16(true),
-            _ => String::from_utf8_lossy(data).trim_start_matches('\u{feff}').to_string(),
-        })
+        Some(decode(self.part(name)?))
     }
 
     /// The part that the file is about.
@@ -77,6 +73,19 @@ impl Package {
             Some((n.attribute("Id")?.to_string(), Relation { kind, target, external }))
         };
         xml.root_element().children().filter_map(relation).collect()
+    }
+}
+
+/// Text in UTF-8, or in UTF-16 if it says so.
+pub fn decode(data: &[u8]) -> String {
+    let utf16 = |swap: bool| {
+        let unit = |b: &[u8]| if swap { u16::from_be_bytes([b[0], b[1]]) } else { u16::from_le_bytes([b[0], b[1]]) };
+        String::from_utf16_lossy(&data[2..].chunks_exact(2).map(unit).collect::<Vec<_>>())
+    };
+    match data {
+        [0xFF, 0xFE, ..] => utf16(false),
+        [0xFE, 0xFF, ..] => utf16(true),
+        _ => String::from_utf8_lossy(data).trim_start_matches('\u{feff}').to_string(),
     }
 }
 

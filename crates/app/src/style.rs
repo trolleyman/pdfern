@@ -77,7 +77,7 @@ macro_rules! icons {
     };
 }
 icons![
-    "sidebar", "open", "search", "scan", "arrange", "print", "plus", "minus", "up", "down", "menu", "certificate", "copy", "paste", "select-all", "page", "licence", "source", "page-before", "page-after", "rotate-left", "left", "right", "info", "lock", "compress", "split", "attachment", "eye", "eye-off", "replace", "stamp", "eraser", "redact", "close", "width", "minimize", "maximize", "restore", "settings", "save", "save-as",
+    "sidebar", "open", "search", "scan", "arrange", "print", "plus", "minus", "up", "down", "menu", "certificate", "copy", "paste", "select-all", "page", "licence", "source", "page-before", "page-after", "rotate-left", "left", "right", "info", "lock", "compress", "split", "attachment", "eye", "eye-off", "replace", "stamp", "eraser", "edit-text", "redact", "close", "width", "minimize", "maximize", "restore", "settings", "save", "save-as",
     "undo", "redo", "rotate", "markup", "highlight", "underline", "strike", "comment", "text", "pen", "picture", "sign", "crop", "page-number", "header-footer", "watermark", "delete", "layers", "shapes", "select", "box", "oval", "triangle", "line", "arrow", "fit-page", "columns-1", "columns-2", "columns-3", "columns-4", "check", "two-windows", "page-add",
     "form", "field-text", "field-tick", "field-list", "field-radio",
     "key-command", "key-shift", "key-option", "key-control", "key-enter", "key-erase", "key-left", "key-right", "bookmark", "link", "send"];
@@ -305,4 +305,11 @@ mod tests {
         assert_eq!(keys_here("Delete (Del)", true), "Delete (Delete)");
         assert_eq!(keys_here("Save (Ctrl+S)", false), "Save (Ctrl+S)");
     }
+}
+
+/// The cursor over text that runs at an angle, in degrees: the one for vertical text if it goes more up or down than sideways. Windows has
+/// none of those, and shows the usual one.
+pub fn text_cursor(angle: f32) -> gpui::CursorStyle {
+    let (up, along) = angle.to_radians().sin_cos();
+    if up.abs() > along.abs() + 1e-3 { gpui::CursorStyle::IBeamCursorForVerticalLayout } else { gpui::CursorStyle::IBeam }
 }

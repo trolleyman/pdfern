@@ -54,11 +54,6 @@ choice!(
     Spelling, "check-spelling", On "on" "On", Off "off" "Off"
 );
 
-choice!(
-    /// The name and date on stamps.
-    StampDetails, "stamp-details", Shown "shown" "Shown", Hidden "hidden" "Hidden"
-);
-
 #[derive(Clone, PartialEq, Debug)]
 pub struct Settings {
     pub appearance: Appearance,
@@ -71,7 +66,6 @@ pub struct Settings {
     pub history: History,
     pub home_end: HomeEnd,
     pub spelling: Spelling,
-    pub stamp_details: StampDetails,
     /// How many pages are next to each other, and how many thumbnails.
     pub columns: usize,
     pub thumb_columns: usize,
@@ -114,7 +108,6 @@ impl Settings {
             history: History::read(text),
             home_end: HomeEnd::read(text),
             spelling: Spelling::read(text),
-            stamp_details: StampDetails::read(text),
             columns: count("columns=", COLUMNS),
             thumb_columns: count("thumbnail-columns=", THUMB_COLUMNS),
             sidebar_width: width.filter(|w| SIDEBAR_WIDTHS.contains(w)).unwrap_or(SIDEBAR_WIDTH),
@@ -135,7 +128,6 @@ impl Settings {
             + &self.history.line()
             + &self.home_end.line()
             + &self.spelling.line()
-            + &self.stamp_details.line()
             + &format!("columns={}\nthumbnail-columns={}\n", self.columns, self.thumb_columns)
             + &format!("sidebar-width={}\n", self.sidebar_width)
             + &folder.map(|f| format!("folder={f}\n")).unwrap_or_default()
@@ -276,7 +268,7 @@ pub mod signatures {
         files::remove("signature").map_err(|e| e.to_string())
     }
 
-    /// The pictures that are used as stamps.
+    /// The stamps, each a picture or a few lines of text.
     pub fn stamps() -> Vec<Vec<u8>> {
         files::load("stamps").map(|d| unpack(&d)).unwrap_or_default()
     }
@@ -361,7 +353,7 @@ mod tests {
     fn reads_back_what_it_writes() {
         // Without a drive, a path on Windows is not a whole one.
         let path = |p: &str| PathBuf::from(if cfg!(windows) { format!("C:{p}") } else { p.into() });
-        let settings = Settings { appearance: Appearance::Dark, stamp_details: StampDetails::Hidden, zoom: Zoom::Width, sidebar: Sidebar::Hidden, acceleration: Acceleration::Off, tools: Tools::Hidden, smooth: Smooth::Off, history: History::Hidden, home_end: HomeEnd::Off, spelling: Spelling::Off, columns: 3, thumb_columns: 4, sidebar_width: 312.0, folder: Some(path("/a folder/=b ")), recent: vec![path("/b=c.pdf"), path("/a.pdf ")], author: "Ada = Ben".into() };
+        let settings = Settings { appearance: Appearance::Dark, zoom: Zoom::Width, sidebar: Sidebar::Hidden, acceleration: Acceleration::Off, tools: Tools::Hidden, smooth: Smooth::Off, history: History::Hidden, home_end: HomeEnd::Off, spelling: Spelling::Off, columns: 3, thumb_columns: 4, sidebar_width: 312.0, folder: Some(path("/a folder/=b ")), recent: vec![path("/b=c.pdf"), path("/a.pdf ")], author: "Ada = Ben".into() };
         assert_eq!(Settings::read(&settings.text()), settings);
     }
 
@@ -369,7 +361,7 @@ mod tests {
     fn uses_defaults_for_what_it_does_not_know() {
         let settings = Settings::read("appearance=purple\nnonsense\nzoom=actual\nsidebar-width=1e9\ncolumns=0\nthumbnail-columns=99");
         let expected =
-            Settings { appearance: Appearance::System, stamp_details: StampDetails::Shown, zoom: Zoom::Actual, sidebar: Sidebar::Shown, acceleration: Acceleration::On, tools: Tools::Shown, smooth: Smooth::On, history: History::Shown, home_end: HomeEnd::Document, spelling: Spelling::On, columns: 1, thumb_columns: 1, sidebar_width: SIDEBAR_WIDTH, folder: None, recent: vec![], author: String::new() };
+            Settings { appearance: Appearance::System, zoom: Zoom::Actual, sidebar: Sidebar::Shown, acceleration: Acceleration::On, tools: Tools::Shown, smooth: Smooth::On, history: History::Shown, home_end: HomeEnd::Document, spelling: Spelling::On, columns: 1, thumb_columns: 1, sidebar_width: SIDEBAR_WIDTH, folder: None, recent: vec![], author: String::new() };
         assert_eq!(settings, expected);
     }
 }

@@ -105,6 +105,17 @@ impl Viewer {
         [&self.versions.undo, &self.versions.redo].map(|v| v.last().map(|s| s.1.clone()).unwrap_or_default())
     }
 
+    pub(super) fn undo_count(&self) -> usize {
+        self.versions.undo.len()
+    }
+
+    /// Makes the last two steps one.
+    pub(super) fn join_steps(&mut self) {
+        if self.versions.undo.len() > 1 {
+            self.versions.undo.pop();
+        }
+    }
+
     /// Gives the last change a better name.
     pub(super) fn name_step(&mut self, what: &'static str) {
         if let Some(last) = self.versions.undo.last_mut() {

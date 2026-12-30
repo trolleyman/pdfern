@@ -6,7 +6,7 @@
 
 Needs gnome-shell, dbus-run-session, wl-copy, the `gi` module of the system's Python and the test PDFs. The user's own session, settings and files are not touched.
 """
-import os, shutil, struct, subprocess, sys, tempfile, time, zlib
+import os, re, shutil, struct, subprocess, sys, tempfile, time, zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 APP = os.path.join(os.environ.get("CARGO_TARGET_DIR", ROOT + "/target"), "release/pdfrond")
@@ -118,9 +118,9 @@ def main():
 
         d.key("ctrl-,")
         w = d.window()
-        # The options are 270 wide and start 70 to the left of the middle.
-        left, middle = w["x"] + w["w"] / 2 - 70, w["y"] + TABS + 44 + (w["h"] - TABS - 44) / 2
-        d.click(left + 270 * 5 / 6, middle - 90)
+        # In the first row of the panel, which is in the middle of the pages.
+        middle = w["y"] + TABS + 44 + (w["h"] - TABS - 44) / 2
+        d.click(w["x"] + w["w"] / 2 + 156, middle - 176)
         check("choose dark mode", open(settings).read() if os.path.exists(settings) else "", lambda t: "appearance=dark" in t)
         d.key("escape")
 
@@ -145,7 +145,7 @@ def main():
         d.key("ctrl-h")
         w = d.window()
         # The bar with the tools is in the middle of the space beside the sidebar.
-        d.click(*at((200 + w["w"]) / 2 - 32, w["h"] - TABS - 35))
+        d.click(*at((200 + w["w"]) / 2 - 123, w["h"] - TABS - 35))
         d.click(*at(420, 300))
         d.type("needs a source")
         d.key("escape")
@@ -196,7 +196,7 @@ def main():
         d.key("t")
         d.click(*at(700, 450))
         d.type("turned")
-        d.drag(at(833, 414), at(960, 440))
+        d.drag(at(726, 414), at(853, 440))
         d.type(" box")
         d.key("escape")
         d.key("ctrl-s")
@@ -251,13 +251,46 @@ def main():
         d.move(*at(600, 500))
         time.sleep(1)
         w = d.window()
-        d.click(*at((200 + w["w"]) / 2 + 139, w["h"] - TABS - 35))
+        d.click(*at((200 + w["w"]) / 2 + 240, w["h"] - TABS - 35))
         middle = (200 + w["w"]) / 2
         d.drag(at(middle, 165), at(middle, 473))
         d.key("ctrl-s")
         time.sleep(1)
         text = page_text(PAPER, 1, 10 ** 6)
         check("move text of a page", 0 <= text.find("Andreas Gal") < text.find("Trace-based Just-in-Time"), True)
+        d.stop_app()
+
+        # A line, the middle of which is rubbed out.
+        shutil.copy(ORIGINAL, PAPER)
+        d.start(APP, PAPER)
+        time.sleep(1.5)
+        d.move(*at(600, 500))
+        time.sleep(1)
+        w = d.window()
+        middle = (200 + w["w"]) / 2
+        d.click(*at(middle - 59, w["h"] - TABS - 35))
+        d.drag(at(middle - 150, 200), at(middle + 150, 200))
+        time.sleep(2)
+        d.click(*at(middle - 27, w["h"] - TABS - 35))
+        d.drag(at(middle, 150), at(middle, 250))
+        # Then one click with the tool for text, and typing in it.
+        d.click(*at(middle + 208, w["h"] - TABS - 35))
+        d.click(*a)
+        d.type("QQ")
+        d.key("ctrl-s")
+        time.sleep(1)
+        drawn = open(PAPER, "rb").read()[len(original):]
+        lines = re.findall(rb"/InkList ?\[(.*?)\] ?[/>]", drawn, re.S)
+        check("erase a part of a drawing", [line.count(b"[") for line in lines][-1:], [2])
+        check("type in the text of a page", "QQ" in page_text(PAPER, 1, 10 ** 6), True)
+        d.stop_app()
+
+        notes = os.environ["PDFROND_TEST_HOME"] + "/notes.md"
+        with open(notes, "w") as f:
+            f.write("---\ntitle: The notes\n---\n# Heading\n\nSome *text*.\n")
+        d.start(APP, notes)
+        time.sleep(1.5)
+        check("open a Markdown file", d.window()["title"], lambda t: "notes.md" in t)
         d.stop_app()
 
         # The first page goes behind the second, and then away.

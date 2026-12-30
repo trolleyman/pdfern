@@ -13,7 +13,7 @@ use unicode_segmentation::*;
 actions!(
     field,
     [Backspace, Delete, Left, Right, SelectLeft, SelectRight, SelectAll, SelectHome, SelectEnd, Home, End, Paste, Cut, Copy, Enter, ShiftEnter, Escape, Up, Down,
-     SelectUp, SelectDown, Submit, Tab, ShiftTab]
+     SelectUp, SelectDown, Submit, Tab, ShiftTab, WordLeft, WordRight, SelectWordLeft, SelectWordRight, EraseWord, DeleteWord, EraseRow]
 );
 
 /// The keys that work while a field has the focus.
@@ -21,7 +21,6 @@ pub fn keys(cx: &App) -> Vec<KeyBinding> {
     macro_rules! bind {
         ($($key:literal $action:ident),* $(,)?) => { vec![$(bind($key, Box::new($action), Some("Field"), cx)),*] };
     }
-    #[cfg_attr(target_family = "wasm", expect(unused_mut))]
     let mut keys = bind![
         "backspace" Backspace, "delete" Delete, "left" Left, "right" Right, "shift-left" SelectLeft,
         "shift-right" SelectRight, "secondary-a" SelectAll, "shift-home" SelectHome, "shift-end" SelectEnd, "home" Home,
@@ -29,6 +28,19 @@ pub fn keys(cx: &App) -> Vec<KeyBinding> {
         "shift-enter" ShiftEnter, "escape" Escape, "up" Up, "down" Down, "shift-up" SelectUp, "shift-down" SelectDown,
         "secondary-enter" Submit, "tab" Tab, "shift-tab" ShiftTab,
     ];
+    // Macs go by words with Option, and to the start of the line with Cmd, also in a browser.
+    if gpui::Modifiers::secondary_key(cx).platform {
+        keys.extend(bind![
+            "alt-backspace" EraseWord, "alt-delete" DeleteWord, "alt-left" WordLeft, "alt-right" WordRight, "shift-alt-left" SelectWordLeft,
+            "shift-alt-right" SelectWordRight, "cmd-backspace" EraseRow, "cmd-left" Home, "cmd-right" End, "shift-cmd-left" SelectHome,
+            "shift-cmd-right" SelectEnd,
+        ]);
+    } else {
+        keys.extend(bind![
+            "ctrl-backspace" EraseWord, "ctrl-delete" DeleteWord, "ctrl-left" WordLeft, "ctrl-right" WordRight,
+            "ctrl-shift-left" SelectWordLeft, "ctrl-shift-right" SelectWordRight,
+        ]);
+    }
     // A browser gives a field what is pasted by itself, without asking the user first.
     #[cfg(not(target_family = "wasm"))]
     keys.extend(bind!["secondary-v" Paste]);
@@ -225,6 +237,36 @@ impl Layout {
     }
 }
 
+/// Where the word before a place starts, going past any spaces. A run of other signs counts as one too.
+fn word_before(text: &str, at: usize) -> usize {
+    let text = &text[..at];
+    let end = text.trim_end_matches([' ', '\t', '\u{a0}']).len();
+    // A line break is only taken by itself.
+    let last = text[..end].split_word_bound_indices().next_back();
+    match last {
+        Some((_, "\n" | "\r\n")) if end < at => end,
+        Some((start, word)) if !word.contains(char::is_alphanumeric) && !word.contains('\n') => {
+            text[..start + word.len()].trim_end_matches(|c: char| !c.is_alphanumeric() && !c.is_whitespace()).len()
+        }
+        Some((start, _)) => start,
+        None => 0,
+    }
+}
+
+/// Where the word after a place ends.
+fn word_after(text: &str, at: usize) -> usize {
+    let rest = &text[at..];
+    let start = rest.len() - rest.trim_start_matches([' ', '\t', '\u{a0}']).len();
+    let first = rest[start..].split_word_bounds().next().unwrap_or_default();
+    at + match first {
+        "\n" | "\r\n" if start > 0 => start,
+        word if !word.is_empty() && !word.contains(char::is_alphanumeric) && !word.contains('\n') => {
+            rest.len() - rest[start..].trim_start_matches(|c: char| !c.is_alphanumeric() && !c.is_whitespace()).len()
+        }
+        word => start + word.len(),
+    }
+}
+
 /// What the owner of a field may react to.
 pub enum FieldEvent {
     Changed,
@@ -308,6 +350,28 @@ impl Field {
                 return;
             }
             self.select_to(prev, window, cx)
+        }
+        self.replace_text_in_range(None, "", window, cx)
+    }
+
+    /// Where the word before the cursor starts, or the one after it ends. In a password, that would tell where its words are.
+    fn word_edge(&self, forward: bool) -> usize {
+        let at = self.cursor_offset();
+        match (self.masked, forward) {
+            (true, false) => 0,
+            (true, true) => self.content.len(),
+            (false, false) => word_before(&self.content, at),
+            (false, true) => word_after(&self.content, at),
+        }
+    }
+
+    /// Deletes up to a place, or what is selected.
+    fn erase_to(&mut self, to: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected_range.is_empty() {
+            if self.cursor_offset() == to {
+                return;
+            }
+            self.select_to(to, window, cx)
         }
         self.replace_text_in_range(None, "", window, cx)
     }
@@ -952,6 +1016,13 @@ impl Render for Field {
             .track_focus(&self.focus_handle(cx))
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
+            .on_action(cx.listener(|this, _: &EraseWord, window, cx| this.erase_to(this.word_edge(false), window, cx)))
+            .on_action(cx.listener(|this, _: &DeleteWord, window, cx| this.erase_to(this.word_edge(true), window, cx)))
+            .on_action(cx.listener(|this, _: &EraseRow, window, cx| this.erase_to(this.row_edge(false), window, cx)))
+            .on_action(cx.listener(|this, _: &WordLeft, window, cx| this.move_to(this.word_edge(false), window, cx)))
+            .on_action(cx.listener(|this, _: &WordRight, window, cx| this.move_to(this.word_edge(true), window, cx)))
+            .on_action(cx.listener(|this, _: &SelectWordLeft, window, cx| this.select_to(this.word_edge(false), window, cx)))
+            .on_action(cx.listener(|this, _: &SelectWordRight, window, cx| this.select_to(this.word_edge(true), window, cx)))
             .on_action(cx.listener(Self::left))
             .on_action(cx.listener(Self::right))
             .on_action(cx.listener(Self::select_left))
@@ -999,6 +1070,21 @@ impl Focusable for Field {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn goes_by_words() {
+        let back = |text: &str| text[..word_before(text, text.len())].to_string();
+        assert_eq!([back("page numbers"), back("page numbers  "), back("page"), back("")], ["page ", "page ", "", ""]);
+        assert_eq!([back("don't"), back("f(x) :="), back("a\n"), back("a\n  "), back("gr\u{fc}\u{df} dich")], ["", "f(x) ", "a", "a\n", "gr\u{fc}\u{df} "]);
+        let on = |text: &str, at: usize| word_after(text, at);
+        assert_eq!([on("page numbers", 0), on("page numbers", 4), on("a := b", 1), on("a\nb", 1), on("a  \nb", 1), on("a", 1)], [4, 12, 4, 2, 3, 1]);
+        // Always at the edge of a character.
+        for text in ["\u{1F469}\u{200D}\u{1F4BB} x", "\u{6f22}\u{5b57} \u{e4}", "..\u{e4}.."] {
+            for at in (0..=text.len()).filter(|i| text.is_char_boundary(*i)) {
+                assert!(text.is_char_boundary(word_before(text, at)) && text.is_char_boundary(word_after(text, at)), "{text} {at}");
+            }
+        }
+    }
 
     #[test]
     fn follows_a_guide() {

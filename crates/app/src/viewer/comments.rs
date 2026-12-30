@@ -22,6 +22,7 @@ pub(super) enum Side {
     Bookmarks,
     Comments,
     Attachments,
+    Layers,
 }
 
 /// A comment, and the text on the page that it is about.
@@ -128,6 +129,13 @@ pub(super) fn today() -> (String, String) {
     let [year, month, day, ..] = calendar((time + ahead).max(0) as u64);
     let month = MONTHS.get(month as usize - 1).copied().unwrap_or_default();
     (format!("{day} {month} {year}"), stamp(time, ahead))
+}
+
+/// The date and the time now, as people write them.
+pub(super) fn date_and_time() -> (String, String) {
+    let time = now() as i64;
+    let [_, _, _, hour, minute, _] = calendar((time + author::ahead(time)).max(0) as u64);
+    (today().0, format!("{hour:02}:{minute:02}"))
 }
 
 /// The name that goes with what the user writes.
@@ -754,8 +762,10 @@ impl Viewer {
     pub(super) fn draw_tabs(&self, t: Theme, cx: &mut Context<Self>) -> Div {
         let comments = self.comments.has_any() || self.side == Side::Comments;
         let attachments = !self.attached.list.is_empty();
-        // All four never fit with their names.
-        let tight = comments && attachments || (comments || attachments) && self.sidebar_shown_width() < ROOM;
+        let layers = !self.layers.list.is_empty();
+        // More than three never fit with their names.
+        let more = [comments, attachments, layers].into_iter().filter(|there| *there).count();
+        let tight = more > 1 || more == 1 && self.sidebar_shown_width() < ROOM;
         let side = self.side;
         let tab = |to: Side, icon: &'static str, name: &'static str| {
             div()
@@ -787,6 +797,7 @@ impl Viewer {
             .child(tab(Side::Bookmarks, "bookmark", "Bookmarks"))
             .when(comments, |d| d.child(tab(Side::Comments, "comment", "Comments")))
             .when(attachments, |d| d.child(tab(Side::Attachments, "attachment", "Attachments")))
+            .when(layers, |d| d.child(tab(Side::Layers, "layers", "Layers")))
     }
 
     // Beside what is chosen

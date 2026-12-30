@@ -150,7 +150,7 @@ impl Viewer {
             return CursorStyle::PointingHand;
         }
         let over = self.texts.get(&page).is_some_and(|text| text.is_over(x, y));
-        if over { CursorStyle::IBeam } else { CursorStyle::Crosshair }
+        if over { self.cursor_of_text(page) } else { CursorStyle::Crosshair }
     }
 
     /// The Escape key. Whether there was something to leave.

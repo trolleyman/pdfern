@@ -1,6 +1,7 @@
 //! Changing what a page itself draws: moving, resizing, turning and removing its text, pictures and shapes, and taking them to other pages.
 //! This rewrites only the operators involved, and leaves the rest of the page's content as it is.
 use crate::annotate::{Shape, apply, bounds, compressed};
+use crate::edit_text::direction;
 use crate::interpret::{self, Shown, Step, StepKind};
 use crate::object::{Dict, Object, Stream};
 use crate::{Document, Error, TextChar, page_transform};
@@ -22,19 +23,32 @@ pub enum ItemKind {
 pub struct Item {
     pub kind: ItemKind,
     pub rect: [f32; 4],
-    /// How a picture lies on the page. For text, its rectangle.
+    /// How a picture lies on the page, and text that is neither upright nor turned by quarters. For the rest, its rectangle.
     pub shape: Shape,
+    /// Which way text runs, in degrees clockwise from left to right.
+    pub angle: f32,
     pub text: String,
     /// The operators that draw it, line by line, with where each line is.
     pub lines: Vec<([f32; 4], Vec<usize>)>,
     /// Of a shape: its lines, whether it is filled, and how wide the lines are.
     outline: (Vec<Vec<(f32, f32)>>, bool, f32),
+    /// Of tilted text: how each line lies on the page, as their rectangles cover each other.
+    tilted: Vec<Shape>,
 }
 
 impl Item {
     /// The lines of a shape, and whether it is only an area.
     pub(crate) fn drawn(&self) -> (&[Vec<(f32, f32)>], bool) {
         (&self.outline.0, self.outline.1 && self.outline.2 == 0.0)
+    }
+
+    /// Which line of a text is at a point, or not further away than `reach`.
+    pub(crate) fn line_at(&self, at: (f32, f32), reach: f32) -> Option<usize> {
+        if self.tilted.is_empty() {
+            let (x, y) = at;
+            return self.lines.iter().position(|(r, _)| x >= r[0] - reach && x <= r[2] + reach && y >= r[1] - reach && y <= r[3] + reach);
+        }
+        self.tilted.iter().position(|s| s.is_near(at, reach))
     }
 
     /// Whether it is at a point, or not further away than `reach`.
@@ -45,7 +59,7 @@ impl Item {
         }
         let (lines, filled, width) = &self.outline;
         match self.kind {
-            ItemKind::Text => true,
+            ItemKind::Text => self.shape.is_near((x, y), reach),
             ItemKind::Picture => self.shape.contains((x, y)),
             ItemKind::Shape => {
                 let near = |a: (f32, f32), b: (f32, f32)| {
@@ -85,6 +99,8 @@ pub enum Rework {
 #[derive(Clone)]
 struct Piece {
     turn: u8,
+    /// Its angle if that is no quarter turn. Then `rect` is as if it was turned back around the corner of the page.
+    tilt: f32,
     rect: [f32; 4],
     text: String,
     steps: Vec<usize>,
@@ -112,7 +128,28 @@ fn piece(chars: &[TextChar], step: usize) -> Option<Piece> {
     let first = seen.first()?;
     let rect = seen.iter().map(|c| [c.x, c.y, c.x + c.width, c.y + c.height]).reduce(union)?;
     let text = chars.iter().map(|c| c.text.as_str()).collect();
-    rect.iter().all(|v| v.is_finite()).then_some(Piece { turn: first.turn, rect, text, steps: vec![step] })
+    rect.iter().all(|v| v.is_finite()).then_some(Piece { turn: first.turn, tilt: 0.0, rect, text, steps: vec![step] })
+}
+
+/// The same for text at an angle that is no quarter turn, whose characters have rectangles that are too large.
+fn tilted_piece(chars: &[TextChar], shown: &[Shown], ctm: Transform, tm: Transform, look: &interpret::Look, step: usize) -> Option<Piece> {
+    let ((x, y), unit, size) = direction(ctm, tm, look).filter(|_| !look.font.is_vertical())?;
+    let tilt = y.atan2(x).to_degrees().rem_euclid(360.0);
+    if (tilt - (tilt / 90.0).round() * 90.0).abs() < 0.5 {
+        return None;
+    }
+    let from = apply(Transform::from_rotate(-tilt), apply(ctm.pre_concat(tm), (0.0, 0.0)));
+    let seen = |s: &&Shown| chars.get(s.char).is_some_and(|c| !c.text.trim().is_empty());
+    let ends = shown.iter().filter(seen).map(|s| (s.x * unit, (s.x + s.wide) * unit)).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))?;
+    let rect = [from.0 + ends.0, from.1 - 0.8 * size, from.0 + ends.1, from.1 + 0.2 * size];
+    let text = shown.iter().filter_map(|s| chars.get(s.char)).map(|c| c.text.as_str()).collect();
+    rect.iter().all(|v| v.is_finite()).then_some(Piece { turn: 0, tilt, rect, text, steps: vec![step] })
+}
+
+/// How a rectangle lies on the page that was turned back by an angle.
+fn tilted(rect: [f32; 4], angle: f32) -> Shape {
+    let flat = Shape::new(rect);
+    Shape { center: apply(Transform::from_rotate(angle), flat.center), angle, ..flat }
 }
 
 /// Joins what was drawn in several steps to lines.
@@ -131,6 +168,7 @@ fn lines(pieces: Vec<Piece>) -> Vec<Piece> {
             // Raised and lowered marks are small and close.
             let beside = big.0 - 0.15 * high < center && center < big.1 + 0.15 * high && start < e + 0.4 * high && end > s - 0.4 * high;
             line.turn == piece.turn
+                && (line.tilt - piece.tilt).abs() < 0.5
                 && (on_line || beside)
                 && start < e + 1.2 * high
                 && end > s - 1.2 * high
@@ -165,6 +203,7 @@ fn blocks(lines: Vec<Piece>) -> Vec<Vec<Piece>> {
             let (low, high) = (height.min(b - t), height.max(b - t));
             let shared = end.min(e) - start.max(s);
             last.turn == line.turn
+                && (last.tilt - line.tilt).abs() < 0.5
                 && low > 0.75 * high
                 && top - t > 0.6 * low
                 && top - b < 0.55 * high
@@ -244,8 +283,12 @@ impl Document {
         let mut shapes: Vec<([f32; 4], Item)> = vec![];
         for (i, step) in steps.iter().enumerate() {
             match &step.kind {
-                StepKind::Show { chars: range, mode, .. } => {
-                    let piece = piece(chars.get(range.clone()).unwrap_or_default(), i);
+                StepKind::Show { chars: range, mode, ctm, tm, glyphs, look, .. } => {
+                    let drawn = shown.get(glyphs.clone()).unwrap_or_default();
+                    let tilted = look.as_ref().and_then(|look| tilted_piece(&chars, drawn, *ctm, *tm, look, i));
+                    // What nobody sees goes by where it is on the page.
+                    let tilted = tilted.filter(|_| *mode < 3);
+                    let piece = tilted.or_else(|| piece(chars.get(range.clone()).unwrap_or_default(), i));
                     match mode {
                         // The words of a scan, which go with it.
                         3 => unseen.extend(piece.map(|p| (i, p.rect))),
@@ -264,7 +307,7 @@ impl Document {
                     rects.insert(i, rect);
                     let is_unit = *area == [0.0, 0.0, 1.0, 1.0];
                     let shape = shape_of(*ctm).filter(|_| is_unit).unwrap_or(Shape::new(rect));
-                    list.push(Item { kind: ItemKind::Picture, rect, shape, text: String::new(), lines: vec![(rect, vec![i])], outline: Default::default() });
+                    list.push(Item { kind: ItemKind::Picture, rect, shape, text: String::new(), lines: vec![(rect, vec![i])], outline: Default::default(), angle: 0.0, tilted: vec![] });
                 }
                 StepKind::Paint(Some(drawn)) => {
                     let outer = bounds(drawn.lines.iter().flatten().copied());
@@ -308,7 +351,7 @@ impl Document {
                         continue;
                     }
                     let outline = (drawn.lines.clone(), drawn.filled, drawn.width);
-                    let item = Item { kind: ItemKind::Shape, rect, shape: Shape::new(rect), text: String::new(), lines: vec![(rect, vec![i])], outline };
+                    let item = Item { kind: ItemKind::Shape, rect, shape: Shape::new(rect), text: String::new(), lines: vec![(rect, vec![i])], outline, angle: 0.0, tilted: vec![] };
                     shapes.push((outer, item));
                 }
                 _ => {}
@@ -322,12 +365,18 @@ impl Document {
                 picture.lines[0].1.push(step);
             }
         }
-        rects.extend(pieces.iter().map(|p: &Piece| (p.steps[0], p.rect)));
+        let on_page = |p: &Piece| if p.tilt == 0.0 { p.rect } else { bounds(tilted(p.rect, p.tilt).corners()) };
+        rects.extend(pieces.iter().map(|p: &Piece| (p.steps[0], on_page(p))));
         for block in blocks(lines(pieces)) {
             let Some(rect) = block.iter().map(|l| l.rect).reduce(union) else { continue };
             let text = block.iter().map(|l| l.text.trim()).collect::<Vec<_>>().join("\n");
-            let lines = block.into_iter().map(|l| (l.rect, l.steps)).collect();
-            list.push(Item { kind: ItemKind::Text, rect, shape: Shape::new(rect), text, lines, outline: Default::default() });
+            let (tilt, turn) = (block[0].tilt, block[0].turn);
+            let shape = if tilt == 0.0 { Shape::new(rect) } else { tilted(rect, tilt) };
+            let rect = if tilt == 0.0 { rect } else { bounds(shape.corners()) };
+            let rows = if tilt == 0.0 { vec![] } else { block.iter().map(|l| tilted(l.rect, tilt)).collect() };
+            let lines = block.into_iter().map(|l| (on_page(&l), l.steps)).collect();
+            let angle = if tilt == 0.0 { turn as f32 * 90.0 } else { tilt };
+            list.push(Item { kind: ItemKind::Text, rect, shape, text, lines, outline: Default::default(), angle, tilted: rows });
         }
         list.extend(shapes.into_iter().map(|s| s.1));
         Ok(Items { list, data, steps, rects, shown, chars })
@@ -919,6 +968,37 @@ mod tests {
                 let (steps, rect) = items.follow(&steps(item), &new).unwrap();
                 assert!((near(rect, new.list[i].rect) || item.kind == ItemKind::Shape) && steps == super::tests::steps(&new.list[i]));
             }
+        }
+    }
+
+    #[test]
+    fn text_can_be_turned() {
+        for rotate in [0, 90] {
+            let page = page(rotate);
+            let items = page.items(0).unwrap();
+            let first = &items.list[find(&items, "First")];
+            assert_eq!((first.shape.angle, first.angle), (0.0, if rotate == 90 { 90.0 } else { 0.0 }));
+            let to = Shape { angle: 30.0, ..first.shape };
+            let new = page.rework(0, &items, &steps(first), &Rework::Shape(first.shape, to)).unwrap();
+            let new = Document::open(new.save()).unwrap();
+            let now = new.items(0).unwrap();
+            // It is still one paragraph, and known to be tilted.
+            assert_eq!(now.list.len(), items.list.len());
+            let turned = &now.list[find(&now, "First")];
+            assert_eq!((turned.text.as_str(), turned.lines.len()), (first.text.as_str(), 3));
+            let angle = if rotate == 90 { 120.0 } else { 30.0 };
+            assert!((turned.shape.angle - angle).abs() < 0.1 && (turned.angle - angle).abs() < 0.1, "{}", turned.shape.angle);
+            let (a, b) = (turned.shape.center, to.center);
+            assert!((a.0 - b.0).hypot(a.1 - b.1) < 1.0, "{a:?} {b:?}");
+            // Each of its lines is where it seems to be, although their rectangles overlap.
+            for (i, row) in turned.tilted.iter().enumerate() {
+                assert_eq!(turned.line_at(row.center, 0.0), Some(i));
+            }
+            let corner = turned.rect;
+            assert!(!turned.is_at((corner[0] + 1.0, corner[1] + 1.0), 1.0));
+            // And back.
+            let back = new.rework(0, &now, &steps(turned), &Rework::Shape(to, first.shape)).unwrap().items(0).unwrap();
+            assert!(near(back.list[find(&back, "First")].rect, first.rect), "{rotate}");
         }
     }
 

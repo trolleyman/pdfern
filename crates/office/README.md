@@ -1,6 +1,6 @@
 # pdfrond-office
 
-Turns Word (`.docx`) and PowerPoint (`.pptx`) files into PDFs, for PDFrond. No other program is needed, and it also runs on the web.
+Turns Word (`.docx`), PowerPoint (`.pptx`) and Markdown files into PDFs, for PDFrond. No other program is needed, and it also runs on the web.
 
 The aim is that a document can be read, marked up and signed, not that it looks the same as in Microsoft Office to the last pixel.
 Fonts that the computer lacks are replaced by similar ones.
@@ -18,4 +18,5 @@ Fonts that the computer lacks are replaced by similar ones.
 | `chart.rs` | Charts, from the values that the file keeps next to them |
 | `locked.rs` | Files with a password |
 | `docx.rs` | Word: reads the styles, lists, text, tables and drawings into pieces, and puts these on pages |
+| `markdown.rs` | Markdown, by way of what `docx.rs` reads. Pictures come from beside the file, and are never fetched. |
 | `pptx.rs` | PowerPoint: slides with what they take from their layouts and masters, the text in shapes, and tables |

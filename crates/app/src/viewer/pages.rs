@@ -699,11 +699,12 @@ impl Viewer {
             let mut password = password;
             let mut asks = None;
             while let Some(file) = adding.rest.pop_front() {
-                crate::open::prepare(&file.data).await;
+                let origin = crate::open::Origin::of(&file);
+                crate::open::prepare(&file.data, &origin).await;
                 let with = std::mem::take(&mut password);
                 let tried = !with.is_empty();
                 let work = executor.spawn(async move {
-                    let opened = crate::open::document(file.data.clone(), &with, markup::read_picture).map(|o| o.0);
+                    let opened = crate::open::document(file.data.clone(), &origin, &with, markup::read_picture).map(|o| o.0);
                     (opened, file)
                 });
                 let (opened, file) = work.await;

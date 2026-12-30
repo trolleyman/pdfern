@@ -189,6 +189,13 @@ impl Fonts {
     }
 }
 
+/// Something for the bookmarks: how deep it is, counted from 1, its name among the places, and what it says.
+pub struct Heading {
+    pub level: usize,
+    pub name: String,
+    pub text: String,
+}
+
 /// The PDF that is being made, and the fonts for it.
 pub struct Writer {
     document: krilla::Document,
@@ -196,6 +203,10 @@ pub struct Writer {
     pages: usize,
     /// Where links to names such as `#chapter` lead: the number of the page, counted from 0, and how far down on it.
     pub places: HashMap<String, (usize, f32)>,
+    /// What the bookmarks are to lead to, in order.
+    pub headings: Vec<Heading>,
+    /// What the document is called.
+    pub title: Option<String>,
 }
 
 impl Writer {
@@ -208,7 +219,7 @@ impl Writer {
         }
         let context = FontContext { collection, source_cache: SourceCache::default() };
         let fonts = Fonts { context, layouts: LayoutContext::new(), known: HashMap::new(), extra };
-        Writer { document: krilla::Document::new(), fonts, pages: 0, places: HashMap::new() }
+        Writer { document: krilla::Document::new(), fonts, pages: 0, places: HashMap::new(), headings: vec![], title: None }
     }
 
     /// Whether there is a font of this name, or one with the same widths.
@@ -256,11 +267,42 @@ impl Writer {
         Ok(())
     }
 
-    pub fn finish(self) -> Result<Vec<u8>> {
+    pub fn finish(mut self) -> Result<Vec<u8>> {
         if self.pages == 0 {
             return Err(Error("it has no pages".into()));
         }
+        if let Some(title) = self.title.take() {
+            self.document.set_metadata(krilla::metadata::Metadata::new().title(title));
+        }
+        self.outline();
         self.document.finish().map_err(|_| Error("it could not be made into a PDF".into()))
+    }
+
+    /// Makes bookmarks of the headings.
+    fn outline(&mut self) {
+        use krilla::destination::XyzDestination;
+        use krilla::outline::{Outline, OutlineNode};
+        let mut outline = Outline::new();
+        // Those that more can still go into, each with its level.
+        let mut open: Vec<(usize, OutlineNode)> = vec![];
+        let mut close = |open: &mut Vec<(usize, OutlineNode)>, level: usize| {
+            while open.last().is_some_and(|o| o.0 >= level) {
+                let Some((_, done)) = open.pop() else { break };
+                match open.last_mut() {
+                    Some((_, parent)) => parent.push_child(done),
+                    None => outline.push_child(done),
+                }
+            }
+        };
+        for heading in &self.headings {
+            let Some((page, down)) = self.places.get(&heading.name) else { continue };
+            close(&mut open, heading.level);
+            open.push((heading.level, OutlineNode::new(heading.text.clone(), XyzDestination::new(*page, Point::from_xy(0.0, *down)))));
+        }
+        close(&mut open, 0);
+        if !self.headings.is_empty() {
+            self.document.set_outline(outline);
+        }
     }
 }
 

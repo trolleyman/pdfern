@@ -249,7 +249,7 @@ struct Letter {
 }
 
 /// Which way the text of an operator runs on the displayed page, how long one of its units is, and how high its letters are.
-fn direction(ctm: Transform, tm: Transform, look: &Look) -> Option<((f32, f32), f32, f32)> {
+pub(crate) fn direction(ctm: Transform, tm: Transform, look: &Look) -> Option<((f32, f32), f32, f32)> {
     let t = ctm.pre_concat(tm);
     let (x, y) = (t.sx, t.ky);
     let long = x.hypot(y);
@@ -292,12 +292,12 @@ impl Document {
     fn passage_in(&self, page: usize, items: &Arc<Items>, at: (f32, f32), resources: Dict, mut levels: Vec<Level>) -> Result<Option<Passage>, Error> {
         let holds = |r: &[f32; 4]| at.0 >= r[0] - 1.0 && at.0 <= r[2] + 1.0 && at.1 >= r[1] - 1.0 && at.1 <= r[3] + 1.0;
         let area = |r: [f32; 4]| (r[2] - r[0]) * (r[3] - r[1]);
-        let texts = items.list.iter().filter(|i| i.kind == ItemKind::Text && holds(&i.rect));
+        let texts = items.list.iter().filter(|i| i.kind == ItemKind::Text && i.is_at(at, 1.0));
         // One whose line is there comes before one that is only around.
-        let on_line = |i: &Item| i.lines.iter().any(|l| holds(&l.0));
+        let on_line = |i: &Item| i.line_at(at, 1.0).is_some();
         let nearest = texts.min_by(|a, b| on_line(b).cmp(&on_line(a)).then(area(a.rect).total_cmp(&area(b.rect))));
         if let Some(item) = nearest {
-            let line = item.lines.iter().position(|l| holds(&l.0)).unwrap_or(0);
+            let line = item.line_at(at, 1.0).unwrap_or(0);
             return Passage::new(self, page, items.clone(), item, (line, at), resources, levels).map(Some);
         }
         // Forms, the last one first, as that is on top.
@@ -1409,6 +1409,11 @@ impl Passage {
             out.push(PassageRow { places, top: row.y - 0.85 * row.size, height: 1.1 * row.size });
         }
         out
+    }
+
+    /// Which way it runs, in degrees clockwise from left to right.
+    pub fn angle(&self) -> f32 {
+        self.frame.ky.atan2(self.frame.sx).to_degrees()
     }
 
     pub fn to_page(&self, p: (f32, f32)) -> (f32, f32) {

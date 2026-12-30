@@ -21,8 +21,19 @@ const IMAGE_CACHE: usize = 64 << 20;
 pub struct Cache {
     fonts: RwLock<HashMap<u32, Arc<Font>>>,
     images: RwLock<(usize, HashMap<(u32, u32, u32), Arc<Pixmap>>)>,
-    hidden: OnceLock<HashSet<u32>>,
+    /// The layers that are hidden at the start.
+    hidden: OnceLock<Arc<HashSet<u32>>>,
     glyphs: RwLock<HashMap<GlyphKey, Option<Arc<GlyphBitmap>>>>,
+}
+
+impl Cache {
+    pub(crate) fn hidden_at_first(&self, file: &File) -> Arc<HashSet<u32>> {
+        self.hidden.get_or_init(|| crate::optional::hidden_at_first(file).into()).clone()
+    }
+
+    pub(crate) fn hidden_layers(&self, file: &File) -> Arc<HashSet<u32>> {
+        crate::optional::hidden_now(file, &self.hidden_at_first(file))
+    }
 }
 
 /// The font's number, the glyph, its scaling, and its position within a pixel.
@@ -256,6 +267,8 @@ pub struct Interpreter<'a> {
     /// The forms that are being drawn, by where their content is.
     open_forms: Vec<usize>,
     operators: u64,
+    /// The hidden layers, which stay the same until all is drawn.
+    hidden: OnceLock<Arc<HashSet<u32>>>,
 }
 
 fn matrix(m: &[f64]) -> Transform {
@@ -447,6 +460,7 @@ impl<'a> Interpreter<'a> {
             steps: None,
             shown: vec![],
             along: 0.0,
+            hidden: OnceLock::new(),
             traced_points: 0,
             show: crate::Show::All,
             warnings: BTreeSet::new(),
@@ -554,51 +568,8 @@ impl<'a> Interpreter<'a> {
     // Optional content
 
     fn is_hidden(&self, content: &Object) -> bool {
-        let hidden = self.cache.hidden.get_or_init(|| {
-            let file = self.file;
-            let root = file.get(&file.trailer, "Root");
-            let properties = root.dict().map(|r| file.get(r, "OCProperties")).unwrap_or_default();
-            let Some(properties) = properties.dict() else { return HashSet::new() };
-            let config = file.get(properties, "D");
-            let Some(config) = config.dict() else { return HashSet::new() };
-            let refs = |o: Object| -> Vec<u32> {
-                let refs = o.array().unwrap_or_default().iter();
-                refs.filter_map(|o| if let Object::Ref(n, _) = o { Some(*n) } else { None }).collect()
-            };
-            let mut out: HashSet<u32> = HashSet::new();
-            if file.get(config, "BaseState").name() == Some("OFF") {
-                out.extend(refs(file.get(properties, "OCGs")));
-                refs(file.get(config, "ON")).iter().for_each(|n| {
-                    out.remove(n);
-                });
-            }
-            out.extend(refs(file.get(config, "OFF")));
-            out
-        });
-        if hidden.is_empty() || content.is_null() {
-            return false;
-        }
-        if let Object::Ref(n, _) = content
-            && hidden.contains(n)
-        {
-            return true;
-        }
-        let object = self.file.resolve(content);
-        let Some(dict) = object.dict().filter(|d| d.has("OCGs")) else { return false };
-        let groups = match dict.raw("OCGs") {
-            r @ Object::Ref(..) if self.file.resolve(r).array().is_none() => vec![r.clone()],
-            o => self.file.resolve(o).array().unwrap_or_default().to_vec(),
-        };
-        let mut states = groups.iter().map(|g| matches!(g, Object::Ref(n, _) if hidden.contains(n)));
-        if groups.is_empty() {
-            return false;
-        }
-        match self.file.get(dict, "P").name() {
-            Some("AllOn") => states.any(|h| h),
-            Some("AnyOff") => !states.any(|h| h),
-            Some("AllOff") => !states.all(|h| h),
-            _ => states.all(|h| h),
-        }
+        let hidden = self.hidden.get_or_init(|| self.cache.hidden_layers(self.file));
+        crate::optional::is_hidden(self.file, content, hidden)
     }
 
     // Painting

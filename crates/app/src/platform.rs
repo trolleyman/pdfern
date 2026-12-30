@@ -16,7 +16,7 @@ pub struct Chosen {
 /// What to choose from.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Files {
-    /// PDFs, and pictures and office files to turn into one.
+    /// PDFs, and pictures, office and Markdown files to turn into one.
     Documents,
     Pictures,
     /// With a private key, for signing.
@@ -28,6 +28,8 @@ pub enum Files {
 const PICTURES: [&str; 8] = ["png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff"];
 /// And of office files.
 const OFFICE: [&str; 2] = ["docx", "pptx"];
+/// And of Markdown files, which nothing but their name tells from other text.
+pub const MARKDOWN: [&str; 2] = ["md", "markdown"];
 
 /// Where a document was saved. There is no path on the web.
 pub struct Saved {
@@ -103,8 +105,8 @@ mod desktop {
             };
             let filters = match files {
                 Files::Documents => vec![
-                    OFFICE.iter().fold(
-                        pictures("PDFs, pictures, Word and PowerPoint").mimetype("application/pdf").glob("*.[pP][dD][fF]"),
+                    OFFICE.iter().chain(&MARKDOWN).fold(
+                        pictures("PDFs, pictures, Word, PowerPoint and Markdown").mimetype("application/pdf").glob("*.[pP][dD][fF]"),
                         |f, end| f.glob(&format!("*.{}", any_case(end))),
                     ),
                     FileFilter::new("All files").glob("*"),
@@ -144,7 +146,7 @@ mod desktop {
     #[cfg(target_os = "macos")]
     pub fn choose_some(files: Files, several: bool, _: &Window, cx: &App) -> Task<Result<Vec<Chosen>, SharedString>> {
         let types: Vec<&str> = match files {
-            Files::Documents => PICTURES.into_iter().chain(OFFICE).chain(["pdf"]).collect(),
+            Files::Documents => PICTURES.into_iter().chain(OFFICE).chain(MARKDOWN).chain(["pdf"]).collect(),
             Files::Pictures => PICTURES.to_vec(),
             Files::Certificates => vec!["p12", "pfx"],
             Files::Any => vec![],
@@ -582,7 +584,7 @@ mod web {
         let pictures = PICTURES.map(|p| format!(".{p}")).join(",");
         let accept = match files {
             Files::Pictures => pictures,
-            Files::Documents => format!("application/pdf,.pdf,{},{pictures}", OFFICE.map(|o| format!(".{o}")).join(",")),
+            Files::Documents => format!("application/pdf,.pdf,{},{pictures}", OFFICE.into_iter().chain(MARKDOWN).map(|o| format!(".{o}")).collect::<Vec<_>>().join(",")),
             Files::Certificates => ".p12,.pfx".into(),
             Files::Any => String::new(),
         };

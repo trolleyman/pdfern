@@ -111,6 +111,12 @@ impl Shape {
         x.abs() <= self.size.0 / 2.0 && y.abs() <= self.size.1 / 2.0
     }
 
+    /// Whether a point is on it, or not further away than `reach`.
+    pub(crate) fn is_near(&self, p: (f32, f32), reach: f32) -> bool {
+        let (x, y) = self.to_local(p);
+        x.abs() <= self.size.0 / 2.0 + reach && y.abs() <= self.size.1 / 2.0 + reach
+    }
+
     fn is_valid(&self) -> bool {
         let numbers = [self.center.0, self.center.1, self.angle, self.size.0, self.size.1];
         let [a, b, c, d] = self.crop;
@@ -1441,7 +1447,8 @@ impl Document {
         let Some(page) = self.file.pages.get(index) else { return vec![] };
         let list = self.file.get(&page.dict, "Annots");
         let list = list.array().unwrap_or_default();
-        list.iter().enumerate().filter_map(|(id, a)| self.annotation(page, id, self.file.resolve(a).dict()?)).collect()
+        let shown = |a: &&Dict| !self.is_layer_hidden(a.raw("OC"));
+        list.iter().enumerate().filter_map(|(id, a)| self.annotation(page, id, self.file.resolve(a).dict().filter(shown)?)).collect()
     }
 
     fn annotation(&self, page: &Page, id: usize, a: &Dict) -> Option<Annotation> {
@@ -1820,6 +1827,59 @@ impl Document {
             }
             _ => return Err(Error("it can't be changed like this".into())),
         }
+        edit.put(Some(id), a);
+        Ok(edit.done())
+    }
+
+    /// A version in which highlights and the like turn together with the text below them, as that goes from one shape to another.
+    pub fn turn_marks(&self, page: usize, ids: &[usize], from: &Shape, to: &Shape) -> Result<Document, Error> {
+        let mut edit = Edit::new(self, page)?;
+        let place = |s: &Shape| s.transform().pre_scale(s.size.0, s.size.1);
+        let effect = place(from).invert().map(|back| place(to).pre_concat(back));
+        // As the page itself sees it.
+        let by = effect.and_then(|e| Some(edit.shown.invert()?.pre_concat(e).pre_concat(edit.shown)));
+        let by = by.ok_or(Error("it has no size".into()))?;
+        for id in ids {
+            let Some(mut a) = edit.annotations.get(*id).and_then(|o| self.file.resolve(o).dict().cloned()) else { continue };
+            let corners: Vec<(f32, f32)> = self.file.numbers(a.raw("QuadPoints")).chunks_exact(2).map(|p| apply(by, (p[0] as f32, p[1] as f32))).collect();
+            if corners.is_empty() {
+                continue;
+            }
+            a.0.insert("QuadPoints".into(), numbers(corners.iter().flat_map(|p| [p.0, p.1])));
+            let mut rect = bounds(corners);
+            if let Some((form, fit)) = crate::interpret::look(&self.file, &a) {
+                let own: Option<[f32; 6]> = self.numbers(&form.dict, "Matrix");
+                let own = own.map_or(Transform::identity(), |m| Transform::from_row(m[0], m[1], m[2], m[3], m[4], m[5]));
+                let t = by.pre_concat(fit).pre_concat(own);
+                if let Some([l, b, r, top]) = self.numbers::<4>(&form.dict, "BBox") {
+                    // With the outer edges of that as its rectangle, nothing is stretched.
+                    rect = bounds([(l, b), (r, b), (r, top), (l, top)].map(|p| apply(t, p)));
+                }
+                let mut form = (*form).clone();
+                // Not rounded, as it is for numbers of any size.
+                let matrix: Vec<Object> = [t.sx, t.ky, t.kx, t.sy, t.tx, t.ty].map(|v| Object::Real(v as f64)).to_vec();
+                form.dict.0.insert("Matrix".into(), Object::Array(matrix.into()));
+                let form = edit.add(Object::Stream(form.into()));
+                a.0.insert("AP".into(), Object::Dict(Dict([("N".into(), form)].into_iter().collect()).into()));
+                a.0.remove("AS");
+            }
+            a.0.insert("Rect".into(), numbers(rect));
+            edit.put(Some(*id), a);
+        }
+        Ok(edit.done())
+    }
+
+    /// A version in which a drawing has other lines.
+    pub(crate) fn redraw(&self, page: usize, id: usize, strokes: &[Vec<(f32, f32)>]) -> Result<Document, Error> {
+        let mut edit = Edit::new(self, page)?;
+        let missing = || Error("it is not there any more".into());
+        let object = self.file.resolve(edit.annotations.get(id).ok_or_else(missing)?);
+        let mut a = object.dict().ok_or_else(missing)?.clone();
+        let now = self.annotation(edit.page, id, &a).ok_or_else(missing)?;
+        if !can_draw(strokes, now.width) {
+            return Err(Error("part of it is missing in the file".into()));
+        }
+        edit.drawing(&mut a, strokes, now.width, now.color);
         edit.put(Some(id), a);
         Ok(edit.done())
     }
@@ -2458,6 +2518,22 @@ mod tests {
         assert_eq!(pixel(&page, 60.0, 50.0), [0, 0, 0]);
         let page = page.change_annotation(0, id, Change::Width(20.0)).unwrap();
         assert_eq!((pixel(&page, 60.0, 50.0), pixel(&page, 60.0, 58.0)), ([0, 0, 0], yellow));
+    }
+
+    #[test]
+    fn marks_turn_with_their_text() {
+        for rotate in [0, 90] {
+            let yellow = [255, 255, 0];
+            let mark = New::Mark { mark: Mark::Highlight, parts: &[[20.0, 40.0, 60.0, 50.0]], turn: 0, color: yellow };
+            let (page, id) = blank(rotate).annotate(0, mark).unwrap();
+            let from = Shape::new([20.0, 40.0, 60.0, 50.0]);
+            let new = page.turn_marks(0, &[id], &from, &Shape { angle: 90.0, ..from }).unwrap();
+            let new = Document::open(new.save()).unwrap();
+            assert_eq!(pixel(&new, 40.0, 60.0), yellow, "{rotate}");
+            assert_eq!(pixel(&new, 25.0, 45.0), [255; 3], "{rotate}");
+            let r = new.annotations(0)[id].parts[0];
+            assert!((r[0] - 35.0).abs() < 0.1 && (r[1] - 25.0).abs() < 0.1 && (r[3] - 65.0).abs() < 0.1, "{r:?}");
+        }
     }
 
     #[test]

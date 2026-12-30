@@ -1,9 +1,9 @@
-//! Typing in the text that is part of a page, with the Move tool. A hidden field takes the keys, and the passage lays out the text.
+//! Typing in the text that is part of a page, with the tool for that or a double click with the Move tool. A hidden field takes the keys, and the passage lays out the text.
 //! While somebody types, the app draws that part of the page itself, so that the letters and the cursor are always in the same frame.
-use super::markup::{Kept, Spot, lines};
+use super::markup::{Kept, Spot, Tool, lines};
 use super::*;
 use crate::field::Placed;
-use pdfrond_pdf::{Items, Looks, Passage, Restyle, Rgb};
+use pdfrond_pdf::{Items, Kind, Looks, Passage, Restyle, Rgb};
 use std::ops::Range;
 use std::time::Duration;
 
@@ -157,8 +157,31 @@ impl Viewer {
         Some((point(px(x * self.zoom), px((y - first.top) * self.zoom)), on))
     }
 
-    pub(super) fn is_mouse_over_text(&self) -> bool {
-        self.mouse_over_text().is_some_and(|m| m.1)
+    /// The cursor over the text that is being typed in.
+    pub(super) fn cursor_while_typing(&self) -> Option<CursorStyle> {
+        let angle = self.typed.now.as_ref()?.passage.angle();
+        self.mouse_over_text().filter(|m| m.1).map(|_| text_cursor(angle))
+    }
+
+    pub(super) fn is_editing_text(&self) -> bool {
+        self.markup.tool() == Some(Tool::Edit)
+    }
+
+    /// Takes the tool for it, if that is not in use already.
+    pub(super) fn start_editing_text(&mut self, cx: &mut Context<Self>) {
+        if !self.is_editing_text() {
+            self.pick(Some(Tool::Edit), cx);
+        }
+    }
+
+    /// The cursor of that tool.
+    pub(super) fn edit_cursor(&mut self) -> CursorStyle {
+        if let Some(cursor) = self.cursor_while_typing() {
+            return cursor;
+        }
+        let (page, x, y) = self.point_on_page(self.mouse);
+        let added = self.annotations(page).iter().rev().find(|a| a.kind == Kind::Text && !a.locked && a.contains((x, y))).map(|a| a.shape.angle);
+        added.or_else(|| self.text_angle_at(page, (x, y))).map_or(CursorStyle::Arrow, text_cursor)
     }
 
     /// A press while text is being edited: it moves the cursor, or ends the editing. Whether it was for that.
@@ -167,6 +190,10 @@ impl Viewer {
         if !on {
             self.finish_text(cx);
             self.focus.focus(window, cx);
+            if self.is_editing_text() {
+                // It may be on other text, which is next.
+                return false;
+            }
             // The second press of a double click begins to edit something else.
             return e.click_count == 1;
         }
@@ -340,6 +367,12 @@ impl Viewer {
         self.restyle_text(|now| if bold { Restyle::Bold(!now.bold) } else { Restyle::Italic(!now.italic) }, cx)
     }
 
+    fn step_text_size(&mut self, by: f32, cx: &mut Context<Self>) {
+        // Whole numbers, whatever it was.
+        let next = move |now: f32| if by > 0.0 { (now + 1.01).floor() } else { (now - 1.01).ceil() }.clamp(1.0, 400.0);
+        self.restyle_text(|now| Restyle::Size(next(now.size)), cx);
+    }
+
     /// Beside the selected text: how it looks.
     pub(super) fn text_card(&mut self, t: Theme, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let part = self.selection_in_text(cx);
@@ -378,13 +411,7 @@ impl Viewer {
                 .child(label)
                 .tooltip(crate::style::tip(tip.into()))
         };
-        let step = |by: f32| {
-            cx.listener(move |this, _: &ClickEvent, _, cx| {
-                // Whole numbers, whatever it was.
-                let next = move |now: f32| if by > 0.0 { (now + 1.01).floor() } else { (now - 1.01).ceil() }.clamp(1.0, 400.0);
-                this.restyle_text(|now| Restyle::Size(next(now.size)), cx);
-            })
-        };
+        let step = |by: f32| cx.listener(move |this, _: &ClickEvent, _, cx| this.step_text_size(by, cx));
         let size = format!("{}", (now.size * 10.0).round() / 10.0);
         let colors = COLORS.into_iter().enumerate().map(|(i, c)| {
             div()
@@ -415,9 +442,22 @@ impl Viewer {
                 this.toggle_text_face(false, cx);
             })))
             .child(line())
-            .child(icon_button("minus", "Smaller text", Look::Normal, t).on_click(step(-1.0)))
-            .child(div().w(px(36.0)).text_center().child(size))
-            .child(icon_button("plus", "Larger text", Look::Normal, t).on_click(step(1.0)))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.0))
+                    .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
+                        cx.stop_propagation();
+                        let by = this.markup.wheel.turned(e);
+                        if by != 0.0 {
+                            this.step_text_size(by, cx);
+                        }
+                    }))
+                    .child(icon_button("minus", "Smaller text", Look::Normal, t).on_click(step(-1.0)))
+                    .child(div().w(px(36.0)).text_center().child(size))
+                    .child(icon_button("plus", "Larger text", Look::Normal, t).on_click(step(1.0))),
+            )
             .child(line())
             .child(div().flex().items_center().gap(px(5.0)).px(px(4.0)).children(colors)),
         )
