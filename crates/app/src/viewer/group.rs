@@ -434,6 +434,36 @@ impl Viewer {
         true
     }
 
+    /// Makes each stroke of a drawing one of its own, and chooses all of them.
+    pub(super) fn split_drawing(&mut self, page: usize, id: usize, cx: &mut Context<Self>) {
+        let Some(document) = self.document.clone() else { return };
+        match document.split_drawing(page, id) {
+            Ok((new, ids)) => {
+                self.edit(new, "split drawing", cx);
+                self.markup.take_chosen();
+                self.group.clear();
+                self.group.marks = ids.into_iter().map(|id| (page, id)).collect();
+            }
+            Err(e) => self.say(format!("Could not split this: {}", e.0), cx),
+        }
+        cx.notify();
+    }
+
+    fn join_drawings(&mut self, cx: &mut Context<Self>) {
+        let Some(document) = self.document.clone() else { return };
+        let Some(page) = self.group.marks.first().map(|m| m.0) else { return };
+        let ids: Vec<usize> = self.group.marks.iter().map(|m| m.1).collect();
+        match document.join_drawings(page, &ids) {
+            Ok((new, id)) => {
+                self.edit(new, "join drawings", cx);
+                self.group.clear();
+                self.markup.choose((page, id));
+            }
+            Err(e) => self.say(format!("Could not join these: {}", e.0), cx),
+        }
+        cx.notify();
+    }
+
     /// The bar for several things: how many there are, their colour, and deleting them.
     pub(super) fn group_card(&mut self, t: Theme, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         if self.group.is_empty() || self.group.moved.is_some() {
@@ -446,7 +476,9 @@ impl Viewer {
         let (from, to) = (self.on_view(page, (all[0], all[1])), self.on_view(page, (all[2], all[3])));
         let count = div().px_2().text_color(t.faint).whitespace_nowrap().child(format!("{} selected", self.group.count()));
         let colors = self.group_color().map(|now| self.group_colors(now, to.1 + 54.0 > self.view.1 / 2.0, t, cx));
-        let wide = 120.0 + if colors.is_some() { 230.0 } else { 0.0 };
+        let joins = self.group.items.is_empty() && self.group.marks.iter().all(|m| m.0 == page) && Document::can_join(&marks);
+        let join = joins.then(|| icon_button("join", "Join into one drawing", Look::Normal, t).on_click(cx.listener(|this, _, _, cx| this.join_drawings(cx))));
+        let wide = 120.0 + if joins { 32.0 } else { 0.0 } + if colors.is_some() { 230.0 } else { 0.0 };
         let left = ((from.0 + to.0 - wide) / 2.0).min(self.view.0 - SCROLLBAR - 8.0 - wide).max(8.0);
         let top = if to.1 + 54.0 < self.view.1 - 64.0 { to.1 + 12.0 } else { (from.1 - 54.0).max(8.0) };
         let delete = icon_button("delete", "Delete (Del)", Look::Normal, t).on_click(cx.listener(|this, _, _, cx| {
@@ -455,6 +487,6 @@ impl Viewer {
         let card = div().id("group-card").absolute().left(px(left)).top(px(top)).p(px(4.0)).flex().items_center().rounded(px(10.0));
         let card = card.bg(t.panel).border_1().border_color(t.line).shadow_lg().occlude();
         let card = card.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        Some(card.child(count).children(colors).child(delete))
+        Some(card.child(count).children(colors).children(join).child(delete))
     }
 }

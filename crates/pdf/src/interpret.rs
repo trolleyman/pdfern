@@ -251,6 +251,8 @@ pub struct Interpreter<'a> {
     pub record: Option<Box<Record>>,
     /// The operators of the page itself, if they are wanted.
     pub steps: Option<Vec<Step>>,
+    /// Whether headers, footers and watermarks count among these.
+    pub with_running: bool,
     /// The glyphs of these operators.
     pub shown: Vec<Shown>,
     /// How far the text of the last operator has come.
@@ -511,6 +513,7 @@ impl<'a> Interpreter<'a> {
             text: None,
             record: None,
             steps: None,
+            with_running: false,
             shown: vec![],
             along: 0.0,
             hidden: OnceLock::new(),
@@ -1206,8 +1209,11 @@ impl<'a> Interpreter<'a> {
                 let b = bounds(em, [0.0, -200.0, w, 800.0]);
                 // Along the line of an upright character, or down from one of vertical text.
                 let turn = (em.ky.atan2(em.sx) / std::f32::consts::FRAC_PI_2).round().rem_euclid(4.0) as u8;
+                let angle = em.ky.atan2(em.sx).to_degrees();
+                let is_slanted = (angle - (angle / 90.0).round() * 90.0).abs() > 0.5;
+                let slant = is_slanted.then(|| (bounds(Transform::from_rotate(-angle).pre_concat(em), [0.0, -200.0, w, 800.0]), angle));
                 if let Some(out) = &mut self.text {
-                    out.push(TextChar { text, x: b[0], y: b[1], width: b[2] - b[0], height: b[3] - b[1], turn });
+                    out.push(TextChar { text, x: b[0], y: b[1], width: b[2] - b[0], height: b[3] - b[1], turn, slant });
                 }
             }
             if self.record.is_some() && !hidden {
@@ -1789,7 +1795,7 @@ impl<'a> Interpreter<'a> {
             b"Do" => {
                 let object = self.file.resolve(&named("XObject", operands));
                 let Some(stream) = object.stream() else { return StepKind::Other };
-                if self.is_hidden(stream.dict.raw("OC")) || crate::running::is_running(self.file, &stream.dict) {
+                if self.is_hidden(stream.dict.raw("OC")) || !self.with_running && crate::running::is_running(self.file, &stream.dict) {
                     return StepKind::Other;
                 }
                 if self.file.get(&stream.dict, "Subtype").name() != Some("Form") {

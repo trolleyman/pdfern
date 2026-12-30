@@ -162,7 +162,7 @@ impl Viewer {
             let grown = |a: usize| (now.rect[a + 2] - now.rect[a]) / (was[a + 2] - was[a]).max(0.01);
             let grown = (grown(0), grown(1));
             // Much larger, it would only be a blur, so it is drawn again on the way.
-            if !still && only_grew(&float.shown, &now) && grown.0.max(grown.1) < MOST_GROWN {
+            if !still && !float.cut && only_grew(&float.shown, &now) && grown.0.max(grown.1) < MOST_GROWN {
                 float.grown = grown;
                 float.by = (now.rect[0] - was[0], now.rect[1] - was[1]);
                 float.version = version;

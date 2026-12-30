@@ -52,8 +52,9 @@ pub(super) fn menus(about: About) -> Menus {
         None,
         e("save", "Save", Changes, Save),
         e("save-as", "Save as...", Document, SaveAs),
-        e("save-as", "Save without annotations...", Document, SaveClean),
-        e("save-as", "Save as Word document...", Document, SaveWord),
+        None,
+        e("save-clean", "Save without annotations...", Document, SaveClean),
+        e("save-word", "Save as Word document...", Document, SaveWord),
         e("picture", if about.single { "Save as image..." } else { "Save as images..." }, Document, SaveImages),
         None,
         e("print", "Print...", Document, Print),
@@ -61,6 +62,18 @@ pub(super) fn menus(about: About) -> Menus {
     if !cfg!(target_family = "wasm") {
         file.insert(1, e("page-add", "New tab", Nothing, NewTab));
         file.insert(4, e("open", "Reopen closed tab", Nothing, ReopenTab));
+    }
+    // A browser has no place to save to. All it can do is download.
+    if cfg!(target_family = "wasm") {
+        let images = if about.single { "Download as image..." } else { "Download as images..." };
+        let downloads = [
+            e("download", "Download", Document, Save),
+            None,
+            e("save-clean", "Download without annotations", Document, SaveClean),
+            e("save-word", "Download as Word document", Document, SaveWord),
+            e("picture", images, Document, SaveImages),
+        ];
+        file.splice(4..10, downloads);
     }
     let mut edit = vec![
         e("undo", "Undo", Undo, super::Undo),
@@ -120,11 +133,11 @@ pub(super) fn menus(about: About) -> Menus {
         e("highlight", "Highlight", Document, Highlight),
         e("underline", "Underline", Document, Underline),
         // On macOS, a key without Cmd in the menu bar would be taken from whoever types it.
-        if cfg!(target_os = "macos") { e("text", "Add text box", Document, AddTextBox) } else { e("text", "Add text box", Document, TextBox) },
+        if cfg!(target_os = "macos") { e("text", "Text box", Document, AddTextBox) } else { e("text", "Text box", Document, TextBox) },
         e("edit-text", "Edit text", Document, super::EditText),
         e("link", "Links", Document, AddLink),
-        e("sign", "Add signature...", Document, AddSignature),
-        e("stamp", "Add stamp...", Document, AddStamp),
+        e("sign", "Signature...", Document, AddSignature),
+        e("stamp", "Stamp...", Document, AddStamp),
         e("certificate", "Sign with certificate...", Document, SignWithCertificate),
         None,
         e("rotate", "Rotate page right", Document, RotateRight),

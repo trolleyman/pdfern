@@ -63,7 +63,7 @@ pub use links::{Bookmark, Link, Target, typed_address};
 pub use optional::Layer;
 pub use outline::{BookmarkPlace, NewBookmark};
 pub use redact::Redacted;
-pub use running::{Facts, HeaderFooter, Running, Stamp, Watermark};
+pub use running::{Extra, Facts, HeaderFooter, Running, Stamp, Watermark};
 pub use shrink::{Level, Shrinker};
 pub use sign::{NewSignature, Signature, SignatureMark};
 pub use words::PageText;
@@ -113,6 +113,8 @@ pub struct TextChar {
     pub height: f32,
     /// Which way it runs, in quarter turns clockwise from left to right.
     pub turn: u8,
+    /// For any other angle: its rectangle when the page is turned back by that around its corner, and the angle in degrees clockwise.
+    pub slant: Option<([f32; 4], f32)>,
 }
 
 /// What to render of a page. The numbers are the ids of annotations.

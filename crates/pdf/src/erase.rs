@@ -199,4 +199,21 @@ mod tests {
         assert_eq!(touched((0.0, 0.0), (10.0, 0.0), (5.0, 0.0), (5.0, 0.0), 1.0), Some((0.4, 0.6)));
         assert!(touched((0.0, 0.0), (10.0, 0.0), (5.0, 3.0), (20.0, 3.0), 2.0).is_none());
     }
+
+    #[test]
+    fn strokes_apart_and_together() {
+        let blank = Document::blank(200.0, 200.0).unwrap();
+        let strokes = [vec![(20.0, 20.0), (80.0, 20.0)], vec![(20.0, 60.0), (80.0, 60.0)], vec![(20.0, 90.0), (80.0, 95.0)]];
+        let (old, id) = blank.annotate(0, New::Drawing { strokes: &strokes, width: 4.0, color: [200, 0, 0] }).unwrap();
+        let (apart, ids) = old.split_drawing(0, id).unwrap();
+        let all = apart.annotations(0);
+        assert!(ids.len() == 3 && all.len() == 3 && all.iter().all(|a| a.strokes.len() == 1 && a.width == 4.0 && a.color == [200, 0, 0]));
+        assert_eq!(apart.render(0, 1.0).unwrap().rgba, old.render(0, 1.0).unwrap().rgba);
+        let (one, id) = apart.join_drawings(0, &ids).unwrap();
+        let all = one.annotations(0);
+        assert!(all.len() == 1 && all[0].id == id && all[0].strokes.len() == 3);
+        assert_eq!(one.render(0, 1.0).unwrap().rgba, old.render(0, 1.0).unwrap().rgba);
+        let thick = apart.change_annotation(0, ids[1], crate::Change::Width(8.0)).unwrap();
+        assert!(thick.join_drawings(0, &ids).is_err());
+    }
 }

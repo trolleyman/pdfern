@@ -924,7 +924,7 @@ impl Viewer {
                 let (id, text) = (a.id, a.text.clone());
                 let own = !a.fixed && a.author == me;
                 let head = div().h(px(22.0)).flex().items_center().child(who(&a.author, a.date, t)).when(own && changing != Some(id), |d| {
-                    d.child(small(("change-answer", id), "pen", "Change", false, t).on_click(cx.listener(move |this, _, window, cx| {
+                    d.child(small(("change-answer", id), "edit", "Edit", false, t).on_click(cx.listener(move |this, _, window, cx| {
                         this.change_own_answer(id, text.clone(), window, cx);
                     })))
                     .child(small(("delete-answer", id), "delete", "Delete", false, t).on_click(cx.listener(move |this, _, window, cx| {

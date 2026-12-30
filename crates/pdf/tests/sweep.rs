@@ -144,7 +144,7 @@ fn smaller_everywhere() {
 fn running_everywhere() {
     let facts = Facts { date: "29 December 2026", file: "a.pdf", time: "D:20261229120000Z" };
     let texts = ["Quarterly", "", "", "", "{page} of {pages}", ""].map(str::to_string);
-    let lines = HeaderFooter { texts, size: 9.0, margin: 10.0, color: [255, 0, 0], pages: None, skip_first: false, start: 1 };
+    let lines = HeaderFooter { texts, size: 9.0, margin: 10.0, color: [255, 0, 0], pages: None, skip_first: false, start: 1, extras: vec![] };
     let stamp = Stamp::Text("DRAFT".into());
     let mark = Watermark { stamp, size: 0.7, angle: 45.0, opacity: 0.4, color: [0, 0, 255], under: false, pages: None };
     sweep(|name, document| {

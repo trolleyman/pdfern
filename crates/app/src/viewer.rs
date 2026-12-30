@@ -323,6 +323,8 @@ enum Drag {
     Bookmark(u32, Point<Pixels>),
     /// Moving the frame for cropping, on this page.
     Crop(usize),
+    /// Moving something of the header or footer, on this page.
+    Extra(usize),
 }
 
 /// How far the sidebar is out, from 0 to 1.
@@ -1747,6 +1749,7 @@ impl Viewer {
         self.aimed = self.point_on_page(e.position).0;
         if self.beside.is_some() {
             self.beside_down(cx);
+            self.lines_down(e, window, cx);
             return cx.notify();
         }
         if !self.markup_down(e, window, cx) {
@@ -1757,6 +1760,10 @@ impl Viewer {
             let Some(text) = self.texts.get(&page) else { return };
             let position = (page, text.position(x, y));
             let over = text.is_over(x, y);
+            if e.click_count == 2 && self.markup.tool.is_none() && self.running_at(page, (x, y), window, cx) {
+                window.prevent_default();
+                return cx.notify();
+            }
             let (unit, from) = match (e.click_count, self.selection) {
                 (2, _) if over => (Unit::Word, None),
                 (3.., _) if over => (Unit::Line, None),
@@ -1784,6 +1791,7 @@ impl Viewer {
         match self.drag {
             Some(Drag::Markup) => self.markup_move(window, cx),
             Some(Drag::Crop(page)) => self.drag_crop(page, cx),
+            Some(Drag::Extra(page)) => self.drag_extra(page, cx),
             Some(_) => {
                 if let Some((_, start)) = &self.pressed_link {
                     // A slight movement still counts as a click.
@@ -1798,7 +1806,7 @@ impl Viewer {
                 cx.notify();
             }
             None if self.beside.is_some() => {
-                let cursor = self.crop_cursor(cx);
+                let cursor = self.crop_cursor(cx).or_else(|| self.lines_cursor(cx));
                 if cursor != self.cursor {
                     self.cursor = cursor;
                     cx.notify();
@@ -1811,7 +1819,8 @@ impl Viewer {
                 let over = inside && self.texts.get(&page).is_some_and(|t| t.is_over(x, y));
                 let link = if inside && self.markup.tool.is_none() { self.link_at(e.position).cloned() } else { None };
                 let cursor = if inside { self.markup_cursor() } else { None };
-                if self.is_arranging() || self.is_erasing() || self.is_editing_text() || self.is_linking() {
+                let knob = inside && self.is_at_knob();
+                if knob || self.is_arranging() || self.is_erasing() || self.is_editing_text() || self.is_linking() {
                     // For the outline of what is under the mouse, or of the eraser.
                     cx.notify();
                 }
@@ -1990,7 +1999,7 @@ impl Viewer {
                 let most = (*THUMB_COLUMNS.end() - 1) as f32;
                 self.set_thumb_columns((part * most).round() as usize + 1);
             }
-            Some(Drag::Markup | Drag::Crop(_)) | None => {}
+            Some(Drag::Markup | Drag::Crop(_) | Drag::Extra(_)) | None => {}
         }
     }
 
@@ -2076,7 +2085,11 @@ impl Viewer {
 
     /// Whether a movement of the wheel is one of the steps that are smoothed.
     fn is_step(e: &ScrollEvent, cx: &App) -> bool {
-        matches!(e.delta, ScrollDelta::Lines(_)) && Settings::of(cx).smooth == Smooth::On
+        #[cfg(target_family = "wasm")]
+        let steps = platform::wheel_steps();
+        #[cfg(not(target_family = "wasm"))]
+        let steps = false;
+        (steps || matches!(e.delta, ScrollDelta::Lines(_))) && Settings::of(cx).smooth == Smooth::On
     }
 
     /// Scrolls while text is being dragged past the top or bottom.
@@ -2615,12 +2628,19 @@ impl Viewer {
         };
         let mut marks = vec![];
         if let Some(text) = self.texts.get(&page) {
+            let shown = |part: Range<usize>, color: u32| -> Vec<AnyElement> {
+                if !text.is_slanted() {
+                    return text.rects(part).into_iter().map(|r| rect(r, color).into_any_element()).collect();
+                }
+                let quads = text.quads(part).into_iter().map(|[tl, tr, bl, br]| [tl, tr, br, bl].map(|p| (p.0 * zoom, p.1 * zoom)));
+                vec![markup::areas(quads.collect(), rgba(color).into())]
+            };
             for (i, hit) in self.search.hits.get(&page).into_iter().flatten().enumerate() {
                 let color = if self.search.current == Some((page, i)) { 0xff8c0080 } else { 0xffd60060 };
-                marks.extend(text.rects(hit.clone()).into_iter().map(|r| rect(r, color)));
+                marks.extend(shown(hit.clone(), color));
             }
             let selected = self.selected_on(page, text.len());
-            marks.extend(text.rects(selected).into_iter().map(|r| rect(r, 0x2a7fff50)));
+            marks.extend(shown(selected, 0x2a7fff50));
         }
         let (clock, pixels) = (self.clock, self.pixels);
         let bitmap = |b: &mut Bitmap| {
@@ -2846,19 +2866,21 @@ impl Viewer {
         let dot = self.tab_bar.is_none().then(|| div().px_1().text_color(t.faint).child("\u{b7}"));
         let row = div().flex().items_center().min_w_0().children(dot);
         if self.titling {
-            // In place, as wide as what is typed, which the hidden text sees to.
+            // In place, as wide as what is typed, which the hidden text sees to. Nothing beside it moves when the typing begins.
             let text = SharedString::from(self.title_field.read(cx).text().to_string());
+            let text = if text.is_empty() { "Untitled".into() } else { text };
             let field = div()
                 .id("title-field")
                 .relative()
                 .px_1()
-                .min_w(px(48.0))
+                .min_w_0()
                 .rounded(px(4.0))
                 .bg(t.hover)
                 .cursor(CursorStyle::IBeam)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(div().pr(px(2.0)).opacity(0.0).truncate().child(text))
-                .child(div().absolute().top_0().bottom_0().left_1().right_1().child(self.title_field.clone()));
+                .child(div().opacity(0.0).truncate().child(text))
+                .child(div().absolute().top_0().bottom_0()// With room for the cursor after the last letter.
+                    .left_1().right(px(1.0)).child(self.title_field.clone()));
             return Some(row.child(field));
         }
         let shown = div()
@@ -2938,7 +2960,10 @@ impl Viewer {
                             .on_click(cx.listener(|this, _, window, cx| this.choose(window, cx))),
                     ))
                     .child(
-                        icon_button("save", "Save (Ctrl+S)", able(self.can_save(cx)), t)
+                        {
+                            let (icon, tip) = if cfg!(target_family = "wasm") { ("download", "Download (Ctrl+S)") } else { ("save", "Save (Ctrl+S)") };
+                            icon_button(icon, tip, able(self.can_save(cx)), t)
+                        }
                             .on_click(cx.listener(|this, _, window, cx| this.save(false, None, window, cx))),
                     )
                     .when(!small && self.tab_bar.is_none(), |d| d.child(self.file_name(!wide || self.document.is_none())))
@@ -2962,13 +2987,25 @@ impl Viewer {
                     .when(!small, |d| d
                         .child(between())
                         .child(
-                            icon_button("minus", "Zoom out (Ctrl+-)", look(false), t)
-                                .on_click(cx.listener(|this, _, _, cx| this.zoom_step(false, cx))),
-                        )
-                        .child(self.zoom_button(t, cx))
-                        .child(
-                            icon_button("plus", "Zoom in (Ctrl+=)", look(false), t)
-                                .on_click(cx.listener(|this, _, _, cx| this.zoom_step(true, cx))),
+                            group()
+                                .flex_none()
+                                // As over the other numbers, the wheel changes it.
+                                .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    let by = this.markup.wheel.turned(e);
+                                    if by != 0.0 {
+                                        this.zoom_step(by > 0.0, cx);
+                                    }
+                                }))
+                                .child(
+                                    icon_button("minus", "Zoom out (Ctrl+-)", look(false), t)
+                                        .on_click(cx.listener(|this, _, _, cx| this.zoom_step(false, cx))),
+                                )
+                                .child(self.zoom_button(t, cx))
+                                .child(
+                                    icon_button("plus", "Zoom in (Ctrl+=)", look(false), t)
+                                        .on_click(cx.listener(|this, _, _, cx| this.zoom_step(true, cx))),
+                                ),
                         )
                         .child(between())
                         .child(match self.fit {
@@ -3326,6 +3363,7 @@ impl Viewer {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .justify_end()
                     .gap_2()
                     .child(
@@ -3459,7 +3497,7 @@ impl Viewer {
         // Where a link leads, as in browsers.
         let address = self.over_link.as_ref().and_then(|l| match &l.target {
             Target::Address(address) => Some(address.clone()),
-            Target::Page(..) => None,
+            Target::Page(page, ..) => Some(format!("Page {}", page + 1).into()),
         });
         let address = address.map(|address| {
             div()
@@ -3480,9 +3518,11 @@ impl Viewer {
         });
         // The search field is not inside the pages, whose keys would get in the way of typing.
         // The same goes for text on a page.
+        let lines = self.draw_lines(t, cx);
         let typing = self.draw_typing(t, cx).or_else(|| self.draw_text_field());
         let form_menu = self.draw_form_menu(t, cx);
         let card = self.card(t, cx).or_else(|| self.text_card(t, cx)).or_else(|| self.arrange_card(t, cx)).or_else(|| self.group_card(t, cx));
+        let turning = self.draw_turning(t);
         let tools = (self.markup.open && self.document.is_some() && self.beside.is_none()).then(|| self.tools(t, cx));
         div()
             .relative()
@@ -3492,9 +3532,11 @@ impl Viewer {
             .overflow_hidden()
             .child(pages)
             .children(address)
+            .children(lines)
             .children(typing)
             .children(form_menu)
             .children(card)
+            .children(turning)
             .children(tools)
             .when(self.search.open, |d| d.child(self.search_panel(t, cx)))
     }
@@ -3563,7 +3605,6 @@ impl Render for Viewer {
         }
         self.update_float(window);
         self.update_text(cx);
-        self.note_line(window, cx);
         self.show_beside(cx);
         // Not at every size on the way to another one.
         if self.slide.open == self.slide.goal {

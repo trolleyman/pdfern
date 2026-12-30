@@ -224,6 +224,7 @@ impl Viewer {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .justify_end()
                     .gap_2()
                     .child(text_button("size-cancel", "Cancel", false, t).on_click(cx.listener(|this, _, window, cx| {

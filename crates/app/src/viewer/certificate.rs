@@ -346,6 +346,7 @@ impl Viewer {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .justify_end()
                     .gap_2()
                     .child(

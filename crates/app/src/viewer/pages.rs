@@ -846,7 +846,12 @@ impl Viewer {
             div().h(px(1.0)).mx_2().my(px(4.0)).flex_none().bg(t.line).into_any_element()
         };
         let delete = if many { format!("Delete {} pages", pages.len()) } else { "Delete page".into() };
-        let export = if many { "Save as images..." } else { "Save as image..." };
+        let export = match (cfg!(target_family = "wasm"), many) {
+            (false, true) => "Save as images...",
+            (false, false) => "Save as image...",
+            (true, true) => "Download as images...",
+            (true, false) => "Download as image...",
+        };
         let rows = vec![
             row("copy-pages", "copy", "Copy", true, Box::new(|this, _, cx| {
                 this.copy_pages(cx);

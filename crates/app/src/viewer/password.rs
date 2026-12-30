@@ -172,6 +172,9 @@ impl Viewer {
                     .pt_1()
                     .flex()
                     .gap_2()
+                    // Where there is no room, they go on below.
+                    .flex_wrap()
+                    .justify_end()
                     .when(has_one, |d| {
                         d.child(text_button("password-remove", "Remove password", false, t).on_click(cx.listener(|this, _, window, cx| {
                             this.remove_password(window, cx);

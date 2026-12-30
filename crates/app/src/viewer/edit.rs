@@ -89,7 +89,8 @@ impl Viewer {
 
     /// Whether there is something to save: changes, or a picture that is not a PDF yet.
     pub(super) fn can_save(&self, cx: &App) -> bool {
-        self.is_modified(cx) || self.versions.picture.is_some()
+        // In a browser it is a download, which is of use at any time.
+        self.is_modified(cx) || self.versions.picture.is_some() || cfg!(target_family = "wasm") && self.document.is_some()
     }
 
     pub(super) fn can_undo(&self) -> bool {
@@ -103,7 +104,7 @@ impl Viewer {
     /// What undoing takes back, and what redoing does again. Empty if there is nothing or it has no name.
     pub(super) fn steps(&self) -> [SharedString; 2] {
         [(&self.versions.undo, false), (&self.versions.redo, true)].map(|(steps, redo)| {
-            if self.can_step(redo) { "typing".into() } else { steps.last().map(|s| s.1.clone()).unwrap_or_default() }
+            if self.can_step(redo) { if self.can_step_strokes(redo) { "draw".into() } else { "typing".into() } } else { steps.last().map(|s| s.1.clone()).unwrap_or_default() }
         })
     }
 
@@ -370,12 +371,14 @@ impl Viewer {
         self.bookmarks = new.bookmarks();
         self.popup = None;
 
+        let sizes = self.sizes.clone();
         self.lay_out(&new);
         if !tops.is_empty() {
             self.glide_from(&tops, &came);
         }
         let page = page.min(self.sizes.len() - 1);
-        if let Some(fit) = self.fit {
+        // Pages that stay as large as they were keep the zoom, which can be from another page.
+        if let Some(fit) = self.fit.filter(|_| self.sizes != sizes) {
             self.zoom = self.fit_zoom(fit, page);
         }
         self.scroll_to(self.scroll.0, self.top(page) + above.min(self.sizes[page].1) * self.zoom);
@@ -569,20 +572,23 @@ impl Viewer {
 
     pub(super) fn save_panel(&self, t: Theme, cx: &mut Context<Self>) -> Div {
         let panel = Self::panel(t)
-            .child(Self::panel_title("Save changes?"))
+            .child(Self::panel_title(if cfg!(target_family = "wasm") { "Download changes?" } else { "Save changes?" }))
             .child(div().text_color(t.faint).child(format!("{} has unsaved changes.", self.name)))
             .child(
                 div()
                     .pt_1()
                     .flex()
                     .gap_2()
+                    // Where there is no room, they go on below.
+                    .flex_wrap()
+                    .justify_end()
                     .child(
                         text_button("discard", "Don't save", false, t)
                             .on_click(cx.listener(|this, _, window, cx| this.answer_discard(window, cx))),
                     )
                     .child(div().flex_1())
                     .child(text_button("keep-editing", "Cancel", false, t).on_click(cx.listener(|this, _, _, cx| this.answer_cancel(cx))))
-                    .child(text_button("save", "Save", true, t).on_click(cx.listener(|this, _, window, cx| this.answer_save(window, cx)))),
+                    .child(text_button("save", if cfg!(target_family = "wasm") { "Download" } else { "Save" }, true, t).on_click(cx.listener(|this, _, window, cx| this.answer_save(window, cx)))),
             );
         Self::over_pages().child(panel)
     }

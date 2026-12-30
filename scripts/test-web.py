@@ -100,6 +100,16 @@ def main():
         page.wait_for_timeout(500)
         check(page, "find", page.screenshot() != before, True)
         page.keyboard.press("Escape")
+        # Steps of a mouse wheel as Chrome on Linux has them. The pages are still on their way right after them.
+        page.evaluate("""() => {
+            const canvas = document.querySelector("canvas");
+            for (let i = 0; i < 12; i++) {
+                canvas.dispatchEvent(new WheelEvent("wheel", { deltaY: 100, wheelDeltaY: -120, clientX: 600, clientY: 400, bubbles: true, cancelable: true }));
+            }
+        }""")
+        early = page.screenshot()
+        page.wait_for_timeout(1500)
+        check(page, "scroll smoothly", early != page.screenshot(), True)
         page.keyboard.press("End")
         page.wait_for_timeout(1200)
         check(page, "go to the end", page.screenshot() != before, True)

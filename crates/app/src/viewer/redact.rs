@@ -284,6 +284,9 @@ impl Viewer {
                     .pt_1()
                     .flex()
                     .gap_2()
+                    // Where there is no room, they go on below.
+                    .flex_wrap()
+                    .justify_end()
                     .child(text_button("redact-discard", "Discard marks", false, t).on_click(cx.listener(|this, _, _, cx| {
                         (this.redaction.asking, this.redaction.areas) = (false, vec![]);
                         cx.notify();

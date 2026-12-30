@@ -206,6 +206,8 @@ pub struct Annotation {
     pub rect: [f32; 4],
     /// The parts of a highlight, one for each line.
     pub parts: Vec<[f32; 4]>,
+    /// The corners of those, clockwise, which fit text at any angle.
+    pub quads: Vec<[(f32, f32); 4]>,
     pub shape: Shape,
     /// The comment, or what a text box says.
     pub text: String,
@@ -238,7 +240,11 @@ impl Annotation {
     pub fn contains(&self, (x, y): (f32, f32)) -> bool {
         let inside = |r: &[f32; 4]| x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3];
         match self.kind {
-            Kind::Mark(_) if !self.parts.is_empty() => self.parts.iter().any(inside),
+            Kind::Mark(_) if !self.quads.is_empty() => self.quads.iter().any(|q| {
+                // It is on the same side of all four of them.
+                let side = |i: usize| (q[(i + 1) % 4].0 - q[i].0) * (y - q[i].1) - (q[(i + 1) % 4].1 - q[i].1) * (x - q[i].0);
+                (0..4).all(|i| side(i) >= -0.01) || (0..4).all(|i| side(i) <= 0.01)
+            }),
             Kind::Text | Kind::Picture => self.shape.contains((x, y)),
             // Between its lines, what is below can be reached.
             Kind::Drawing if !self.strokes.is_empty() => {
@@ -361,6 +367,8 @@ impl Face {
 pub enum New<'a> {
     /// `turn` is which way the text runs, as `PageText::turn` says.
     Mark { mark: Mark, parts: &'a [[f32; 4]], turn: u8, color: Rgb },
+    /// The same for text at any angle, with corners as `PageText::quads` gives them.
+    MarkQuads { mark: Mark, quads: &'a [[(f32, f32); 4]], color: Rgb },
     Comment { at: (f32, f32), text: &'a str, color: Rgb },
     /// The height is what the text needs, whatever the shape says.
     Text { shape: Shape, text: &'a str, faces: &'a [(usize, Face)], size: f32, color: Rgb, grows: bool },
@@ -829,6 +837,7 @@ impl<'a> Edit<'a> {
             let dashes: Vec<String> = dashes.iter().map(|d| format!("{d:.3}")).collect();
             let _ = writeln!(content, "[{}] 0 d", dashes.join(" "));
         }
+        let outer = bounds(strokes.iter().flatten().copied());
         for stroke in &strokes {
             let at = |i: isize| stroke[i.clamp(0, stroke.len() as isize - 1) as usize];
             let Some(first) = stroke.first() else { continue };
@@ -850,20 +859,17 @@ impl<'a> Edit<'a> {
                 continue;
             }
             let _ = writeln!(content, "{:.3} {:.3} m", first.0, first.1);
-            // A smooth curve through all points.
+            // A smooth curve through all points. It does not go further out than they do, or its frame would cut it off.
+            let within = |p: (f32, f32)| (p.0.clamp(outer[0], outer[2]), p.1.clamp(outer[1], outer[3]));
             for i in 0..stroke.len() as isize - 1 {
                 let (p0, p1, p2, p3) = (at(i - 1), at(i), at(i + 1), at(i + 2));
-                let _ = writeln!(
-                    content,
-                    "{:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c",
-                    p1.0 + (p2.0 - p0.0) / 6.0, p1.1 + (p2.1 - p0.1) / 6.0,
-                    p2.0 - (p3.0 - p1.0) / 6.0, p2.1 - (p3.1 - p1.1) / 6.0,
-                    p2.0, p2.1
-                );
+                let a = within((p1.0 + (p2.0 - p0.0) / 6.0, p1.1 + (p2.1 - p0.1) / 6.0));
+                let b = within((p2.0 - (p3.0 - p1.0) / 6.0, p2.1 - (p3.1 - p1.1) / 6.0));
+                let _ = writeln!(content, "{:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c", a.0, a.1, b.0, b.1, p2.0, p2.1);
             }
             content.push_str("S\n");
         }
-        let [a, b, c, d] = bounds(strokes.iter().flatten().copied());
+        let [a, b, c, d] = outer;
         let list = strokes.iter().map(|s| numbers(s.iter().flat_map(|p| [p.0, p.1]))).collect::<Vec<_>>();
         annotation.0.insert("InkList".into(), Object::Array(list.into()));
         style.0.insert("W".into(), Object::Real(width as f64));
@@ -1598,6 +1604,15 @@ impl Document {
             let points = q.chunks_exact(2).map(|p| (p[0] as f32, p[1] as f32));
             displayed(page, &bounds(points).map(|v| v as f64))
         });
+        // Programs differ in the order of the corners.
+        let to_view = page_transform(page, 1.0);
+        let clockwise = quads.chunks_exact(8).map(|q| {
+            let mut q: [(f32, f32); 4] = std::array::from_fn(|i| apply(to_view, (q[2 * i] as f32, q[2 * i + 1] as f32)));
+            let middle = (q.iter().map(|p| p.0).sum::<f32>() / 4.0, q.iter().map(|p| p.1).sum::<f32>() / 4.0);
+            q.sort_by(|a, b| (a.1 - middle.1).atan2(a.0 - middle.0).total_cmp(&(b.1 - middle.1).atan2(b.0 - middle.0)));
+            q
+        });
+        let clockwise = clockwise.collect();
         let text = |key: &str| decode_text(self.file.get(a, key).str().unwrap_or_default()).replace("\r\n", "\n").replace('\r', "\n");
         let (text_color, text_size) = if kind == Kind::Text { self.text_style(a) } else { ([0; 3], 0.0) };
         let color = match &self.file.numbers(a.raw("C"))[..] {
@@ -1618,6 +1633,7 @@ impl Document {
             kind,
             rect,
             parts: parts.collect(),
+            quads: clockwise,
             // A drawing only grows and shrinks, and its form says nothing about how it is turned.
             shape: line.or_else(|| form.filter(|_| kind != Kind::Drawing).and_then(|f| self.shape(page, &f.dict, rect))).unwrap_or(Shape::new(rect)),
             grows: a.has(GROWS),
@@ -1719,6 +1735,15 @@ impl Document {
                 }
                 let mut a = edit.base(["Highlight", "Underline", "StrikeOut"][mark as usize], color);
                 edit.mark(&mut a, mark, parts, turn, color);
+                a
+            }
+            New::MarkQuads { mark, quads, color } => {
+                if quads.is_empty() || !quads.iter().flatten().all(|p| p.0.abs() < 1e6 && p.1.abs() < 1e6) {
+                    return Err(invalid());
+                }
+                let mut a = edit.base(["Highlight", "Underline", "StrikeOut"][mark as usize], color);
+                let quads: Vec<_> = quads.iter().map(|q| q.map(|p| edit.to_page(p))).collect();
+                edit.mark_quads(&mut a, mark, &quads, color);
                 a
             }
             New::Comment { at, text, color } => {
@@ -1941,8 +1966,11 @@ impl Document {
                         let scale = |new: f32, old: f32| if old > 0.01 { ((new - 2.0 * width).max(0.01)) / old } else { 1.0 };
                         let grow = (scale(shape.size.0, from[2] - from[0]), scale(shape.size.1, from[3] - from[1]));
                         let middle = ((from[0] + from[2]) / 2.0, (from[1] + from[3]) / 2.0);
+                        // Its lines are turned themselves, as the format has no angle for them.
+                        let (sin, cos) = shape.angle.to_radians().sin_cos();
                         for p in strokes.iter_mut().flatten() {
-                            *p = (shape.center.0 + (p.0 - middle.0) * grow.0, shape.center.1 + (p.1 - middle.1) * grow.1);
+                            let (x, y) = ((p.0 - middle.0) * grow.0, (p.1 - middle.1) * grow.1);
+                            *p = (shape.center.0 + x * cos - y * sin, shape.center.1 + x * sin + y * cos);
                         }
                         edit.drawing(&mut a, &strokes, width, now.color);
                     }
@@ -2197,6 +2225,56 @@ impl Document {
             }
         };
         Ok((there.change_annotation(to, id, change)?, id))
+    }
+
+    /// A version in which each stroke of a drawing is a drawing of its own, and their ids.
+    pub fn split_drawing(&self, page: usize, id: usize) -> Result<(Document, Vec<usize>), Error> {
+        let missing = || Error("it is not there any more".into());
+        let now = self.annotations(page).into_iter().find(|a| a.id == id && a.kind == Kind::Drawing && !a.locked).ok_or_else(missing)?;
+        let mut edit = Edit::new(self, page)?;
+        let mut like = self.file.resolve(&edit.annotations[id]).dict().ok_or_else(missing)?.clone();
+        // What was said about it stays with the first.
+        for key in ["NM", "Popup", "Contents", "RC"] {
+            like.0.remove(key);
+        }
+        let mut ids = vec![id];
+        ids.extend(now.strokes.iter().skip(1).map(|_| edit.put(None, like.clone())));
+        let mut new = edit.done();
+        for (id, stroke) in ids.iter().zip(now.strokes.iter()) {
+            new = new.redraw(page, *id, std::slice::from_ref(stroke))?;
+        }
+        Ok((new, ids))
+    }
+
+    /// Whether these are drawings that can be one: they have the same colour and thickness, as a drawing has only one of each.
+    pub fn can_join(drawings: &[Annotation]) -> bool {
+        let same = |a: &Annotation, b: &Annotation| a.color == b.color && (a.width - b.width).abs() < 0.01 && (a.opacity - b.opacity).abs() < 0.01;
+        drawings.len() > 1 && drawings.iter().all(|a| a.kind == Kind::Drawing && !a.locked && same(a, &drawings[0]))
+    }
+
+    /// A version in which several drawings are one, and its id.
+    pub fn join_drawings(&self, page: usize, ids: &[usize]) -> Result<(Document, usize), Error> {
+        let all: Vec<Annotation> = self.annotations(page).into_iter().filter(|a| ids.contains(&a.id)).collect();
+        if !Self::can_join(&all) {
+            return Err(Error("they have different colours or thicknesses".into()));
+        }
+        let strokes: Vec<Vec<(f32, f32)>> = all.iter().flat_map(|a| a.strokes.iter().cloned()).collect();
+        let rest: Vec<usize> = all[1..].iter().map(|a| a.id).collect();
+        // Those after the first one go, so that its id stays.
+        Ok((self.redraw(page, all[0].id, &strokes)?.remove_several(page, &rest)?, all[0].id))
+    }
+
+    /// A version with something like this on a page, with its middle at a point there, and its id.
+    pub(crate) fn placed_again(&self, a: &Dict, page: usize, middle: (f32, f32)) -> Result<(Document, usize), Error> {
+        let mut edit = Edit::new(self, page)?;
+        let mut own = a.clone();
+        own.0.insert("P".into(), Object::Ref(edit.num, self.file.generation(edit.num)));
+        let id = edit.put(None, own);
+        let there = edit.done();
+        let now = there.annotations(page).into_iter().find(|a| a.id == id).ok_or_else(|| Error("it is not there any more".into()))?;
+        let r = now.rect;
+        let by = Change::Move(middle.0 - (r[0] + r[2]) / 2.0, middle.1 - (r[1] + r[3]) / 2.0);
+        Ok((there.change_annotation(page, id, by)?, id))
     }
 
     /// A version in which text boxes made here are drawn again after their pages were scaled, by how much each was. The margin
@@ -3023,12 +3101,12 @@ mod tests {
             assert_eq!(pixel(&page, 90.0, 50.0), [255; 3]);
             assert_eq!(pixel(&page, 20.0, 100.0), RED, "a dot");
             // Rounded around the corner.
-            assert_eq!(pixel(&page, 153.0, 120.0), RED);
+            assert_eq!(pixel(&page, 151.0, 120.0), RED);
 
             assert_eq!(all[c].width, 4.0);
             let thick = page.change_annotation(0, c, Change::Width(12.0)).unwrap();
-            assert_eq!((thick.annotations(0)[c].width, pixel(&thick, 157.0, 120.0)), (12.0, RED));
-            assert_eq!(pixel(&page, 157.0, 120.0), [255; 3]);
+            assert_eq!((thick.annotations(0)[c].width, pixel(&thick, 155.0, 120.0)), (12.0, RED));
+            assert_eq!(pixel(&page, 154.0, 120.0), [255; 3]);
 
             let bigger = Shape::new([90.0, 90.0, 194.0, 174.0]);
             let page = page.change_annotation(0, c, Change::Shape(bigger)).unwrap();

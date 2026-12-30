@@ -31,12 +31,51 @@ pub struct HeaderFooter {
     pub size: f32,
     pub margin: f32,
     pub color: Rgb,
-    /// The first and last page that count, or none for all.
-    pub pages: Option<(usize, usize)>,
+    /// The pages that have it, in order, or none for all.
+    pub pages: Option<Vec<usize>>,
     /// The first of these counts, but shows nothing.
     pub skip_first: bool,
     /// The number of the first of these pages.
     pub start: u32,
+    /// Anything else that is on all of them.
+    pub extras: Vec<Extra>,
+}
+
+/// Something that was added to one page and is on others too, such as a picture or a text box.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Extra {
+    /// Where it is on the displayed page that it was made on, and how large that is. On a page of another size, it keeps its distance to the
+    /// edges that it is closest to.
+    pub rect: [f32; 4],
+    pub on: (f32, f32),
+    /// From its own coordinates to that page.
+    place: [f32; 6],
+    /// What it was, to be able to change it again.
+    source: u32,
+}
+
+impl Extra {
+    pub fn moved(&self, x: f32, y: f32) -> Extra {
+        let [l, t, r, b] = self.rect;
+        let mut new = Extra { rect: [l + x, t + y, r + x, b + y], ..self.clone() };
+        (new.place[4], new.place[5]) = (self.place[4] + x, self.place[5] + y);
+        new
+    }
+
+    /// How far it is moved on a page of another size.
+    pub fn shift(&self, (w, h): (f32, f32)) -> (f32, f32) {
+        let middle = ((self.rect[0] + self.rect[2]) / 2.0, (self.rect[1] + self.rect[3]) / 2.0);
+        let x = match middle.0 / self.on.0.max(1.0) {
+            part if part < 1.0 / 3.0 => 0.0,
+            part if part > 2.0 / 3.0 => w - self.on.0,
+            _ => (w - self.on.0) / 2.0,
+        };
+        (x, if self.is_header() { 0.0 } else { h - self.on.1 })
+    }
+
+    fn is_header(&self) -> bool {
+        self.rect[1] + self.rect[3] < self.on.1
+    }
 }
 
 #[derive(Clone)]
@@ -59,7 +98,8 @@ pub struct Watermark {
     pub color: Rgb,
     /// Below what is on the page.
     pub under: bool,
-    pub pages: Option<(usize, usize)>,
+    /// The pages that have it, in order, or none for all.
+    pub pages: Option<Vec<usize>>,
 }
 
 /// What the placeholders stand for.
@@ -92,14 +132,13 @@ impl Running {
 
 impl HeaderFooter {
     pub fn is_empty(&self) -> bool {
-        self.texts.iter().all(|t| t.trim().is_empty())
+        self.texts.iter().all(|t| t.trim().is_empty()) && self.extras.is_empty()
     }
 }
 
-/// The pages from the first to the last, as far as there are any.
-fn range(pages: Option<(usize, usize)>, count: usize) -> std::ops::Range<usize> {
-    let (first, last) = pages.unwrap_or((0, usize::MAX));
-    first.min(count)..last.saturating_add(1).min(count).max(first.min(count))
+/// The pages that something is on, as far as there are any.
+fn those(pages: &Option<Vec<usize>>, count: usize) -> Vec<usize> {
+    pages.as_ref().map_or_else(|| (0..count).collect(), |p| p.iter().copied().filter(|p| *p < count).collect())
 }
 
 /// What Acrobat says that a form is, such as `Header`.
@@ -221,15 +260,12 @@ fn color(c: Rgb) -> String {
     format!("{r:.3} {g:.3} {b:.3} rg\n")
 }
 
-fn drawn_lines(wanted: &HeaderFooter, facts: Facts, page: usize, count: usize, size: (f32, f32), writer: &mut Writer) -> Vec<Drawn> {
-    let pages = range(wanted.pages, count);
-    if !pages.contains(&page) || wanted.skip_first && page == pages.start {
-        return vec![];
-    }
-    let number = |page: usize| (wanted.start as usize + page - pages.start).to_string();
+/// `ends` are the first and last page that count.
+fn drawn_lines(wanted: &HeaderFooter, facts: Facts, page: usize, ends: (usize, usize), size: (f32, f32), writer: &mut Writer) -> Vec<Drawn> {
+    let number = |page: usize| (wanted.start as usize + page - ends.0).to_string();
     let filled = |text: &str| {
         // One after the other, so that a file called {page} stays that.
-        let all = [("{page}", number(page)), ("{pages}", number(pages.end - 1)), ("{date}", facts.date.into()), ("{file}", facts.file.into())];
+        let all = [("{page}", number(page)), ("{pages}", number(ends.1)), ("{date}", facts.date.into()), ("{file}", facts.file.into())];
         let (mut out, mut rest) = (String::new(), text);
         while let Some(at) = rest.find('{') {
             out.push_str(&rest[..at]);
@@ -249,8 +285,18 @@ fn drawn_lines(wanted: &HeaderFooter, facts: Facts, page: usize, count: usize, s
             let x = wanted.margin + (size.0 - 2.0 * wanted.margin - wide) * i as f32 / 2.0;
             let _ = write!(content, "q 1 0 0 1 {x:.3} {base:.3} cm\n{line}Q\n");
         }
-        if !content.is_empty() {
-            let area = [0.0, base - wanted.size * 0.5, size.0, base + wanted.size * 1.2];
+        let mut area = (!content.is_empty()).then_some([0.0, base - wanted.size * 0.5, size.0, base + wanted.size * 1.2]);
+        for (i, extra) in wanted.extras.iter().enumerate().filter(|e| e.1.is_header() == (kind == "Header")) {
+            let (x, y) = extra.shift(size);
+            let [a, b, c, d, e, f] = extra.place;
+            // From the top left of the page, as it is stored, to the bottom left.
+            let place = Transform::from_row(1.0, 0.0, 0.0, -1.0, 0.0, size.1).pre_translate(x, y).pre_concat(Transform::from_row(a, b, c, d, e, f));
+            let _ = writeln!(content, "q {} cm /E{i} Do Q", write_matrix(place));
+            let [l, t, r, b] = extra.rect;
+            let own = [l + x, size.1 - b - y, r + x, size.1 - t - y];
+            area = Some(area.map_or(own, |all| [all[0].min(own[0]), all[1].min(own[1]), all[2].max(own[2]), all[3].max(own[3])]));
+        }
+        if let Some(area) = area {
             out.push(Drawn { kind, content: color(wanted.color) + &content, area });
         }
     }
@@ -411,11 +457,13 @@ fn made(file: &File, new: &HashMap<u32, Object>, object: &Object) -> Option<Stri
 }
 
 /// A page without some of these, if it had any.
-fn stripped(file: &File, page: &Page, kind: Running, add: &mut dyn FnMut(Object) -> Object) -> Option<(Vec<Object>, Dict)> {
+/// Those of other programs stay if `own_only`.
+fn stripped(file: &File, page: &Page, kind: Running, own_only: bool, add: &mut dyn FnMut(Object) -> Object) -> Option<(Vec<Object>, Dict)> {
     let resources = page.resources.dict().cloned().unwrap_or_default();
     let mut objects = file.get(&resources, "XObject").dict().cloned().unwrap_or_default();
     let is_it = |o: &Object| {
-        file.resolve(o).stream().is_some_and(|s| kind.is(file, &s.dict))
+        let is_own = |form: &Dict| file.get(form, "PieceInfo").dict().is_some_and(|a| a.has("PDFrond"));
+        file.resolve(o).stream().is_some_and(|s| kind.is(file, &s.dict) && (!own_only || is_own(&s.dict)))
     };
     let names: HashSet<Arc<str>> = objects.0.iter().filter(|(_, o)| is_it(o)).map(|(n, _)| n.clone()).collect();
     let own: &[&str] = if kind == Running::Watermark { &["Under", "Over"] } else { &["Header"] };
@@ -481,18 +529,43 @@ impl Document {
             ("SkipFirst", Object::Bool(wanted.skip_first)),
             ("Start", Object::Int(wanted.start as i64)),
         ]);
-        settings.0.extend(written_pages(wanted.pages));
+        settings.0.extend(written_pages(&wanted.pages));
+        let pages = those(&wanted.pages, self.page_count());
+        let ends = (pages.first().copied().unwrap_or(0), pages.last().copied().unwrap_or(0));
+        let has = |page: &usize| pages.binary_search(page).is_ok() && !(wanted.skip_first && *page == ends.0);
         let make = |shapes: bool| {
             let mut writer = Writer::new(self, shapes);
             let mut drawn = BTreeMap::new();
-            for page in self.chosen(only) {
-                drawn.insert(page, drawn_lines(wanted, facts, page, self.page_count(), self.page_size(page), &mut writer));
+            for page in self.chosen(only).into_iter().filter(has) {
+                drawn.insert(page, drawn_lines(wanted, facts, page, ends, self.page_size(page), &mut writer));
             }
             let mut objects = vec![];
             Some((drawn, writer.finish(&mut objects)?, objects))
         };
-        let (drawn, fonts, objects) = make(false).or_else(|| make(true)).ok_or_else(|| Error("no font for this text".into()))?;
-        let look = Look { resources: dict([("Font", fonts)]), settings, objects, under: false };
+        let (drawn, fonts, mut objects) = make(false).or_else(|| make(true)).ok_or_else(|| Error("no font for this text".into()))?;
+        let mut resources = dict([("Font", fonts)]);
+        let (mut forms, mut kept) = (Dict::default(), vec![]);
+        for (i, extra) in wanted.extras.iter().enumerate() {
+            let source = Object::Ref(extra.source, self.file.generation(extra.source));
+            let Some((look, _)) = self.file.resolve(&source).dict().and_then(|a| crate::interpret::look(&self.file, a)) else { continue };
+            let mut form = (*look).clone();
+            form.dict.0.insert("Type".into(), name("XObject"));
+            form.dict.0.insert("Subtype".into(), name("Form"));
+            let num = self.file.fresh_number();
+            objects.push((num, Object::Stream(form.into())));
+            forms.0.insert(format!("E{i}").as_str().into(), Object::Ref(num, 0));
+            kept.push(Object::Dict(Arc::new(dict([
+                ("Source", source),
+                ("Rect", numbers(extra.rect)),
+                ("On", numbers([extra.on.0, extra.on.1])),
+                ("Place", numbers(extra.place)),
+            ]))));
+        }
+        if !kept.is_empty() {
+            resources.0.insert("XObject".into(), Object::Dict(forms.into()));
+            settings.0.insert("Extras".into(), Object::Array(kept.into()));
+        }
+        let look = Look { resources, settings, objects, under: false };
         self.run(Running::HeaderFooter, drawn, Some(look), facts, only)
     }
 
@@ -510,7 +583,7 @@ impl Document {
             ("Color", Object::Array(Arc::new(wanted.color.map(|v| Object::Int(v as i64)).to_vec()))),
             ("Under", Object::Bool(wanted.under)),
         ]);
-        settings.0.extend(written_pages(wanted.pages));
+        settings.0.extend(written_pages(&wanted.pages));
         let opacity = Object::Real(wanted.opacity as f64);
         let state = dict([("Type", name("ExtGState")), ("ca", opacity.clone()), ("CA", opacity)]);
         let mut resources = dict([("ExtGState", Object::Dict(Arc::new(dict([("G", Object::Dict(state.into()))]))))]);
@@ -545,7 +618,7 @@ impl Document {
                 picture(picture_object(new, &mut add), new.width as f32, new.height as f32)
             }
         };
-        let pages = range(wanted.pages, self.page_count());
+        let pages = those(&wanted.pages, self.page_count());
         let drawn = self.chosen(only).into_iter().filter(|p| pages.contains(p)).map(|page| {
             let (place, area) = across(wanted, own, self.page_size(page));
             (page, vec![Drawn { kind: "Watermark", content: format!("/G gs {} cm\n{content}", write_matrix(place)), area }])
@@ -585,8 +658,8 @@ impl Document {
         for index in pages {
             let page = &file.pages[index];
             let Some(num) = page.num else { continue };
-            let old = stripped(file, page, kind, &mut add);
             let own = drawn.get(&index).map(Vec::as_slice).unwrap_or_default();
+            let old = stripped(file, page, kind, shared.is_some() && own.is_empty(), &mut add);
             if old.is_none() && own.is_empty() {
                 continue;
             }
@@ -737,7 +810,156 @@ impl Document {
             pages: self.read_pages(&settings),
             skip_first: file.get(&settings, "SkipFirst").bool().unwrap_or(false),
             start: file.get(&settings, "Start").int().and_then(|v| v.try_into().ok()).unwrap_or(1),
+            extras: self.read_extras(&settings),
         })
+    }
+
+    fn read_extras(&self, settings: &Dict) -> Vec<Extra> {
+        let file = &self.file;
+        let read = |extra: &Object| {
+            let extra = file.resolve(extra);
+            let extra = extra.dict()?;
+            let list = |key: &str| file.numbers(extra.raw(key)).iter().map(|v| *v as f32).collect::<Vec<_>>();
+            let on: [f32; 2] = list("On").try_into().ok()?;
+            let ([w, h], Object::Ref(source, _)) = (on, extra.raw("Source")) else { return None };
+            Some(Extra { rect: list("Rect").try_into().ok()?, on: (w, h), place: list("Place").try_into().ok()?, source: *source })
+        };
+        file.get(settings, "Extras").array().unwrap_or_default().iter().filter_map(read).collect()
+    }
+
+    /// The header and footer to change on a page: that made here, or else what another program put there, as far as it is text.
+    pub fn header_footer_at(&self, page: usize) -> Option<HeaderFooter> {
+        self.header_footer().or_else(|| self.foreign(page))
+    }
+
+    /// Where a page has a header or footer.
+    pub fn running_areas(&self, page: usize) -> Vec<[f32; 4]> {
+        let texts = self.running_items(page).into_iter().map(|t| t.0);
+        let size = self.page_size(page);
+        let extras = self.header_footer().map(|h| h.extras).unwrap_or_default();
+        let shown = extras.iter().filter(|_| self.has_running_on(page)).map(|e| {
+            let ((x, y), [l, t, r, b]) = (e.shift(size), e.rect);
+            [l + x, t + y, r + x, b + y]
+        });
+        texts.chain(shown).collect()
+    }
+
+    fn running_forms(&self, page: usize) -> Vec<Arc<Stream>> {
+        let Some(page) = self.file.pages.get(page) else { return vec![] };
+        let objects = page.resources.dict().map(|r| self.file.get(r, "XObject"));
+        let all = objects.as_ref().and_then(Object::dict).map(|o| o.0.values().map(|o| self.file.resolve(o)).collect::<Vec<_>>()).unwrap_or_default();
+        all.iter().filter_map(Object::stream).filter(|s| Running::HeaderFooter.is(&self.file, &s.dict)).cloned().collect()
+    }
+
+    fn has_running_on(&self, page: usize) -> bool {
+        !self.running_forms(page).is_empty()
+    }
+
+    /// The texts of the header and footer of a page, with where they are, their size and their colour.
+    fn running_items(&self, page: usize) -> Vec<RunningText> {
+        if !self.has_running_on(page) {
+            return vec![];
+        }
+        let Ok(around) = self.items_and_running(page) else { return vec![] };
+        let resources = self.file.pages[page].resources.dict().cloned().unwrap_or_default();
+        let mut out = vec![];
+        for picture in around.list.iter().filter(|i| i.kind == crate::ItemKind::Picture) {
+            let step = picture.lines[0].1[0];
+            let form = self.form_at(&around, step, &resources).filter(|f| Running::HeaderFooter.is(&self.file, &f.dict));
+            let Some(form) = form else { continue };
+            out.extend(self.items_of_form(page, &around, step, &form, &resources).iter().flat_map(texts_of));
+        }
+        out
+    }
+
+    /// The same without going through the whole page, for what always draws its header and footer in the coordinates of the page.
+    fn running_items_fast(&self, page: usize) -> Vec<RunningText> {
+        let resources = self.file.pages[page].resources.dict().cloned().unwrap_or_default();
+        let forms = self.running_forms(page);
+        forms.iter().filter_map(|f| self.items_of_form_on(page, f, &resources).ok()).flat_map(|i| texts_of(&i)).collect()
+    }
+
+    /// The left, centre and right at the top and bottom, from where texts are.
+    fn slots(&self, page: usize, items: &[RunningText]) -> [String; 6] {
+        let (w, h) = self.page_size(page);
+        let mut texts: [String; 6] = Default::default();
+        for ([l, t, r, b], text, ..) in items {
+            let across = match () {
+                _ if ((l + r) / 2.0 - w / 2.0).abs() < 0.08 * w => 1,
+                _ if *l < w - r => 0,
+                _ => 2,
+            };
+            let slot = &mut texts[across + if t + b < h { 0 } else { 3 }];
+            if !slot.is_empty() {
+                slot.push(' ');
+            }
+            slot.push_str(text);
+        }
+        texts
+    }
+
+    /// What another program put on a page, and the other pages that have the same, apart from their number.
+    fn foreign(&self, page: usize) -> Option<HeaderFooter> {
+        let items = self.running_items(page);
+        let (rect, _, size, color) = items.first()?.clone();
+        let h = self.page_size(page).1;
+        let edge = if rect[1] + rect[3] < h { rect[1] } else { h - rect[3] };
+        let own = self.slots(page, &items);
+        let others: Vec<(usize, [String; 6])> = (0..self.page_count())
+            .filter(|p| *p != page && self.has_running_on(*p))
+            .map(|p| (p, self.slots(p, &self.running_items_fast(p))))
+            .collect();
+        // Left and right pages can differ, so the closest ones are tried first.
+        let mut close: Vec<&(usize, [String; 6])> = others.iter().collect();
+        close.sort_by_key(|o| o.0.abs_diff(page));
+        let numbered = close.iter().take(4).find_map(|(p, there)| with_number(&own, page, there, *p));
+        let (texts, first) = numbered.unwrap_or((own, 1));
+        let number = |page: usize| (first + page as i64).to_string();
+        let same = |there: &[String; 6], page: usize| texts.iter().zip(there).all(|(a, b)| a.replace("{page}", &number(page)) == *b);
+        let mut pages: Vec<usize> = others.iter().filter(|(p, there)| same(there, *p)).map(|o| o.0).collect();
+        pages.push(page);
+        pages.sort_unstable();
+        let start = (first + pages[0] as i64).max(0) as u32;
+        let pages = (pages.len() < self.page_count()).then_some(pages);
+        let size = (size * 10.0).round() / 10.0;
+        Some(HeaderFooter { texts, size, margin: edge.max(0.0), color, pages, skip_first: false, start, extras: vec![] })
+    }
+
+    /// A version without some things that were added to a page, and these for the header and footer.
+    pub fn repeatable(&self, page: usize, ids: &[usize]) -> Result<(Document, Vec<Extra>), Error> {
+        let own = self.page(page)?;
+        let shown = page_transform(own, 1.0);
+        let list = self.file.get(&own.dict, "Annots").array().unwrap_or_default().to_vec();
+        let (mut extras, mut changes) = (vec![], vec![]);
+        for a in self.annotations(page).iter().filter(|a| ids.contains(&a.id)) {
+            let object = list.get(a.id).map(|o| self.file.resolve(o)).unwrap_or_default();
+            let look = object.dict().and_then(|d| crate::interpret::look(&self.file, d));
+            let (Some(old), Some((_, fit)), false) = (object.dict(), look, a.kind == crate::Kind::Comment || a.locked) else {
+                return Err(Error("this can only be on one page".into()));
+            };
+            let mut kept = old.clone();
+            for key in ["P", "Popup", "IRT", "Parent", "NM", "StructParent"] {
+                kept.0.remove(key);
+            }
+            let source = self.file.fresh_number();
+            changes.push((source, Object::Dict(kept.into())));
+            let t = shown.pre_concat(fit);
+            extras.push(Extra { rect: a.rect, on: self.page_size(page), place: [t.sx, t.ky, t.kx, t.sy, t.tx, t.ty], source });
+        }
+        if extras.is_empty() {
+            return Err(Error("nothing is chosen".into()));
+        }
+        Ok((self.remove_several(page, ids)?.with(changes), extras))
+    }
+
+    /// A version with one of them on a page as it was before, to change it, and its number there.
+    pub fn single(&self, extra: &Extra, page: usize) -> Result<(Document, usize), Error> {
+        let source = Object::Ref(extra.source, self.file.generation(extra.source));
+        let source = self.file.resolve(&source);
+        let a = source.dict().ok_or_else(|| Error("it is not there any more".into()))?;
+        let (x, y) = extra.shift(self.page_size(page));
+        let middle = ((extra.rect[0] + extra.rect[2]) / 2.0 + x, (extra.rect[1] + extra.rect[3]) / 2.0 + y);
+        self.placed_again(a, page, middle)
     }
 
     pub fn watermark(&self) -> Option<Watermark> {
@@ -766,7 +988,7 @@ impl Document {
     pub(crate) fn own_watermark(&self) -> Option<(Document, crate::layout::Across)> {
         let mark = self.watermark()?;
         let Stamp::Text(text) = &mark.stamp else { return None };
-        if self.page_count() == 0 || range(mark.pages, self.page_count()) != (0..self.page_count()) {
+        if self.page_count() == 0 || those(&mark.pages, self.page_count()).len() != self.page_count() {
             return None;
         }
         const SIZE: f32 = 100.0;
@@ -791,15 +1013,27 @@ impl Document {
         parts.try_into().ok()
     }
 
-    fn read_pages(&self, settings: &Dict) -> Option<(usize, usize)> {
-        let [first, last] = self.file.numbers(settings.raw("Pages"))[..] else { return None };
-        Some((first as usize, last as usize))
+    fn read_pages(&self, settings: &Dict) -> Option<Vec<usize>> {
+        // The first and last of each range.
+        let ends: Vec<usize> = self.file.numbers(settings.raw("Pages")).iter().map(|v| *v as usize).collect();
+        let last = self.page_count().checked_sub(1)?;
+        let pages: Vec<usize> = ends.chunks_exact(2).flat_map(|p| p[0]..=p[1].min(last)).collect();
+        (!pages.is_empty()).then_some(pages)
     }
 }
 
-fn written_pages(pages: Option<(usize, usize)>) -> Option<(Arc<str>, Object)> {
-    let (first, last) = pages?;
-    Some(("Pages".into(), Object::Array(vec![Object::Int(first as i64), Object::Int(last as i64)].into())))
+fn written_pages(pages: &Option<Vec<usize>>) -> Option<(Arc<str>, Object)> {
+    let mut ends: Vec<Object> = vec![];
+    for (i, page) in pages.as_ref()?.iter().enumerate() {
+        let goes_on = i > 0 && pages.as_ref()?[i - 1] + 1 == *page;
+        if goes_on {
+            ends.pop();
+        } else {
+            ends.push(Object::Int(*page as i64));
+        }
+        ends.push(Object::Int(*page as i64));
+    }
+    Some(("Pages".into(), Object::Array(ends.into())))
 }
 
 /// What all that is drawn has in common.
@@ -808,6 +1042,48 @@ struct Look {
     settings: Dict,
     objects: Vec<(u32, Object)>,
     under: bool,
+}
+
+/// Where a text is, what it says, its size and its colour.
+type RunningText = ([f32; 4], String, f32, Rgb);
+
+fn texts_of(items: &crate::content::Items) -> Vec<RunningText> {
+    let texts = items.list.iter().filter(|i| i.kind == crate::ItemKind::Text);
+    let one = |item: &crate::content::Item| {
+        let text = item.text.split_whitespace().collect::<Vec<_>>().join(" ");
+        (item.rect, text, items.size_of(item).unwrap_or(10.0), items.color_of(item).unwrap_or([0; 3]))
+    };
+    texts.map(one).collect()
+}
+
+/// The texts of a page with `{page}` where another page has another number, and the number of the first page of all.
+/// None if they differ in more than that.
+fn with_number(own: &[String; 6], page: usize, there: &[String; 6], other: usize) -> Option<([String; 6], i64)> {
+    let mut texts = own.clone();
+    let mut first = None;
+    for (text, other_text) in texts.iter_mut().zip(there).filter(|(a, b)| a != b) {
+        // Where the number begins and ends in both.
+        let digits = |s: &str, from: usize| s[from..].bytes().take_while(u8::is_ascii_digit).count();
+        let mut from = text.bytes().zip(other_text.bytes()).take_while(|(a, b)| a == b).count();
+        while from > 0 && text.as_bytes()[from - 1].is_ascii_digit() {
+            from -= 1;
+        }
+        if !text.is_char_boundary(from) || !other_text.is_char_boundary(from) {
+            return None;
+        }
+        let (a, b) = (from + digits(text, from), from + digits(other_text, from));
+        if text[a..] != other_text[b..] {
+            return None;
+        }
+        let begins = |s: &str, to: usize, page: usize| s[from..to].parse::<i64>().ok().map(|n| n - page as i64);
+        let (Some(one), Some(two)) = (begins(text, a, page), begins(other_text, b, other)) else { return None };
+        if one != two || first.is_some_and(|f| f != one) {
+            return None;
+        }
+        first = Some(one);
+        *text = format!("{}{{page}}{}", &text[..from], &text[a..]);
+    }
+    Some((texts, first.unwrap_or(1)))
 }
 
 #[cfg(test)]
@@ -838,7 +1114,7 @@ mod tests {
 
     fn footer() -> HeaderFooter {
         let texts = ["", "{file}", "", "Left", "Page {page} of {pages}", "{date}"].map(str::to_string);
-        HeaderFooter { texts, size: 10.0, margin: 20.0, color: [200, 0, 0], pages: None, skip_first: false, start: 1 }
+        HeaderFooter { texts, size: 10.0, margin: 20.0, color: [200, 0, 0], pages: None, skip_first: false, start: 1, extras: vec![] }
     }
 
     fn draft(under: bool) -> Watermark {
@@ -927,7 +1203,7 @@ mod tests {
     #[test]
     fn numbers_and_ranges() {
         let old = pages(0, "");
-        let some = HeaderFooter { pages: Some((1, 9)), skip_first: true, start: 5, ..footer() };
+        let some = HeaderFooter { pages: Some((1..10).collect()), skip_first: true, start: 5, ..footer() };
         let new = old.with_header_footer(Some(&some), FACTS, None).unwrap();
         assert!(new.same_page(&old, 0) && new.same_page(&old, 1));
         assert!(words(&new, 2).contains("Page 6 of 7") && words(&new, 3).contains("Page 7 of 7"));
@@ -935,7 +1211,7 @@ mod tests {
         assert!(words(&old.with_header_footer(Some(&footer()), named, None).unwrap(), 0).contains("{page}.pdf"));
         // The settings come back, and new ones replace the old.
         let new = again(&new);
-        assert_eq!(new.header_footer(), Some(some));
+        assert_eq!(new.header_footer(), Some(HeaderFooter { pages: Some(vec![1, 2, 3]), ..some }));
         let new = new.with_header_footer(Some(&footer()), FACTS, None).unwrap();
         assert!(words(&new, 2).contains("Page 3 of 4") && !words(&new, 2).contains("Page 6"));
         // Only some pages, to show it.
@@ -1021,7 +1297,7 @@ mod tests {
     #[test]
     fn redaction_forgets_the_settings() {
         let texts = ["Secret", "", "", "", "Footer", ""].map(str::to_string);
-        let first = HeaderFooter { pages: Some((0, 0)), texts, ..footer() };
+        let first = HeaderFooter { pages: Some(vec![0]), texts, ..footer() };
         let old = pages(0, PLAIN).with_header_footer(Some(&first), FACTS, None).unwrap();
         let new = again(&old.redact(&[(0, [0.0, 0.0, 300.0, 40.0])]).unwrap().document);
         assert!(words(&new, 0).contains("Footer") && !words(&new, 0).contains("Secret"));
@@ -1038,8 +1314,80 @@ mod tests {
     fn a_page_shares_its_content() {
         // All have the same stream, which must stay as it is.
         let old = pages(0, BAD);
-        let new = old.with_header_footer(Some(&HeaderFooter { pages: Some((0, 0)), ..footer() }), FACTS, None).unwrap();
+        let new = old.with_header_footer(Some(&HeaderFooter { pages: Some(vec![0]), ..footer() }), FACTS, None).unwrap();
         assert!((1..4).all(|p| look(&new, p) == look(&old, p)));
         assert!(matches!(&new.file.object(4), Object::Stream(s) if matches!(s.data, Data::File(_))));
+    }
+
+    #[test]
+    fn pages_that_do_not_follow_each_other() {
+        let some = HeaderFooter { pages: Some(vec![0, 2, 3]), ..footer() };
+        let new = again(&pages(0, "").with_header_footer(Some(&some), FACTS, None).unwrap());
+        assert_eq!(new.header_footer().unwrap().pages, Some(vec![0, 2, 3]));
+        assert!(words(&new, 1).is_empty() && words(&new, 2).contains("Page 3 of 4"));
+    }
+
+    #[test]
+    fn those_of_other_programs_can_be_changed() {
+        for rotate in [0, 90] {
+            let mut other = pages(rotate, PLAIN).with_header_footer(Some(&footer()), FACTS, None).unwrap();
+            for page in 0..4 {
+                other = other.without_settings(page);
+            }
+            let other = again(&other);
+            assert!(other.header_footer().is_none());
+            let found = other.header_footer_at(2).unwrap();
+            assert_eq!(found.texts, ["", "report.pdf", "", "Left", "Page {page} of 4", "29 December 2026"].map(str::to_string));
+            assert!((found.size - 10.0).abs() < 0.2 && (found.margin - 20.0).abs() < 4.0 && found.color == [200, 0, 0], "{found:?}");
+            let areas = other.running_areas(2);
+            assert!(areas.len() == 4 && areas.iter().all(|a| a[1] < 40.0 || a[3] > other.page_size(2).1 - 40.0), "{areas:?}");
+        }
+    }
+
+    #[test]
+    fn anything_can_be_on_every_page() {
+        for rotate in [0, 90, 180, 270] {
+            let old = pages(rotate, PLAIN);
+            let (w, h) = old.page_size(0);
+            let shape = crate::annotate::Shape::new([w - 60.0, h - 40.0, w - 20.0, h - 20.0]);
+            let new = crate::New::Figure { figure: crate::Figure::Box, shape, width: 0.0, color: [0; 3], fill: Some([0, 0, 255]), round: 0.0, dash: crate::Dash::Solid, ends: Default::default() };
+            let (added, id) = old.annotate(0, new).unwrap();
+            let (base, extras) = added.repeatable(0, &[id]).unwrap();
+            assert!(base.annotations(0).is_empty());
+            let wanted = HeaderFooter { extras, ..footer() };
+            let all = again(&base.with_header_footer(Some(&wanted), FACTS, None).unwrap());
+            let blue = |document: &Document, page: usize, x: f32, y: f32| {
+                let picture = document.render(page, 1.0).unwrap();
+                let at = (y as usize * picture.width as usize + x as usize) * 4;
+                picture.rgba[at..at + 3] == [0, 0, 255]
+            };
+            for page in 0..4 {
+                let (w, h) = all.page_size(page);
+                assert!(blue(&all, page, w - 40.0, h - 30.0) && !blue(&all, page, w - 70.0, h - 30.0), "{rotate} {page}");
+            }
+            // Read again, moved, and taken back to one page.
+            let mut known = all.header_footer().unwrap();
+            assert_eq!(known.extras.len(), 1);
+            let moved = known.extras.remove(0).moved(-100.0, 0.0);
+            let (alone, id) = all.with_header_footer(Some(&known), FACTS, None).unwrap().single(&moved, 1).unwrap();
+            assert!(!blue(&alone, 0, w - 40.0, h - 30.0));
+            let a = alone.annotations(1).into_iter().find(|a| a.id == id).unwrap();
+            let (w, h) = alone.page_size(1);
+            let middle = ((a.rect[0] + a.rect[2]) / 2.0, (a.rect[1] + a.rect[3]) / 2.0);
+            assert!(alone.annotations(0).is_empty() && blue(&alone, 1, middle.0, middle.1), "{rotate}");
+            let (x, y) = moved.shift((w, h));
+            let wanted = ((moved.rect[0] + moved.rect[2]) / 2.0 + x, (moved.rect[1] + moved.rect[3]) / 2.0 + y);
+            assert!((middle.0 - wanted.0).abs() < 1.0 && (middle.1 - wanted.1).abs() < 1.0, "{middle:?} {wanted:?}");
+        }
+    }
+
+    #[test]
+    fn numbers_are_found_by_comparing() {
+        let texts = |text: &str| ["", "", "", text, "Title", ""].map(str::to_string);
+        let found = with_number(&texts("Page 11 of 40"), 12, &texts("Page 9 of 40"), 10).unwrap();
+        assert_eq!((found.0[3].as_str(), found.1), ("Page {page} of 40", -1));
+        assert_eq!(with_number(&texts("Chapter 1"), 5, &texts("Chapter 2"), 9), None);
+        assert_eq!(with_number(&texts("One"), 5, &texts("Two"), 6), None);
+        assert_eq!(with_number(&texts("Same"), 5, &texts("Same"), 6), Some((texts("Same"), 1)));
     }
 }

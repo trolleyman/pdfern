@@ -545,6 +545,19 @@ mod web {
                 callback(text, await Promise.all(files.map(async (f) => [f.name, new Uint8Array(await f.arrayBuffer())])));
             }, true);
         }
+        // Most browsers give the steps of a mouse wheel in pixels, like a touchpad. In the older numbers a step is 120, while a touchpad has
+        // three for each pixel.
+        let stepped = null;
+        export function wheel_steps() {
+            if (stepped === null) {
+                stepped = false;
+                addEventListener("wheel", (event) => {
+                    const step = (old, now) => old !== 0 && old % 120 === 0 && Math.abs(Math.abs(now) * 3 - Math.abs(old)) > 0.5;
+                    stepped = event.deltaMode === 1 || step(event.wheelDeltaY, event.deltaY) || step(event.wheelDeltaX, event.deltaX);
+                }, { capture: true, passive: true });
+            }
+            return stepped;
+        }
         export function on_file_drop(callback) {
             addEventListener("drop", async (event) => {
                 const files = [...(event.dataTransfer?.files ?? [])];
@@ -564,6 +577,8 @@ mod web {
         fn show_tab();
         /// Whether the browser should ask before leaving the page.
         pub fn set_unsaved(unsaved: bool);
+        /// Whether the last movement of the wheel was a step of a mouse. It only knows after the first call.
+        pub fn wheel_steps() -> bool;
         fn on_file_drop(callback: &Closure<dyn FnMut(f32, f32, js_sys::Array)>);
         fn on_pasted(callback: &Closure<dyn FnMut(String, js_sys::Array)>);
         #[wasm_bindgen(js_name = on_two_fingers)]
@@ -679,7 +694,7 @@ mod font_tests {
         let facts = pdfrond_pdf::Facts { date: "", file: "", time: "D:20261229120000Z" };
         let document = Document::blank(400.0, 300.0).unwrap();
         let texts = ["\u{3A9}\u{17C} {page}", "\u{4E2D}", "\u{5E9}\u{5DC}\u{5D5}\u{5DD}", "\u{41F}\u{440}", "", ""].map(str::to_string);
-        let wanted = pdfrond_pdf::HeaderFooter { texts, size: 12.0, margin: 20.0, color: [0; 3], pages: None, skip_first: false, start: 1 };
+        let wanted = pdfrond_pdf::HeaderFooter { texts, size: 12.0, margin: 20.0, color: [0; 3], pages: None, skip_first: false, start: 1, extras: vec![] };
         let new = Document::open(document.with_header_footer(Some(&wanted), facts, None).unwrap().save()).unwrap();
         let text: String = new.text(0).unwrap().iter().map(|c| c.text.as_str()).collect();
         assert_eq!(text, "\u{3A9}\u{17C} 1\u{4E2D}\u{41F}\u{440}");

@@ -497,6 +497,9 @@ impl Viewer {
                 div()
                     .flex()
                     .gap_2()
+                    // Where there is no room, they go on below.
+                    .flex_wrap()
+                    .justify_end()
                     .child(
                         text_button("signature-clear", "Clear", false, t)
                             .when(blank, |d| d.opacity(0.4))

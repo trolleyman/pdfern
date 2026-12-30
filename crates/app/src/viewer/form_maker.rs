@@ -165,6 +165,7 @@ pub(super) fn as_annotation(id: usize, rect: [f32; 4], signed: bool) -> Annotati
         kind: Kind::Drawing,
         rect,
         parts: vec![],
+        quads: vec![],
         shape: Shape::new(rect),
         text: String::new(),
         author: String::new(),

@@ -181,6 +181,7 @@ impl Viewer {
                 let step = if *back { count - 1 } else { 1 };
                 let next = (1..=count).map(|n| (at + n * step) % count).find(|i| !is_hidden(*i)).unwrap_or(at);
                 panel.fields[next].clone().update(cx, |f, cx| f.take_focus(window, cx));
+                self.note_line(next, cx);
             }
         }
     }
@@ -210,7 +211,7 @@ impl Viewer {
         }
         let anew = panel.shown.is_empty();
         panel.shown.extend(&pages);
-        let Some(document) = (if anew { self.base() } else { self.document.clone() }) else { return };
+        let Some(document) = (if anew { self.beside_base() } else { self.document.clone() }) else { return };
         match self.with_running(&document, Some(&pages), cx) {
             Ok(new) => self.preview(new, "", cx),
             Err(problem) => {
@@ -222,9 +223,9 @@ impl Viewer {
     }
 
     pub(super) fn apply_beside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(panel), Some(document)) = (&self.beside, self.base()) else { return };
+        let (Some(panel), Some(document), Some(base)) = (&self.beside, self.base(), self.beside_base()) else { return };
         let is_crop = matches!(panel.form, Form::Crop(_));
-        let new = if is_crop { self.with_crop(&document, cx) } else { self.with_running(&document, None, cx) };
+        let new = if is_crop { self.with_crop(&base, cx) } else { self.with_running(&base, None, cx) };
         match new {
             Ok(new) => {
                 let what = match panel.form {

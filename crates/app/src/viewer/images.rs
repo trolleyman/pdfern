@@ -432,19 +432,25 @@ impl Viewer {
         let buttons = div()
             .pt_1()
             .flex()
+            .flex_wrap()
             .justify_end()
             .gap_2()
             .child(text_button("images-cancel", "Cancel", false, t).on_click(cx.listener(|this, _, window, cx| {
                 this.close_imaging(window, cx);
             })))
             .child(
-                text_button("images-export", "Save...", true, t)
+                text_button("images-export", if cfg!(target_family = "wasm") { "Download" } else { "Save..." }, true, t)
                     .when(!can, |d| d.opacity(0.4))
                     .on_click(cx.listener(|this, _, window, cx| this.export_images(window, cx))),
             );
         let content = Self::panel(t)
             .w(px(420.0))
-            .child(Self::panel_title(if panel.single { "Save as image" } else { "Save as images" }))
+            .child(Self::panel_title(match (cfg!(target_family = "wasm"), panel.single) {
+                (false, true) => "Save as image",
+                (false, false) => "Save as images",
+                (true, true) => "Download as image",
+                (true, false) => "Download as images",
+            }))
             .child(row("Format", options(&FORMATS, panel.format, t, choose_format)))
             .when(panel.format == Format::Jpeg, |d| d.child(row("Quality", options(&QUALITIES, panel.quality, t, choose_quality))))
             .child(row("Resolution", options(&RESOLUTIONS, panel.dpi, t, choose_dpi)))

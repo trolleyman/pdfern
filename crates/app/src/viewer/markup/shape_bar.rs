@@ -184,8 +184,9 @@ impl Viewer {
         let now = self.size_now(what, chosen);
         let (dash, ends) = self.line_look(what, chosen);
         let zoom = self.zoom;
-        let is_line = what == Measure::Edge && self.figure_now(chosen).is_some_and(Figure::is_line);
-        let long = if is_line { WIDE_ROW } else { ROW };
+        // A plain line has no ends to choose, or it would be an arrow.
+        let has_ends = what == Measure::Edge && self.figure_now(chosen) == Some(Figure::Arrow);
+        let long = if has_ends { WIDE_ROW } else { ROW };
         let sizes = what.choices().iter().filter(|s| **s > 0.0).enumerate().map(|(i, size)| {
             let wide = (size * zoom).clamp(0.75, THICKEST);
             let shown = lines(move |at| vec![vec![at((wide / 2.0, 8.0)), at((long - wide / 2.0, 8.0))]], wide, t.text);
@@ -215,7 +216,7 @@ impl Viewer {
                 choice(("line-dash", i), path, name, false, d == dash).on_click(cx.listener(move |this, _, _, cx| this.use_dash(chosen, d, cx)))
             }))
         });
-        let ends = is_line.then(|| {
+        let ends = has_ends.then(|| {
             let row = |which: usize| {
                 part(["Start", "End"][which]).children(End::ALL.into_iter().enumerate().map(|(i, end)| {
                     let ((path, name), mut new) = (end_look(end), ends);

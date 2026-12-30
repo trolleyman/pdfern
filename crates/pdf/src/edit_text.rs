@@ -154,6 +154,7 @@ pub struct PassageState {
     text: String,
     cells: Vec<Cell>,
     last: Cell,
+    reach: (f32, bool, bool),
 }
 
 impl PassageState {
@@ -228,6 +229,8 @@ pub struct Passage {
     /// Whether spaces are only gaps.
     gaps: bool,
     wraps: bool,
+    /// Whether somebody chose how wide it is.
+    sized: bool,
     /// For text that comes when everything else is gone.
     last: Cell,
     /// The same text once more, slightly shifted, as a shadow or to look bold.
@@ -358,7 +361,7 @@ impl Document {
         }
     }
 
-    fn form_at(&self, items: &Items, step: usize, resources: &Dict) -> Option<Arc<Stream>> {
+    pub(crate) fn form_at(&self, items: &Items, step: usize, resources: &Dict) -> Option<Arc<Stream>> {
         let step = items.steps.get(step).filter(|s| s.op() == b"Do")?;
         let all = self.file.get(resources, "XObject");
         let form = self.file.get(all.dict()?, step.name.as_deref()?);
@@ -472,6 +475,7 @@ impl Passage {
             space: 0.25,
             gaps: false,
             wraps,
+            sized: false,
             last: Cell {
                 text: String::new(),
                 id: NEW,
@@ -842,10 +846,26 @@ impl Passage {
     }
 
     pub fn is_changed(&self) -> bool {
+        if self.sized {
+            return true;
+        }
         // A space at the end that is only a gap does not show, nor does it get into the file.
         let blank = |c: &Cell| c.id == NEW && c.is_space() && c.ink == Ink::None;
         let count = self.cells.iter().rposition(|c| !blank(c)).map_or(0, |i| i + 1);
         count != self.original.len() || self.cells[..count].iter().enumerate().any(|(i, c)| c.id != i || !c.is_plain())
+    }
+
+    /// How far to the right its lines can go, if somebody chose that.
+    pub fn reach(&self) -> Option<f32> {
+        self.sized.then_some(self.right)
+    }
+
+    /// Makes it as wide as this, with the breaks between its lines where they fall then.
+    pub fn set_reach(&mut self, document: &Document, right: f32) {
+        let least = self.left + 2.0 * self.lines.iter().map(|l| l.size).fold(1.0, f32::max);
+        self.find_divided(document);
+        (self.right, self.wraps, self.sized) = (right.max(least), true, true);
+        self.lay_out();
     }
 
     /// Letters that look different, as the font in the file lacks them and only a similar one has them.
@@ -867,12 +887,13 @@ impl Passage {
 
     /// What it says and how that looks, to go back to.
     pub fn state(&self) -> PassageState {
-        PassageState { text: self.text.clone(), cells: self.cells.clone(), last: self.last.clone() }
+        PassageState { text: self.text.clone(), cells: self.cells.clone(), last: self.last.clone(), reach: (self.right, self.wraps, self.sized) }
     }
 
     /// Goes back to a state that this passage had before.
     pub fn restore(&mut self, state: PassageState) {
         (self.text, self.cells, self.last) = (state.text, state.cells, state.last);
+        (self.right, self.wraps, self.sized) = state.reach;
         if self.is_changed() { self.lay_out() } else { self.show_original() }
     }
 
@@ -881,7 +902,7 @@ impl Passage {
         if self.text == text {
             return;
         }
-        if text == self.was && self.cells.iter().all(Cell::is_plain) {
+        if text == self.was && !self.sized && self.cells.iter().all(Cell::is_plain) {
             return self.show_original();
         }
         let same = |a: &mut dyn Iterator<Item = (u8, u8)>| a.take_while(|(a, b)| a == b).count();
@@ -1317,6 +1338,9 @@ impl Passage {
 
     /// Whether a whole line of the file is at a cell and can stay as it is. Returns its end.
     fn intact(&self, at: usize) -> Option<usize> {
+        if self.sized {
+            return None;
+        }
         let first = self.cells.get(at).filter(|c| c.id != NEW)?;
         let line = &self.lines[first.line];
         let end = at + line.cells.len();
@@ -1390,6 +1414,8 @@ impl Passage {
                 let last = (at..end).rev().find(|i| seen(&self.cells[*i])).map_or(at, |i| i + 1);
                 let ends = end == count || self.cells[end - 1].is_break();
                 let left = match self.align {
+                    Align::Center if self.sized => (self.left + self.right - long) / 2.0,
+                    Align::Right if self.sized => self.right - long,
                     Align::Center => (self.lines[beside].left + self.lines[beside].right - long) / 2.0,
                     Align::Right => self.lines[beside].right - long,
                     _ => left,
@@ -2205,5 +2231,29 @@ mod tests {
         assert_eq!(again.looks(&new, 10..13).and_then(|l| l.color), Some([255, 0, 0]));
         passage.restyle(&document, 0..4, Restyle::Bold(false));
         assert!(passage.is_changed());
+    }
+
+    #[test]
+    fn a_paragraph_gets_another_width() {
+        for rotate in [0, 90] {
+            let document = page(rotate);
+            let mut passage = open(&document, "below");
+            let (old, was, words) = (passage.state(), passage.rect(), passage.text().to_string());
+            passage.set_reach(&document, 90.0);
+            assert!(passage.is_changed() && passage.rows().len() > 3 && passage.text() == words);
+            assert!(passage.rows().iter().all(|r| r.places.last().unwrap().1 < 95.0));
+            let saved = Document::open(passage.written(&document).unwrap().save()).unwrap();
+            let text = saved.page_text(0);
+            let text = text.slice(0..text.len()).split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(text.contains(&words), "{text}");
+            // Typing keeps the width, and wider makes fewer lines.
+            passage.retype(&document, &format!("{words} More"), words.len() + 5);
+            assert_eq!(passage.reach(), Some(90.0));
+            let narrow = passage.rows().len();
+            passage.set_reach(&document, 400.0);
+            assert!(passage.rows().len() < narrow);
+            passage.restore(old);
+            assert!(!passage.is_changed() && passage.rect() == was && passage.reach().is_none());
+        }
     }
 }

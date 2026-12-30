@@ -111,6 +111,7 @@ fn open_window(file: Option<Result<Chosen, SharedString>>, bench: bool, cx: &mut
             #[cfg(target_family = "wasm")]
             {
                 let (this, window) = (cx.entity(), window.to_async(cx));
+                platform::wheel_steps();
                 platform::on_two_fingers({
                     let (this, window) = (this.clone(), window.clone());
                     move |x, y, dx, dy, larger| {

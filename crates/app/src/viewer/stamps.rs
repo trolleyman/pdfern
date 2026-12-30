@@ -453,6 +453,9 @@ impl Viewer {
             div()
                 .flex()
                 .gap_2()
+                // Where there is no room, they go on below.
+                .flex_wrap()
+                .justify_end()
                 .children(again)
                 .child(div().flex_1())
                 .child(text_button("stamps-cancel", "Cancel", false, t).on_click(cx.listener(|this, _, window, cx| {

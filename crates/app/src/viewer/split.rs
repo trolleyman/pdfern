@@ -317,6 +317,7 @@ impl Viewer {
         let buttons = div()
             .pt_1()
             .flex()
+            .flex_wrap()
             .justify_end()
             .gap_2()
             .child(text_button("split-cancel", "Cancel", false, t).on_click(cx.listener(|this, _, window, cx| {

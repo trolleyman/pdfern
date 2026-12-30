@@ -93,11 +93,18 @@ pub enum Rework {
     /// From one shape to another.
     Shape(Shape, Shape),
     Remove,
+    /// Stays where it is, but each line of text is something of its own from then on.
+    Split,
 }
+
+/// The tag of marked content around text that was moved, with a number after it. Such text is not joined to what is close to it now.
+const PART: &str = "PdfrondPart";
 
 /// Part of a line of text while lines and blocks are put together.
 #[derive(Clone)]
 struct Piece {
+    /// The number of the part that it was made with a change, or 0.
+    part: u32,
     turn: u8,
     /// Its angle if that is no quarter turn. Then `rect` is as if it was turned back around the corner of the page.
     tilt: f32,
@@ -128,7 +135,7 @@ fn piece(chars: &[TextChar], step: usize) -> Option<Piece> {
     let first = seen.first()?;
     let rect = seen.iter().map(|c| [c.x, c.y, c.x + c.width, c.y + c.height]).reduce(union)?;
     let text = chars.iter().map(|c| c.text.as_str()).collect();
-    rect.iter().all(|v| v.is_finite()).then_some(Piece { turn: first.turn, tilt: 0.0, rect, text, steps: vec![step] })
+    rect.iter().all(|v| v.is_finite()).then_some(Piece { part: 0, turn: first.turn, tilt: 0.0, rect, text, steps: vec![step] })
 }
 
 /// The same for text at an angle that is no quarter turn, whose characters have rectangles that are too large.
@@ -143,7 +150,7 @@ fn tilted_piece(chars: &[TextChar], shown: &[Shown], ctm: Transform, tm: Transfo
     let ends = shown.iter().filter(seen).map(|s| (s.x * unit, (s.x + s.wide) * unit)).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))?;
     let rect = [from.0 + ends.0, from.1 - 0.8 * size, from.0 + ends.1, from.1 + 0.2 * size];
     let text = shown.iter().filter_map(|s| chars.get(s.char)).map(|c| c.text.as_str()).collect();
-    rect.iter().all(|v| v.is_finite()).then_some(Piece { turn: 0, tilt, rect, text, steps: vec![step] })
+    rect.iter().all(|v| v.is_finite()).then_some(Piece { part: 0, turn: 0, tilt, rect, text, steps: vec![step] })
 }
 
 /// How a rectangle lies on the page that was turned back by an angle.
@@ -167,7 +174,8 @@ fn lines(pieces: Vec<Piece>) -> Vec<Piece> {
             let on_line = (bottom - b).abs() < 0.35 * high && height.min(b - t) > 0.45 * high;
             // Raised and lowered marks are small and close.
             let beside = big.0 - 0.15 * high < center && center < big.1 + 0.15 * high && start < e + 0.4 * high && end > s - 0.4 * high;
-            line.turn == piece.turn
+            line.part == piece.part
+                && line.turn == piece.turn
                 && (line.tilt - piece.tilt).abs() < 0.5
                 && (on_line || beside)
                 && start < e + 1.2 * high
@@ -202,7 +210,8 @@ fn blocks(lines: Vec<Piece>) -> Vec<Vec<Piece>> {
             let [s, t, e, b] = last.upright();
             let (low, high) = (height.min(b - t), height.max(b - t));
             let shared = end.min(e) - start.max(s);
-            last.turn == line.turn
+            last.part == line.part
+                && last.turn == line.turn
                 && (last.tilt - line.tilt).abs() < 0.5
                 && low > 0.75 * high
                 && top - t > 0.6 * low
@@ -234,6 +243,7 @@ fn shape_of(ctm: Transform) -> Option<Shape> {
 fn effect(change: &Rework) -> Option<Transform> {
     Some(match change {
         Rework::Remove => return None,
+        Rework::Split => Transform::identity(),
         Rework::Move(x, y) => Transform::from_translate(*x, *y),
         Rework::Shape(from, to) => {
             let place = |s: &Shape| {
@@ -253,6 +263,64 @@ pub(crate) fn write_matrix(t: Transform) -> String {
     [t.sx, t.ky, t.kx, t.sy, t.tx, t.ty].map(|v| if v.abs() < 1e-7 { "0".to_string() } else { format!("{v:.7}") }).join(" ")
 }
 
+/// Which part each operator belongs to that is in one: the innermost.
+fn parts_of(steps: &[Step]) -> HashMap<usize, u32> {
+    let mut open: Vec<Option<u32>> = vec![];
+    let mut out = HashMap::new();
+    for (i, step) in steps.iter().enumerate() {
+        match step.op() {
+            b"BMC" | b"BDC" => open.push(part_number(step)),
+            b"EMC" => {
+                open.pop();
+            }
+            _ => out.extend(open.iter().rev().find_map(|p| *p).map(|p| (i, p))),
+        }
+    }
+    out
+}
+
+fn part_number(step: &Step) -> Option<u32> {
+    step.name.as_deref()?.strip_prefix(PART)?.parse().ok()
+}
+
+impl Items {
+    fn next_part(&self) -> u32 {
+        self.steps.iter().filter_map(part_number).max().unwrap_or(0).saturating_add(1)
+    }
+
+    /// The numbers that text gets which is moved or split. Empty if it is a part already.
+    fn new_parts(&self, chosen: &HashSet<usize>, split: bool) -> HashMap<usize, u32> {
+        let next = self.next_part();
+        let texts = self.list.iter().filter(|i| i.kind == ItemKind::Text);
+        if split {
+            let lines = texts.flat_map(|i| &i.lines).filter(|l| l.1.iter().any(|s| chosen.contains(s)));
+            return lines.zip(next..).flat_map(|(l, part)| l.1.iter().map(move |s| (*s, part))).collect();
+        }
+        let known = parts_of(&self.steps);
+        let ours: HashSet<usize> = texts.flat_map(|i| &i.lines).flat_map(|l| &l.1).copied().filter(|s| chosen.contains(s)).collect();
+        let first = ours.iter().next().and_then(|s| known.get(s));
+        let is_one = first.is_some_and(|part| {
+            let shows = |s: &&usize| matches!(self.steps[**s].kind, StepKind::Show { .. });
+            ours.iter().all(|s| known.get(s) == Some(part)) && known.iter().filter(|k| k.1 == part).map(|k| k.0).filter(shows).all(|s| ours.contains(s))
+        });
+        if is_one { HashMap::new() } else { ours.into_iter().map(|s| (s, next)).collect() }
+    }
+
+    /// The colour of a text, unless it is a pattern.
+    pub(crate) fn color_of(&self, item: &Item) -> Option<[u8; 3]> {
+        let step = self.steps.get(*item.lines.first()?.1.first()?)?;
+        let StepKind::Show { look: Some(look), .. } = &step.kind else { return None };
+        look.color.map(|c| c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8))
+    }
+
+    /// The size of a text in points on the page.
+    pub(crate) fn size_of(&self, item: &Item) -> Option<f32> {
+        let step = self.steps.get(*item.lines.first()?.1.first()?)?;
+        let StepKind::Show { look: Some(look), ctm, tm, .. } = &step.kind else { return None };
+        direction(*ctm, *tm, look).map(|d| d.2)
+    }
+}
+
 impl Document {
     /// The text, pictures and shapes that the page itself draws. Those inside of a form are one picture with it.
     pub fn items(&self, index: usize) -> Result<Items, Error> {
@@ -260,10 +328,25 @@ impl Document {
         self.items_from(index, |run| run.trace(page))
     }
 
+    /// The same with headers, footers and watermarks, which are pictures then.
+    pub(crate) fn items_and_running(&self, index: usize) -> Result<Items, Error> {
+        let page = self.page(index)?;
+        self.items_from(index, |run| {
+            run.with_running = true;
+            run.trace(page)
+        })
+    }
+
     /// The same for what a form draws, which is there because of an operator of what is around it.
     pub(crate) fn items_of_form(&self, index: usize, around: &Items, step: usize, form: &Stream, outer: &Dict) -> Result<Items, Error> {
         let StepKind::Picture { ctm, .. } = around.steps[step].kind else { return Err(refused()) };
         self.items_from(index, |run| run.trace_form(form, ctm, outer))
+    }
+
+    /// The same for a form that is drawn in the coordinates of the page.
+    pub(crate) fn items_of_form_on(&self, index: usize, form: &Stream, outer: &Dict) -> Result<Items, Error> {
+        let place = page_transform(self.page(index)?, 1.0);
+        self.items_from(index, |run| run.trace_form(form, place, outer))
     }
 
     fn items_from(&self, index: usize, trace: impl FnOnce(&mut interpret::Interpreter) -> Vec<u8>) -> Result<Items, Error> {
@@ -281,6 +364,7 @@ impl Document {
         let mut rects = BTreeMap::new();
         let mut unseen: Vec<(usize, [f32; 4])> = vec![];
         let mut shapes: Vec<([f32; 4], Item)> = vec![];
+        let parts = parts_of(&steps);
         for (i, step) in steps.iter().enumerate() {
             match &step.kind {
                 StepKind::Show { chars: range, mode, ctm, tm, glyphs, look, .. } => {
@@ -294,7 +378,7 @@ impl Document {
                         3 => unseen.extend(piece.map(|p| (i, p.rect))),
                         // It cuts out something else, which would show in full without it.
                         4.. => {}
-                        _ => pieces.extend(piece),
+                        _ => pieces.extend(piece.map(|p| Piece { part: parts.get(&i).copied().unwrap_or(0), ..p })),
                     }
                 }
                 StepKind::Picture { ctm, bbox: area, .. } => {
@@ -415,7 +499,12 @@ impl Document {
         let mut names = Names::new(self, page.resources.dict(), page.resources.dict());
         // Colour gradients and the like stay with the page, unless they are told where to go.
         names.patterns = effect.and_then(|e| within(page_transform(page, 1.0), e));
-        let content = items.rewritten(&chosen.iter().copied().collect(), effect, &mut names).ok_or_else(refused)?;
+        let chosen: HashSet<usize> = chosen.iter().copied().collect();
+        names.is_split = matches!(change, Rework::Split);
+        if effect.is_some() {
+            names.parts = items.new_parts(&chosen, names.is_split);
+        }
+        let content = items.rewritten(&chosen, effect, &mut names).ok_or_else(refused)?;
         let stream = self.file.fresh_number();
         let mut new = (*page.dict).clone();
         new.0.insert("Contents".into(), Object::Ref(stream, 0));
@@ -446,9 +535,10 @@ impl Document {
         let (missing, open) = there.balance();
         let mut content = b"\n".to_vec();
         content.extend(b"Q ".repeat(open));
-        content.extend(format!("q {} cm\n", write_matrix(place)).bytes());
+        let tag = there.next_part();
+        content.extend(format!("/{PART}{tag} BMC q {} cm\n", write_matrix(place)).bytes());
         content.extend(part);
-        content.extend(b"\nQ\n");
+        content.extend(b"\nQ EMC\n");
         let mut changes = vec![];
         let mut add = |data: &[u8]| {
             let num = self.file.fresh_number();
@@ -494,6 +584,9 @@ struct Names<'a> {
     patterns: Option<Transform>,
     known: HashMap<(&'static str, Arc<str>), Arc<str>>,
     added: bool,
+    /// The number of the part that each operator with text gets.
+    parts: HashMap<usize, u32>,
+    is_split: bool,
     /// Patterns that were copied.
     objects: Vec<(u32, Object)>,
 }
@@ -505,7 +598,7 @@ impl<'a> Names<'a> {
             _ => false,
         };
         let (old, new) = (old.cloned().unwrap_or_default(), new.cloned().unwrap_or_default());
-        Names { document, old, new, is_same, patterns: None, known: HashMap::new(), added: false, objects: vec![] }
+        Names { document, old, new, is_same, patterns: None, known: HashMap::new(), added: false, parts: HashMap::new(), is_split: false, objects: vec![] }
     }
 
     fn resources(&self) -> Dict {
@@ -655,13 +748,15 @@ impl Items {
 
     /// Some operators in a state of their own, drawn elsewhere.
     fn moved_part(&self, from: usize, to: usize, ctm: Transform, effect: Transform, names: &mut Names) -> Option<Vec<u8>> {
-        let mut part = format!("\nq {} cm\n", write_matrix(within(ctm, effect)?)).into_bytes();
+        let tag = (from..=to).find_map(|i| names.parts.get(&i).copied());
+        let mut part = tag.map(|tag| format!("\n/{PART}{tag} BMC").into_bytes()).unwrap_or_default();
+        part.extend(format!("\nq {} cm\n", write_matrix(within(ctm, effect)?)).bytes());
         for i in self.patterns_before(from) {
             part.extend(self.raw(i, names));
             part.push(b'\n');
         }
         (from..=to).for_each(|i| part.extend(self.raw(i, names)));
-        part.extend(b"\nQ\n");
+        part.extend(if tag.is_some() { &b"\nQ EMC\n"[..] } else { &b"\nQ\n"[..] });
         Some(part)
     }
 
@@ -738,7 +833,7 @@ impl Items {
         let mut done: HashSet<usize> = HashSet::new();
 
         // What has a graphics state of its own moves with its clip, which would hide it in its new place.
-        if let Some(effect) = effect {
+        if let Some(effect) = effect.filter(|_| !names.is_split) {
             for (from, to, ctm) in self.groups(chosen) {
                 let (start, end) = (self.steps[from].start, self.steps[to].end);
                 new.insert(start, (end, self.moved_part(from, to, ctm, effect, names)?));
@@ -867,6 +962,10 @@ impl Items {
                         Some(effect) => within(*ctm, effect)?.pre_concat(*tm),
                         None => continue,
                     };
+                    let tag = names.parts.get(&i).filter(|_| effect.is_some());
+                    if let Some(tag) = tag {
+                        out.extend(format!("\n/{PART}{tag} BMC").bytes());
+                    }
                     out.extend(format!("\n{} Tm ", write_matrix(place)).bytes());
                     match quoted {
                         Some((text, _)) => {
@@ -877,6 +976,9 @@ impl Items {
                             out.extend(format!("<{hex}> Tj").bytes());
                         }
                         None => out.extend(raw),
+                    }
+                    if tag.is_some() {
+                        out.extend(b" EMC");
                     }
                 }
                 StepKind::Paint(_) if chosen.contains(&i) => {
@@ -1157,7 +1259,7 @@ mod tests {
 
     #[test]
     fn raised_marks_belong_to_their_line() {
-        let char = |text: &str, x: f32, y: f32, size: f32| TextChar { text: text.into(), x, y, width: size / 2.0, height: size, turn: 0 };
+        let char = |text: &str, x: f32, y: f32, size: f32| TextChar { text: text.into(), x, y, width: size / 2.0, height: size, turn: 0, slant: None };
         let pieces = [char("a", 10.0, 100.0, 12.0), char("1", 16.0, 98.0, 6.0), char("b", 19.0, 100.0, 12.0), char("2", 25.5, 109.0, 5.0)];
         let lines = lines(pieces.iter().enumerate().filter_map(|(i, c)| piece(std::slice::from_ref(c), i)).collect());
         assert_eq!(lines.len(), 1);
@@ -1173,5 +1275,38 @@ mod tests {
         assert!(!new.list.iter().any(|i| i.text.contains("second")));
         let texts: Vec<&str> = new.list.iter().map(|i| i.text.as_str()).collect();
         assert!(texts.contains(&"First line of it") && texts.contains(&"third line"), "{texts:?}");
+    }
+
+    fn again(document: &Document) -> Document {
+        Document::open(document.save()).unwrap()
+    }
+
+    #[test]
+    fn moved_text_stays_apart() {
+        for rotate in [0, 90] {
+            let old = page(rotate);
+            let items = old.items(0).unwrap();
+            let texts = |items: &Items| items.list.iter().filter(|i| i.kind == ItemKind::Text).map(|i| i.text.clone()).collect::<Vec<_>>();
+            assert_eq!(texts(&items).len(), 2);
+            // Right below the paragraph, where it would be another line of it.
+            let find = |items: &Items, text: &str| items.list.iter().find(|i| i.text.contains(text)).cloned().unwrap();
+            let steps = |i: &Item| i.lines.iter().flat_map(|l| l.1.clone()).collect::<Vec<_>>();
+            let (block, other) = (find(&items, "First"), find(&items, "Else"));
+            let last = block.lines[block.lines.len() - 1].0;
+            let by = if rotate == 0 { (last[0] - other.rect[0], last[3] - other.rect[1]) } else { (last[0] - other.rect[2], last[1] - other.rect[1]) };
+            let new = again(&old.rework(0, &items, &steps(&other), &Rework::Move(by.0, by.1)).unwrap());
+            let items = new.items(0).unwrap();
+            assert!(texts(&items).contains(&block.text), "{:?}", texts(&items));
+            // Moving it again makes no more marks.
+            let other = find(&items, "Else");
+            let more = again(&new.rework(0, &items, &steps(&other), &Rework::Move(1.0, 1.0)).unwrap());
+            let items = more.items(0).unwrap();
+            assert_eq!(items.steps.iter().filter_map(part_number).collect::<HashSet<_>>().len(), 1);
+            // Its lines one by one.
+            let block = find(&items, "First");
+            let split = again(&more.rework(0, &items, &steps(&block), &Rework::Split).unwrap());
+            assert_eq!(split.render(0, 1.0).unwrap().rgba, more.render(0, 1.0).unwrap().rgba);
+            assert_eq!(texts(&split.items(0).unwrap()).len(), texts(&items).len() + block.lines.len() - 1);
+        }
     }
 }

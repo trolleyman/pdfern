@@ -198,6 +198,7 @@ impl Viewer {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .justify_end()
                     .gap_2()
                     .child(text_button("compress-cancel", if is_done && !helps { "Close" } else { "Cancel" }, false, t).on_click(cx.listener(
@@ -206,7 +207,7 @@ impl Viewer {
                         },
                     )))
                     .child(
-                        text_button("compress-save", "Save as...", true, t)
+                        text_button("compress-save", if cfg!(target_family = "wasm") { "Download" } else { "Save as..." }, true, t)
                             .when(!can, |d| d.opacity(0.4))
                             .on_click(cx.listener(|this, _, window, cx| this.save_compressed(window, cx))),
                     ),

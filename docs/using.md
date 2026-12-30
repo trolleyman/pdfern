@@ -17,26 +17,37 @@ They are at the bottom of the pages, or at one side, which is a setting. F6 hide
 
 | Tool | What it does |
 | --- | --- |
-| Select multiple | Drag a rectangle around several things, to move, colour or delete them together. "Include page content" also takes what is part of the page. |
-| Edit text | Click on text and type, whether it is a text box or part of the page. |
-| Move elements | Drag text, pictures and shapes, also to another page. The round handle turns them. A click on a highlight takes that, and one more click takes what is below it. |
+| Select | The usual one: select text, and choose what was added. A click on the tool that is in use comes back to it. |
+| Rectangle select | Drag a rectangle around several things, to move, colour or delete them together. "Include page content" also takes what is part of the page. |
+| Edit text | Click on text and type, whether it is a text box or part of the page. The round handle turns text of the page, and the one at its side makes it wider or narrower. |
+| Move | Drag text, pictures and shapes, also to another page. The round handle turns them. A click on a highlight takes that, and one more click takes what is below it. Text that is moved stays apart from what is close to it, and a paragraph can be split into its lines. |
 | Highlight, underline, strikethrough | Drag over text. Beside text, the highlighter draws freely. |
 | Comment | Click where it should go. Comments can be answered and resolved in the sidebar. |
 | Text box | Click and type, or drag out how wide it should be. |
-| Draw, erase | What is drawn without a longer pause is one drawing. The eraser only takes away what it touches. |
-| Shapes | Boxes, ovals, triangles, lines and arrows. With Shift, sides are equal and lines are straight. |
-| Picture, signature, stamp | Signatures and stamps are kept for the next time. |
-| Form fields | Add and change the fields of a form. Without this tool, forms are filled in. |
+| Draw, erase | What is drawn without a longer pause is one drawing. One can be split into its strokes, and several with the same look can become one. The eraser only takes away what it touches. |
+| Shape | Boxes, ovals, triangles, lines and arrows. With Shift, sides are equal and lines are straight. |
+| Image, signature, stamp | Signatures and stamps are kept for the next time. |
+| Form field | Add and change the fields of a form. Without this tool, forms are filled in. |
 | Links, redact, sign with a certificate | Behind "..." |
 
 Each tool has its own colour. The last colour in the row can be any: pick it, type it as `#1f5fbf` or `31, 95, 191`, or take it from the page.
 
-Redacting is in two steps: mark what should go, then remove all of it at once. It is then really gone from the file, not only covered.
+Redacting is in two steps: mark what should go, then remove all of it at once. It is then really gone from the file, not only covered. Of an image, only the part
+in the marked area goes, together with all of its metadata.
 
 ## The pages
 
 Pages are changed in the sidebar. Drag them to another place, choose several with Ctrl or Shift, and use the right mouse button for the rest.
 A PDF or picture that is dropped there is added. Pages can also be dragged onto the tab of another file, or out of the window.
+
+### Headers and footers
+
+Click twice at the top or bottom of a page, or use "Header and footer" in the menu, and type on the page itself: on the left, in the middle or on the
+right. The buttons beside the page put in its number, how many there are, the date or the name of the file, which are right on every page. Two clicks
+on the rest of the page finish it.
+
+Images go there too, and so does anything else that was added to a page: choose it and use "Put on every page". A header or footer of another program
+can be changed in the same way. Only the pages that say the same get the change.
 
 ## Keys
 

@@ -53,6 +53,13 @@ impl Arrange {
         self.inner.clear();
     }
 
+    /// What is chosen as the page has it.
+    fn known(&self, chosen: &Chosen) -> Option<&pdfrond_pdf::Item> {
+        let items = self.items.get(&chosen.page)?.as_ref()?;
+        let first = chosen.steps.first()?;
+        items.list.iter().find(|i| i.lines.iter().any(|l| l.1.contains(first)))
+    }
+
     pub(super) fn leave(&mut self) {
         *self = Self::default();
     }
@@ -78,6 +85,7 @@ fn as_annotation(c: &Chosen, shape: Shape) -> Annotation {
         kind: if bare { Kind::Text } else { Kind::Picture },
         rect: [edge(f32::min, |p| p.0), edge(f32::min, |p| p.1), edge(f32::max, |p| p.0), edge(f32::max, |p| p.1)],
         parts: vec![],
+        quads: vec![],
         shape,
         author: String::new(),
         color: [0; 3],
@@ -165,7 +173,7 @@ impl Viewer {
                 Shape { center: ((old.center.0 + dx).clamp(0.0, w), (old.center.1 + dy).clamp(0.0, h)), ..old }
             }
             Some(Action::Resize(side)) => resize(&old, *side, p, chosen.kind == ItemKind::Picture, 8.0 / self.zoom),
-            Some(Action::Turn) => Shape { angle: markup::turned_to(&old, p), ..old },
+            Some(Action::Turn) => Shape { angle: self.turned_typing(markup::turned_to(&old, p)), ..old },
             None => return,
         };
         self.arrange.now = Some(new);
@@ -308,6 +316,16 @@ impl Viewer {
         true
     }
 
+    /// Makes each line of the chosen text something of its own, such as when it was moved to other text and became one with that.
+    fn split_text(&mut self, cx: &mut Context<Self>) {
+        let Some(chosen) = self.arrange.chosen.take() else { return };
+        let (Some(base), Some(items)) = (self.base(), self.items(chosen.page)) else { return };
+        match base.rework(chosen.page, &items, &chosen.steps, &Rework::Split) {
+            Ok(new) => self.edit(new, "split text", cx),
+            Err(e) => self.say(format!("Could not split this: {}", e.0), cx),
+        }
+    }
+
     /// Beside what is chosen: what can be done with it.
     pub(super) fn arrange_card(&self, t: Theme, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let chosen = self.arrange.chosen.as_ref().filter(|_| self.is_arranging() && self.arrange.now.is_none() && self.arrange.action.is_none())?;
@@ -315,16 +333,31 @@ impl Viewer {
         if to.1 < 0.0 || from.1 > self.view.1 {
             return None;
         }
-        let wide = 40.0;
-        let left = ((from.0 + to.0 - wide) / 2.0).min(self.view.0 - SCROLLBAR - 8.0 - wide).max(8.0);
-        // Below it, or above if the tools are in the way.
-        let top = if to.1 + 54.0 < self.view.1 - 64.0 { to.1 + 12.0 } else { (from.1 - 54.0).max(8.0) };
+        let a = as_annotation(chosen, chosen.shape);
+        let lines = if chosen.kind == ItemKind::Text { self.arrange.known(chosen).map_or(1, |i| i.lines.len()) } else { 1 };
+        let (left, top) = self.place_beside(chosen.page, &a, (from, to), (if lines > 1 { 72.0 } else { 40.0 }, 42.0));
+        let split = (lines > 1).then(|| icon_button("split-lines", "Split into lines", Look::Normal, t).on_click(cx.listener(|this, _, _, cx| this.split_text(cx))));
         let delete = icon_button("delete", "Delete (Del)", Look::Normal, t).on_click(cx.listener(|this, _, _, cx| {
             this.arrange_remove(cx);
         }));
         let card = div().id("arrange-card").absolute().left(px(left)).top(px(top)).p(px(4.0)).flex().gap(px(2.0)).rounded(px(10.0));
         let card = card.bg(t.panel).border_1().border_color(t.line).shadow_lg().occlude();
-        Some(card.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(delete))
+        Some(card.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).children(split).child(delete))
+    }
+
+    /// Begins to turn the text at a point. Its angle on the page can be more than that of its frame, which goes by quarters. None if that
+    /// is no text of the page itself.
+    pub(super) fn arrange_turn_text(&mut self, page: usize, at: Spot) -> Option<f32> {
+        let chosen = self.item_at(page, at).filter(|c| c.kind == ItemKind::Text)?;
+        let angle = chosen.shape.angle;
+        (self.arrange.chosen, self.arrange.action) = (Some(chosen), Some(Action::Turn));
+        (self.arrange.now, self.arrange.away) = (None, None);
+        Some(angle)
+    }
+
+    /// How what is chosen lies on the page.
+    pub(super) fn arrange_shape(&self) -> Option<Shape> {
+        self.arrange.chosen.as_ref().map(|c| c.shape)
     }
 
     /// Lets go of what is chosen. Whether there was something.
@@ -341,6 +374,18 @@ impl Viewer {
         own.or_else(|| self.texts_in_forms(page).iter().find(|i| i.is_at(at, 1.0)).map(|i| i.angle))
     }
 
+    /// Whether the mouse is on the knob that turns what is chosen, or is turning it.
+    pub(super) fn arrange_turns(&self) -> bool {
+        if !(self.is_arranging() || self.is_turning_text()) || self.arrange.chosen.is_none() {
+            return false;
+        }
+        match (&self.arrange.action, &self.arrange.chosen) {
+            (Some(action), _) => matches!(action, Action::Turn),
+            (None, Some(c)) => self.held_part(c.page, &as_annotation(c, c.shape)) == Some(None),
+            _ => false,
+        }
+    }
+
     pub(super) fn arrange_cursor(&mut self) -> CursorStyle {
         let (page, x, y) = self.point_on_page(self.mouse);
         if self.is_typing_over() {
@@ -349,7 +394,7 @@ impl Viewer {
         if let Some(chosen) = self.arrange.chosen.clone()
             && self.held_part(chosen.page, &as_annotation(&chosen, chosen.shape)) == Some(None)
         {
-            return CursorStyle::PointingHand;
+            return CursorStyle::OpenHand;
         }
         if self.item_at(page, (x, y)).is_some() { CursorStyle::OpenHand } else { CursorStyle::Arrow }
     }

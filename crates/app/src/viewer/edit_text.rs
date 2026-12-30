@@ -4,12 +4,15 @@ use super::markup::{Kept, Spot, Tool, lines};
 use super::steps::{Did, Steps};
 use super::*;
 use crate::field::Placed;
-use pdfrond_pdf::{Items, Kind, Looks, Passage, PassageState, Restyle, Rgb};
+use pdfrond_pdf::{Items, Kind, Looks, Passage, PassageState, Restyle, Rgb, Shape};
 use std::ops::Range;
 use std::time::Duration;
 
 /// Pages that take longer than this are drawn in the background, as elsewhere.
 const SLOW: Duration = Duration::from_millis(80);
+
+/// How many pixels the frame is away from the text.
+const MORE: f32 = 5.0;
 
 /// Text of a page that is being typed in.
 pub(super) struct TextEdit {
@@ -19,6 +22,8 @@ pub(super) struct TextEdit {
     base: Arc<Document>,
     /// Whether the mouse is selecting.
     selecting: bool,
+    /// The mouse makes it wider or narrower, and is this far from its right side.
+    widening: Option<f32>,
     /// The part of the page around the text as it is now, in pixels at a scale.
     picture: Option<(Arc<RenderImage>, [u32; 4], f32)>,
     /// The version that the picture is of.
@@ -46,8 +51,26 @@ struct Paused {
     selection: Range<usize>,
 }
 
+/// Text that is being turned by the knob of its frame. The typing goes on afterwards.
+struct Turning {
+    page: usize,
+    /// A point on the text before.
+    at: Spot,
+    /// How it lay on the page before, and how much more its letters are turned than that.
+    shape: Shape,
+    more: f32,
+}
+
+/// What of the frame around the text is at the mouse.
+#[derive(Clone, Copy, PartialEq)]
+enum Part {
+    Knob,
+    Side,
+}
+
 #[derive(Default)]
 pub(super) struct Typed {
+    turning: Option<Turning>,
     now: Option<TextEdit>,
     paused: Option<Paused>,
     /// The field, and what listens to it.
@@ -99,6 +122,7 @@ impl Viewer {
                     passage,
                     base,
                     selecting: false,
+                    widening: None,
                     picture: None,
                     shown: None,
                     slow: false,
@@ -165,9 +189,86 @@ impl Viewer {
         Some((point(px(x * self.zoom), px((y - first.top) * self.zoom)), on))
     }
 
+    /// The frame around the text in its own coordinates.
+    fn text_frame(&self, edit: &TextEdit) -> [f32; 4] {
+        let rows = edit.passage.rows();
+        let sides = rows.iter().flat_map(|r| r.places.iter().map(|p| p.1)).fold((f32::MAX, f32::MIN), |s, x| (s.0.min(x), s.1.max(x)));
+        let (top, last) = (rows.first().map_or(0.0, |r| r.top), rows.last().map_or(0.0, |r| r.top + r.height));
+        let more = MORE / self.zoom;
+        [sides.0 - more, top - more, edit.passage.reach().unwrap_or(sides.1) + more, last + more]
+    }
+
+    /// Where the knob for turning and the handle for the width are on the page.
+    fn text_handles(&self, edit: &TextEdit) -> [(Part, Spot); 2] {
+        let [l, t, r, b] = self.text_frame(edit);
+        let knob = edit.passage.to_page(((l + r) / 2.0, t - markup::KNOB / self.zoom));
+        [(Part::Knob, knob), (Part::Side, edit.passage.to_page((r, (t + b) / 2.0)))]
+    }
+
+    fn frame_part(&self) -> Option<Part> {
+        let edit = self.typed.now.as_ref()?;
+        let at = self.local(self.mouse);
+        let near = |p: Spot| {
+            let p = self.on_view(edit.page, p);
+            (p.0 - at.0).hypot(p.1 - at.1) <= 8.0
+        };
+        self.text_handles(edit).into_iter().find(|h| near(h.1)).map(|h| h.0)
+    }
+
+    pub(super) fn is_at_text_knob(&self) -> bool {
+        self.drag.is_none() && self.frame_part() == Some(Part::Knob)
+    }
+
+    pub(super) fn is_turning_text(&self) -> bool {
+        self.typed.turning.is_some()
+    }
+
+    /// The angle for the frame of what is turned, from that of the knob.
+    pub(super) fn turned_typing(&self, angle: f32) -> f32 {
+        (angle - self.typed.turning.as_ref().map_or(0.0, |t| t.more)).rem_euclid(360.0)
+    }
+
+    /// Puts the text in the document to turn it there, as with the Move tool.
+    fn turn_typing(&mut self, cx: &mut Context<Self>) {
+        let Some(edit) = &self.typed.now else { return };
+        let (page, angle) = (edit.page, edit.passage.angle());
+        let Some(row) = edit.passage.rows().into_iter().find(|r| r.places.len() > 1) else { return };
+        let at = edit.passage.to_page(((row.places[0].1 + row.places[1].1) / 2.0, row.top + row.height / 2.0));
+        self.finish_text(cx);
+        let Some(framed) = self.arrange_turn_text(page, at) else {
+            return self.say("This text is part of something larger, and can't be turned by itself", cx);
+        };
+        if let Some(shape) = self.arrange_shape() {
+            self.typed.turning = Some(Turning { page, at, shape, more: angle - framed });
+        }
+        self.drag = Some(Drag::Markup);
+        cx.notify();
+    }
+
+    /// The mouse was let go after turning text, and typing in it goes on. Whether that was so.
+    pub(super) fn turned_text(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(turning) = &self.typed.turning else { return false };
+        let (page, at, shape) = (turning.page, turning.at, turning.shape);
+        self.arrange_up(cx);
+        self.typed.turning = None;
+        if let Some(now) = self.arrange_shape() {
+            let at = now.to_page(shape.to_local(at));
+            self.type_over(page, at, window, cx);
+        }
+        self.arrange_release();
+        cx.notify();
+        true
+    }
+
     /// The cursor over the text that is being typed in.
     pub(super) fn cursor_while_typing(&self) -> Option<CursorStyle> {
         let angle = self.typed.now.as_ref()?.passage.angle();
+        match self.frame_part() {
+            Some(Part::Knob) => return Some(CursorStyle::OpenHand),
+            Some(Part::Side) if (angle / 90.0).round() as i32 % 2 == 0 => return Some(CursorStyle::ResizeLeftRight),
+            Some(Part::Side) => return Some(CursorStyle::ResizeUpDown),
+            None => {}
+        }
         self.mouse_over_text().filter(|m| m.1).map(|_| text_cursor(angle))
     }
 
@@ -194,6 +295,21 @@ impl Viewer {
 
     /// A press while text is being edited: it moves the cursor, or ends the editing. Whether it was for that.
     pub(super) fn text_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match self.frame_part() {
+            Some(Part::Knob) => {
+                self.turn_typing(cx);
+                return true;
+            }
+            Some(Part::Side) => {
+                let x = self.typed.now.as_ref().map_or(0.0, |edit| edit.passage.to_local(self.mouse_on(edit.page)).0 - self.text_frame(edit)[2]);
+                if let Some(edit) = &mut self.typed.now {
+                    edit.widening = Some(x);
+                }
+                self.drag = Some(Drag::Markup);
+                return true;
+            }
+            None => {}
+        }
         let Some((at, on)) = self.mouse_over_text() else { return false };
         if !on {
             self.finish_text(cx);
@@ -230,6 +346,14 @@ impl Viewer {
     /// The mouse moves with its button down. Whether that selects text.
     pub(super) fn text_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(edit) = &self.typed.now else { return false };
+        if let Some(from) = edit.widening {
+            let right = edit.passage.to_local(self.mouse_on(edit.page)).0 - from - MORE / self.zoom;
+            if let Some(edit) = self.typed.now.as_mut().filter(|e| e.passage.reach().is_none_or(|r| (r - right).abs() > 0.1)) {
+                edit.passage.set_reach(&edit.base, right);
+                self.show_text(cx);
+            }
+            return true;
+        }
         if edit.selecting
             && let (Some((at, _)), Some((field, _))) = (self.mouse_over_text(), &self.typed.field)
         {
@@ -239,7 +363,11 @@ impl Viewer {
         true
     }
 
-    pub(super) fn text_up(&mut self) -> bool {
+    pub(super) fn text_up(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.typed.now.as_mut().is_some_and(|t| t.widening.take().is_some()) {
+            // All of the dragging is one step.
+            self.show_typed(cx);
+        }
         self.typed.now.as_mut().map(|t| t.selecting = false).is_some()
     }
 
@@ -595,14 +723,15 @@ impl Viewer {
         let picture = edit.picture.as_ref();
         let mut out: Vec<AnyElement> = picture.map(|(image, area, scale)| self.draw_part(image, *area, *scale)).into_iter().collect();
         // What belongs to the text, so that it is clear where it is and that it is being changed.
-        let rows = edit.passage.rows();
-        let sides = rows.iter().flat_map(|r| r.places.iter().map(|p| p.1)).fold((f32::MAX, f32::MIN), |s, x| (s.0.min(x), s.1.max(x)));
-        if let (Some(first), Some(last)) = (rows.first(), rows.last()) {
-            let more = 5.0 / zoom;
-            let (l, top, r, b) = (sides.0 - more, first.top - more, sides.1 + more, last.top + last.height + more);
-            let frame = [(l, top), (r, top), (r, b), (l, b), (l, top)].map(|p| at(edit.passage.to_page(p)));
-            out.push(lines(move |to| vec![frame.map(to).to_vec()], 1.0, t.accent));
-        }
+        let [l, top, r, b] = self.text_frame(edit);
+        let frame = [(l, top), (r, top), (r, b), (l, b), (l, top)].map(|p| at(edit.passage.to_page(p)));
+        let handles = self.text_handles(edit).map(|h| (h.0, at(h.1)));
+        let stem = [at(edit.passage.to_page(((l + r) / 2.0, top))), handles[0].1];
+        out.push(lines(move |to| vec![frame.map(to).to_vec(), stem.map(to).to_vec()], 1.0, t.accent));
+        out.extend(handles.map(|(part, p)| {
+            let dot = div().absolute().left(px(p.0 - 5.0)).top(px(p.1 - 5.0)).size(px(10.0)).rounded(px(if part == Part::Knob { 5.0 } else { 2.0 }));
+            dot.bg(white()).border(px(1.5)).border_color(t.accent).into_any_element()
+        }));
         if !edit.wrong.is_empty() {
             let waves: Vec<Vec<Spot>> = edit.wrong.iter().map(|c| super::spelling::wave_between(c.map(at))).collect();
             out.push(lines(move |to| waves.iter().map(|w| w.iter().map(|p| to(*p)).collect()).collect(), 1.0, super::spelling::WAVE.into()));

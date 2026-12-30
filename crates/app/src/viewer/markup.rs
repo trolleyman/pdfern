@@ -16,11 +16,13 @@ pub(super) const STRONG: Palette =
     [[26, 26, 26], [255, 255, 255], [211, 48, 47], [232, 116, 20], [240, 190, 0], [46, 125, 79], [31, 95, 191], [122, 63, 160]];
 /// How close the mouse has to be to a handle, and how far the one for turning is from the frame, in window pixels.
 const REACH: f32 = 9.0;
-const KNOB: f32 = 24.0;
+pub(super) const KNOB: f32 = 24.0;
 /// How much higher the bar for a text box is with its row for the font.
 const FACES: f32 = 34.0;
 /// The largest that the dot beside the size of the pen gets.
 const DOT: f32 = 24.0;
+/// How wide the panel of a comment is, in which its colours and the button to delete it fit side by side.
+const COMMENT: f32 = 300.0;
 /// Strokes this soon after each other are one drawing.
 const PAUSE: Duration = Duration::from_millis(1200);
 
@@ -223,6 +225,8 @@ fn see_through((document, id): (Document, usize), page: usize, opacity: f32) -> 
 struct Strokes {
     page: usize,
     lines: Vec<Vec<Spot>>,
+    /// Those that were undone, the last one first.
+    undone: Vec<Vec<Spot>>,
     /// How many times it changed.
     changes: u64,
     look: Ink,
@@ -306,8 +310,8 @@ struct CardPlace {
 /// What was just added to a page, which does not show it yet.
 pub(super) enum Kept {
     Strokes(Vec<Vec<Spot>>, Ink),
-    /// Lines of text that were marked, and which way they run.
-    Marks(Mark, Vec<[f32; 4]>, u8, Ink),
+    /// Lines of text that were marked, with their corners as the text sees them.
+    Marks(Mark, Vec<[Spot; 4]>, Ink),
     Float(float::Float),
     /// Part of the page, in pixels at a scale.
     Part(Arc<RenderImage>, [u32; 4], f32),
@@ -334,6 +338,8 @@ enum List {
 /// Something in the bar at the bottom.
 #[derive(Clone, Copy)]
 enum Slot {
+    /// No tool: selecting text and choosing what was added.
+    Pointer,
     Tool(&'static str, &'static str, Tool),
     /// Opens a panel.
     Panel(&'static str, &'static str, fn(&mut Viewer, &mut Window, &mut Context<Viewer>)),
@@ -341,8 +347,10 @@ enum Slot {
 
 impl Slot {
     fn look(&self) -> (&'static str, &'static str) {
-        let (Slot::Tool(icon, name, _) | Slot::Panel(icon, name, _)) = self;
-        (icon, name)
+        match self {
+            Slot::Pointer => ("pointer", "Select (Esc)"),
+            Slot::Tool(icon, name, _) | Slot::Panel(icon, name, _) => (icon, name),
+        }
     }
 }
 
@@ -403,6 +411,8 @@ pub(super) struct Markup {
     pub(super) picker: Option<super::color::Picker>,
     /// The next press takes a colour from the page: for what is chosen, or for the tool.
     pub(super) dropper: Option<bool>,
+    /// The symbol of a comment, with its colour and size.
+    symbol: Option<(Rgb, u32, Arc<RenderImage>)>,
     text_size: f32,
     face: Face,
     pen: f32,
@@ -472,6 +482,7 @@ impl Markup {
             paints: std::array::from_fn(|i| Paint::new(if matches!(i, 0 | 3) { LIGHT[3] } else { STRONG[2] })),
             picker: None,
             dropper: None,
+            symbol: None,
             text_size: 12.0,
             face: Face::default(),
             pen: 2.0,
@@ -689,6 +700,7 @@ impl Viewer {
             marked_word: None,
             picker: None,
             dropper: None,
+            symbol: None,
             ..old
         };
     }
@@ -749,7 +761,7 @@ impl Viewer {
         // In a review it matters whose they are.
         let is_comment = matches!(new, New::Comment { .. });
         let what = match &new {
-            New::Mark { mark, .. } => format!("add {}", noun(Kind::Mark(*mark))),
+            New::Mark { mark, .. } | New::MarkQuads { mark, .. } => format!("add {}", noun(Kind::Mark(*mark))),
             New::Comment { .. } => "add comment".into(),
             New::Text { .. } => "add text box".into(),
             New::Drawing { .. } => "add drawing".into(),
@@ -821,19 +833,19 @@ impl Viewer {
         // One for each page, but a single step to undo.
         for page in from.0..=to.0 {
             let text = self.texts.get(&page).cloned().unwrap_or_else(|| document.page_text(page).into());
-            let parts = text.rects(self.selected_on(page, text.len()));
-            if parts.is_empty() {
+            let quads = text.quads(self.selected_on(page, text.len()));
+            if quads.is_empty() {
                 continue;
             }
             let last = new.as_ref().unwrap_or(&document);
             let opacity = self.markup.paint(Tool::Mark(mark)).opacity;
-            match last.annotate(page, New::Mark { mark, parts: &parts, turn: text.turn(), color }).and_then(|new| see_through(new, page, opacity))
+            match last.annotate(page, New::MarkQuads { mark, quads: &quads, color }).and_then(|new| see_through(new, page, opacity))
                 .and_then(|(d, id)| Ok((self.sign_comment(d, page, id, true, cx)?, id)))
             {
                 Ok((marked, id)) => {
                     new = Some(marked);
                     last_one = Some((page, id));
-                    shown.push((page, Kept::Marks(mark, parts, text.turn(), look)));
+                    shown.push((page, Kept::Marks(mark, quads, look)));
                 }
                 Err(e) => return self.say(failed(e), cx),
             }
@@ -890,7 +902,7 @@ impl Viewer {
         if let Some(draft) = &self.markup.draft {
             return draft.differs(self.markup.field.read(cx).text());
         }
-        self.markup.strokes.is_some()
+        self.markup.strokes.as_ref().is_some_and(|s| !s.lines.is_empty())
             || self.markup.editing.is_some() && self.markup.field.read(cx).text().trim_end() != self.markup.was.trim_end()
     }
 
@@ -1051,7 +1063,7 @@ impl Viewer {
     }
 
     pub(super) fn remove_chosen(&mut self, cx: &mut Context<Self>) {
-        if self.remove_field(cx) || self.arrange_remove(cx) || self.remove_group(cx) {
+        if self.remove_extra(cx) || self.remove_field(cx) || self.arrange_remove(cx) || self.remove_group(cx) {
             return;
         }
         if matches!(self.markup.editing, Some(Editing::Text(..) | Editing::NewText(..) | Editing::NewComment(..) | Editing::Form(..))) {
@@ -1270,12 +1282,12 @@ impl Viewer {
 
     /// Whether there is a step of the typing to undo, or to do again.
     pub(super) fn can_step(&self, redo: bool) -> bool {
-        self.can_step_text(redo) || self.markup.draft.as_ref().is_some_and(|d| d.steps.has(redo))
+        self.can_step_strokes(redo) || self.can_step_text(redo) || self.markup.draft.as_ref().is_some_and(|d| d.steps.has(redo))
     }
 
     /// Goes one step back in what is being typed, or forward again. Whether there was one.
     pub(super) fn step_typing(&mut self, redo: bool, cx: &mut Context<Self>) -> bool {
-        if self.step_text(redo, cx) {
+        if self.step_strokes(redo, cx) || self.step_text(redo, cx) {
             return true;
         }
         let Some(draft) = &mut self.markup.draft else { return false };
@@ -1455,8 +1467,28 @@ impl Viewer {
 
     // Drawing
 
+    /// Whether a stroke can be undone or redone that is not part of the document yet.
+    pub(super) fn can_step_strokes(&self, redo: bool) -> bool {
+        let strokes = self.markup.strokes.as_ref().filter(|s| !s.look.marker && !matches!(self.markup.action, Some(Action::Draw)));
+        strokes.is_some_and(|s| !(if redo { &s.undone } else { &s.lines }).is_empty())
+    }
+
+    fn step_strokes(&mut self, redo: bool, cx: &mut Context<Self>) -> bool {
+        if !self.can_step_strokes(redo) {
+            return false;
+        }
+        if let Some(strokes) = &mut self.markup.strokes {
+            // What is left waits for more, or for something else to be done.
+            strokes.changes += 1;
+            let (from, to) = if redo { (&mut strokes.undone, &mut strokes.lines) } else { (&mut strokes.lines, &mut strokes.undone) };
+            to.extend(from.pop());
+        }
+        cx.notify();
+        true
+    }
+
     fn finish_strokes(&mut self, cx: &mut Context<Self>) {
-        if let Some(Strokes { page, lines, look, .. }) = self.markup.strokes.take() {
+        if let Some(Strokes { page, lines, look, .. }) = self.markup.strokes.take().filter(|s| !s.lines.is_empty()) {
             let Ink { width, color, opacity, marker } = look;
             let strokes = &lines;
             let new = if marker { New::Marker { strokes, width, color } } else { New::Drawing { strokes, width, color } };
@@ -1651,11 +1683,33 @@ impl Viewer {
         }
     }
 
+    /// Where a bar goes that is for something with a frame, from its corners in the view: below, or above if there is no room. The knob for
+    /// turning stays free.
+    pub(super) fn place_beside(&self, page: usize, a: &Annotation, (from, to): (Spot, Spot), (wide, high): Spot) -> Spot {
+        let most = (self.view.0 - SCROLLBAR - 8.0 - wide).max(8.0);
+        let left = ((from.0 + to.0 - wide) / 2.0).min(most).max(8.0);
+        let lowest = self.view.1 - if self.markup.open { 64.0 } else { 0.0 };
+        if to.1 + 12.0 + high < lowest {
+            return (left, to.1 + 12.0);
+        }
+        let turns = self.can_turn(a);
+        let top = (from.1 - high - if turns { KNOB + 20.0 } else { 12.0 }).max(8.0);
+        let knob = self.on_view(page, self.knob_place(a));
+        const FREE: f32 = 16.0;
+        let covers = turns && (left - FREE..left + wide + FREE).contains(&knob.0) && (top - FREE..top + high + FREE).contains(&knob.1);
+        if !covers {
+            return (left, top);
+        }
+        // Beside the knob, on the side with room.
+        let right = knob.0 + FREE + 4.0;
+        (if right <= most { right } else { (knob.0 - FREE - 4.0 - wide).max(8.0) }, top)
+    }
+
     fn can_turn(&self, a: &Annotation) -> bool {
         let turns = match a.kind {
             // Its ends can go anywhere.
             Kind::Figure(f) => !f.is_line(),
-            Kind::Picture | Kind::Text => true,
+            Kind::Picture | Kind::Text | Kind::Drawing => true,
             _ => false,
         };
         turns && !a.locked && !self.markup.cropping
@@ -1816,7 +1870,7 @@ impl Viewer {
                 self.markup.chosen = None;
                 let paint = self.markup.paint(Tool::Mark(Mark::Highlight));
                 let look = Ink { width: self.markup.marker, color: paint.color, opacity: paint.opacity, marker: true };
-                self.markup.strokes = Some(Strokes { page, lines: vec![vec![(x, y)]], changes: 0, look });
+                self.markup.strokes = Some(Strokes { page, lines: vec![vec![(x, y)]], undone: vec![], changes: 0, look });
                 self.markup.action = Some(Action::Draw);
                 self.drag = Some(Drag::Markup);
                 cx.notify();
@@ -1860,6 +1914,8 @@ impl Viewer {
                 if tool == Tool::Edit {
                     if self.type_over(page, (x, y), window, cx) {
                         self.cursor_to_mouse(window, cx);
+                    } else if self.on_running(page, (x, y)) && self.running_at(page, (x, y), window, cx) {
+                        window.prevent_default();
                     }
                     cx.notify();
                     return true;
@@ -1892,8 +1948,9 @@ impl Viewer {
             Some(Tool::Draw) if inside => {
                 let paint = self.markup.paint(Tool::Draw);
                 let look = Ink { width: self.markup.pen, color: paint.color, opacity: paint.opacity, marker: false };
-                let strokes = self.markup.strokes.get_or_insert_with(|| Strokes { page, lines: vec![], changes: 0, look });
+                let strokes = self.markup.strokes.get_or_insert_with(|| Strokes { page, lines: vec![], undone: vec![], changes: 0, look });
                 strokes.lines.push(vec![(x, y)]);
+                strokes.undone.clear();
                 strokes.changes += 1;
                 self.markup.action = Some(Action::Draw);
                 self.drag = Some(Drag::Markup);
@@ -2005,7 +2062,7 @@ impl Viewer {
         if self.text_drag(window, cx) {
             return;
         }
-        if self.is_arranging() && self.markup.action.is_none() {
+        if (self.is_arranging() || self.is_turning_text()) && self.markup.action.is_none() {
             return self.arrange_move(cx);
         }
         if self.is_certifying() {
@@ -2019,9 +2076,10 @@ impl Viewer {
         match &mut self.markup.action {
             Some(Action::Draw) => {
                 let zoom = self.zoom;
-                let Some(Strokes { page: on, lines, .. }) = &mut self.markup.strokes else { return };
-                let Some(stroke) = lines.last_mut().filter(|_| *on == page) else { return };
-                let (w, h) = self.sizes[page];
+                // Past its edge, the mouse is over another page or none, and the line goes along the edge.
+                let Some(on) = self.markup.strokes.as_ref().map(|s| s.page) else { return };
+                let ((x, y), (w, h)) = (self.mouse_on(on), self.sizes[on]);
+                let Some(stroke) = self.markup.strokes.as_mut().and_then(|s| s.lines.last_mut()) else { return };
                 let p = (x.clamp(0.0, w), y.clamp(0.0, h));
                 // Points closer than this only add noise.
                 if stroke.last().is_none_or(|l| (l.0 - p.0).hypot(l.1 - p.1) * zoom > 2.0) {
@@ -2193,8 +2251,11 @@ impl Viewer {
         if self.is_linking() {
             return self.link_up(window, cx);
         }
-        if self.text_up() {
+        if self.text_up(cx) {
             return cx.notify();
+        }
+        if self.turned_text(window, cx) {
+            return;
         }
         if self.is_arranging() && self.markup.action.is_none() {
             return self.arrange_up(cx);
@@ -2228,6 +2289,7 @@ impl Viewer {
                     kind: Kind::Text,
                     rect: [left, top, left + width, top + height],
                     parts: vec![],
+                    quads: vec![],
                     shape,
                     text: String::new(),
                     author: String::new(),
@@ -2366,6 +2428,27 @@ impl Viewer {
         self.texts.get(&page).is_some_and(|t| t.is_over(x, y))
     }
 
+    /// Whether the mouse is on a knob for turning, or is turning something.
+    pub(super) fn is_at_knob(&mut self) -> bool {
+        if self.document.is_none() || self.arrange_turns() || self.is_at_text_knob() {
+            return self.document.is_some();
+        }
+        match &self.markup.action {
+            Some(action) => matches!(action, Action::Turn(_)),
+            None => self.drag.is_none() && self.chosen().is_some_and(|(page, a)| self.held_part(page, &a) == Some(None)),
+        }
+    }
+
+    /// Beside the mouse there, what it will do. Systems have no cursor for that.
+    pub(super) fn draw_turning(&mut self, t: Theme) -> Option<Div> {
+        if !self.is_at_knob() {
+            return None;
+        }
+        let (x, y) = self.local(self.mouse);
+        let badge = div().absolute().left(px(x + 14.0)).top(px(y - 26.0)).size(px(24.0)).flex().items_center().justify_center().rounded_full();
+        Some(badge.bg(t.panel).border_1().border_color(t.line).shadow_sm().child(svg().path("rotate").size(px(16.0)).text_color(t.text)))
+    }
+
     pub(super) fn markup_cursor(&mut self) -> Option<CursorStyle> {
         if self.document.is_none() {
             return None;
@@ -2394,7 +2477,7 @@ impl Viewer {
         let near = |p: Spot| (p.0 - at.0).hypot(p.1 - at.1) <= REACH;
         if let Some((page, a)) = self.chosen().filter(|_| self.markup.editing.is_none() || self.markup.draft.is_some()) {
             if self.can_turn(&a) && near(self.on_view(page, self.knob_place(&a))) {
-                return Some(CursorStyle::PointingHand);
+                return Some(CursorStyle::OpenHand);
             }
             let types = self.on_draft() == Some(true);
             if let Some(side) = self.handles(&a).iter().find(|s| !types && near(self.on_view(page, Self::handle_place(&a, **s)))) {
@@ -2428,6 +2511,11 @@ impl Viewer {
         }
         let arranging = self.is_arranging();
         let Some(a) = list.iter().rev().find(|a| a.contains((x, y))) else {
+            // A chosen drawing can be held anywhere in its frame, not only on its lines.
+            let held = |a: &Annotation| (a.rect[0]..=a.rect[2]).contains(&x) && (a.rect[1]..=a.rect[3]).contains(&y);
+            if self.chosen().is_some_and(|(on, a)| on == page && a.kind == Kind::Drawing && !a.locked && held(&a)) {
+                return Some(CursorStyle::OpenHand);
+            }
             if self.markup.tool == Some(Tool::Select) {
                 return Some(CursorStyle::Crosshair);
             }
@@ -2460,9 +2548,10 @@ impl Viewer {
             && *on == page
         {
             // Where the comment will be.
-            let (x, y, side) = (at.0 * zoom, at.1 * zoom, 20.0 * zoom);
-            let bubble = div().absolute().left(px(x)).top(px(y)).size(px(side)).rounded(px(side * 0.2)).bg(color(self.markup.paint(Tool::Comment).color));
-            out.push(bubble.border_1().border_color(black().opacity(0.4)).into_any_element());
+            let ((x, y), Paint { color, opacity, .. }) = (*at, self.markup.paint(Tool::Comment));
+            if let Some(image) = self.comment_picture(color) {
+                out.push(img(image).absolute().left(px(x * zoom)).top(px(y * zoom)).size(px(20.0 * zoom)).opacity(opacity).into_any_element());
+            }
         }
         if let Some(Action::Text(on, from)) = &self.markup.action
             && *on == page
@@ -2495,6 +2584,22 @@ impl Viewer {
             out.extend(self.draw_frame(&a, t));
         }
         out
+    }
+
+    /// The symbol of a comment, drawn as it will be on the page.
+    fn comment_picture(&mut self, color: Rgb) -> Option<Arc<RenderImage>> {
+        let side = (20.0 * self.zoom * self.pixels).round().clamp(1.0, 2000.0) as u32;
+        if let Some((_, _, image)) = self.markup.symbol.as_ref().filter(|s| (s.0, s.1) == (color, side)) {
+            return Some(image.clone());
+        }
+        let (page, id) = Document::blank(20.0, 20.0).ok()?.annotate(0, New::Comment { at: (0.0, 0.0), text: "", color }).ok()?;
+        let mut r = page.render_some(0, side as f32 / 20.0, [0, 0, side, side], pdfrond_pdf::Show::Only(vec![id])).ok()?;
+        // GPUI wants BGRA.
+        r.rgba.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
+        let image = Arc::new(RenderImage::new([image::Frame::new(image::RgbaImage::from_raw(r.width, r.height, r.rgba)?)]));
+        let old = self.markup.symbol.replace((color, side, image.clone()));
+        self.retired.extend(old.map(|o| o.2));
+        Some(image)
     }
 
     /// The field for what is typed on a page. For a text box, only its cursor and what is selected show.
@@ -2612,13 +2717,17 @@ impl Viewer {
         let zoom = self.zoom;
         let draw = |what: &Kept| match what {
             Kept::Strokes(strokes, look) => draw_strokes(strokes.clone(), *look, zoom),
-            Kept::Marks(mark, parts, turn, look) => {
-                let ink = look.shown();
-                let bars = parts.iter().map(|part| {
-                    let [l, top, r, b] = if *mark == Mark::Highlight { *part } else { line_across(*part, *turn, if *mark == Mark::Underline { 0.93 } else { 0.56 }) };
-                    div().absolute().left(px(l * zoom)).top(px(top * zoom)).w(px((r - l) * zoom)).h(px((b - top) * zoom)).bg(ink)
+            Kept::Marks(mark, quads, look) => {
+                let across = match mark {
+                    Mark::Highlight => None,
+                    Mark::Underline => Some(0.93),
+                    Mark::StrikeOut => Some(0.56),
+                };
+                let bars = quads.iter().map(|quad| {
+                    let [tl, tr, bl, br] = across.map_or(*quad, |at| line_across(*quad, at));
+                    [tl, tr, br, bl].map(|p| (p.0 * zoom, p.1 * zoom))
                 });
-                div().absolute().size_full().children(bars).into_any_element()
+                areas(bars.collect(), look.shown())
             }
             Kept::Part(image, area, scale) => self.draw_part(image, *area, *scale),
             Kept::Float(float) => div().absolute().size_full().overflow_hidden().children(float.draw(zoom, self.pixels)).children(float.draw_above(zoom, self.pixels)).into_any_element(),
@@ -2631,8 +2740,8 @@ impl Viewer {
         let view = move |p: Spot| (p.0 * zoom, p.1 * zoom);
         let mut out = vec![];
         if let (Kind::Mark(_), false) = (a.kind, a.parts.is_empty()) {
-            for r in a.parts.clone() {
-                let corners = [(r[0], r[1]), (r[2], r[1]), (r[2], r[3]), (r[0], r[3]), (r[0], r[1])].map(view);
+            for q in a.quads.clone() {
+                let corners = [q[0], q[1], q[2], q[3], q[0]].map(view);
                 out.push(lines(move |at| vec![corners.map(at).to_vec()], 1.5, t.accent));
             }
             return out;
@@ -2645,7 +2754,16 @@ impl Viewer {
             let corners = [(x, y), (x + full.0, y), (x + full.0, y + full.1), (x, y + full.1), (x, y)].map(|p| view(a.shape.to_page(p)));
             out.push(lines(move |at| vec![corners.map(at).to_vec()], 1.0, t.faint));
         }
-        let turns = matches!(a.kind, Kind::Picture | Kind::Text | Kind::Figure(_));
+        // While a drawing is turned, its frame turns too. Its lines have no angle of their own, so afterwards it is upright again.
+        let turning = match &self.markup.action {
+            Some(Action::Turn(from)) if a.kind == Kind::Drawing => {
+                let on = self.markup.chosen.map_or(0, |c| c.0);
+                Some(Annotation { shape: Shape { angle: turned_to(&from.shape, self.mouse_on(on)), ..from.shape }, ..a.clone() })
+            }
+            _ => None,
+        };
+        let a = turning.as_ref().unwrap_or(a);
+        let turns = matches!(a.kind, Kind::Picture | Kind::Text | Kind::Figure(_)) || turning.is_some();
         let [p, q, r, s] = if turns { a.shape } else { Shape::new(a.rect) }.corners().map(view);
         out.push(lines(move |at| vec![[p, q, r, s, p].map(at).to_vec()], 1.5, t.accent));
         let dot = |p: Spot, round: bool| {
@@ -2839,6 +2957,8 @@ impl Viewer {
     fn restack(&mut self, to: Stack, cx: &mut Context<Self>) {
         self.markup.stacking = false;
         cx.notify();
+        // What is being typed goes into the document first, which leaves the box chosen.
+        self.finish_editing(cx);
         let (Some((page, a)), Some(document)) = (self.chosen(), self.document.clone()) else { return };
         match document.restack(page, a.id, to) {
             Ok(Some((new, id))) => {
@@ -3364,7 +3484,7 @@ impl Viewer {
                 let figure = own.or(figure);
                 // These are always there, so that choosing something moves nothing.
                 let more = matches!(tool, Tool::Text | Tool::Figure(_)).then(|| {
-                    let stack = if chosen && self.markup.draft.is_none() {
+                    let stack = if chosen {
                         self.stack_control(true, t, cx)
                     } else {
                         div().child(icon_button("layers", "Order", Look::Disabled, t))
@@ -3421,28 +3541,29 @@ impl Viewer {
         use Slot::{Panel, Tool as One};
         let mut groups = vec![
             vec![
-                One("select", "Select multiple", Tool::Select),
+                Slot::Pointer,
+                One("select", "Rectangle select", Tool::Select),
                 One("edit-text", "Edit text", Tool::Edit),
-                One("arrange", "Move elements", Tool::Arrange),
+                One("arrange", "Move", Tool::Arrange),
             ],
             vec![
                 One("highlight", "Highlight (Ctrl+H)", Tool::Mark(Mark::Highlight)),
                 One("underline", "Underline (Ctrl+U)", Tool::Mark(Mark::Underline)),
                 One("strike", "Strikethrough", Tool::Mark(Mark::StrikeOut)),
-                One("comment", "Add comment", Tool::Comment),
+                One("comment", "Comment", Tool::Comment),
             ],
             vec![
-                One("text", "Add text box (T)", Tool::Text),
+                One("text", "Text box (T)", Tool::Text),
                 One("pen", "Draw", Tool::Draw),
-                One("eraser", "Erase drawings", Tool::Erase),
-                One("shapes", "Add shape", Tool::Figure(self.markup.figure)),
+                One("eraser", "Erase", Tool::Erase),
+                One("shapes", "Shape", Tool::Figure(self.markup.figure)),
             ],
             vec![
-                Panel("picture", "Add picture", Self::insert_picture),
-                Panel("sign", "Add signature", Self::sign),
-                Panel("stamp", "Add stamp", Self::open_stamps),
+                Panel("picture", "Image", Self::insert_picture),
+                Panel("sign", "Signature", Self::sign),
+                Panel("stamp", "Stamp", Self::open_stamps),
             ],
-            vec![One("form", "Add form field", Tool::Field)],
+            vec![One("form", "Form field", Tool::Field)],
         ];
         // With the edges of the bar and the button for the list.
         let long = if upright { self.view.1 - 16.0 } else { self.view.0 };
@@ -3467,9 +3588,14 @@ impl Viewer {
         let upright = side != ToolsSide::Bottom;
         let (groups, left) = self.slots(upright);
         let now = self.markup.tool;
-        let is_on = |slot: &Slot| matches!(slot, Slot::Tool(_, _, tool) if now == Some(*tool));
+        let is_on = |slot: &Slot| match slot {
+            Slot::Tool(_, _, tool) => now == Some(*tool),
+            Slot::Pointer => now.is_none(),
+            Slot::Panel(..) => false,
+        };
         let act = |slot: Slot, this: &mut Self, window: &mut Window, cx: &mut Context<Self>| match slot {
             Slot::Tool(_, _, tool) => this.pick(Some(tool), cx),
+            Slot::Pointer => this.pick(None, cx),
             Slot::Panel(_, _, open) => open(this, window, cx),
         };
         let mut row = bar(t).when(upright, |d| d.flex_col());
@@ -3564,7 +3690,7 @@ impl Viewer {
         let is_drawn = kind == Some(Kind::Drawing) && !locked && !bare;
         let more = a.as_ref().filter(|_| comment).map_or(0.0, |a| self.more_height(page, a.id));
         let at = if comment {
-            const WIDTH: f32 = 278.0;
+            const WIDTH: f32 = COMMENT;
             // Beside it, or below if there is no room.
             let below = to.0 + 10.0 + WIDTH >= self.view.0 - SCROLLBAR;
             let left = if below { (self.view.0 - SCROLLBAR - WIDTH - 8.0).max(8.0) } else { to.0 + 10.0 };
@@ -3578,10 +3704,11 @@ impl Viewer {
                 + if figure == Some(Figure::Box) { 110.0 } else { 0.0 }
                 + if is_cropped { 32.0 } else { 0.0 }
                 + if button.is_some() { 32.0 } else { 0.0 };
-            let left = ((from.0 + to.0 - wide) / 2.0).min(self.view.0 - SCROLLBAR - 8.0 - wide).max(8.0);
-            let lowest = self.view.1 - if self.markup.open { 64.0 } else { 0.0 };
             let high = 42.0 + if has_faces { FACES } else { 0.0 } + if line.is_some() { 28.0 } else { 0.0 } + if figure.is_some_and(|f| !f.is_line()) { 32.0 } else { 0.0 };
-            (left, if to.1 + 12.0 + high < lowest { to.1 + 12.0 } else { (from.1 - high - 48.0).max(8.0) })
+            match &a {
+                Some(a) => self.place_beside(page, a, (from, to), (wide, high)),
+                None => (from.0, to.1 + 12.0),
+            }
         };
         // Under the mouse it stays where it is, also when what it is for gets larger.
         let id = a.as_ref().filter(|_| self.markup.editing != Some(Editing::NewText(page))).map_or(usize::MAX, |a| a.id);
@@ -3602,7 +3729,7 @@ impl Viewer {
         let colors = palette.zip(a.as_ref()).filter(|_| !locked && figure.is_none()).map(|(all, a)| self.colors(all, now.or(Some(a.color)), true, up, t, cx));
         let pen = is_drawn.then(|| self.line_button(Measure::Pen, true, t, cx));
         let size = measure.map(|what| self.size_control(what, true, (up, room), t, cx));
-        let stack = (!locked && !comment && self.markup.draft.is_none()).then(|| self.stack_control(up, t, cx));
+        let stack = (!locked && !comment).then(|| self.stack_control(up, t, cx));
         let crop = is_cropped.then(|| {
             let look = if self.markup.cropping { Look::On } else { Look::Normal };
             small("crop", "Crop", look, t).on_click(cx.listener(|this, _, _, cx| {
@@ -3618,6 +3745,14 @@ impl Viewer {
                 })))
             })
             .children(stack)
+            .when_some(a.as_ref().filter(|a| !a.locked && a.kind == Kind::Drawing && a.strokes.len() > 1).map(|a| a.id), |d, id| {
+                d.child(small("unjoin", "Split into strokes", Look::Normal, t).on_click(cx.listener(move |this, _, _, cx| this.split_drawing(page, id, cx))))
+            })
+            .when_some(a.as_ref().filter(|a| !a.locked && !matches!(a.kind, Kind::Comment | Kind::Mark(_))).map(|a| a.id), |d, id| {
+                d.child(small("header-footer", "Put on every page", Look::Normal, t).on_click(cx.listener(move |this, _, window, cx| {
+                    this.repeat_things(page, &[id], window, cx);
+                })))
+            })
             .when(a.is_some(), |d| {
                 d.child(small("delete", "Delete (Del)", Look::Normal, t).on_click(cx.listener(|this, _, window, cx| {
                     this.delete_chosen(window, cx);
@@ -3654,7 +3789,7 @@ impl Viewer {
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         Some(if comment {
-            card.w(px(278.0))
+            card.w(px(COMMENT))
                 .children(head)
                 .child(
                     div()
@@ -3691,15 +3826,11 @@ impl Viewer {
 }
 
 /// A line through a line of text, this far from its top to its bottom, as the PDF library draws it. `turn` is which way the text runs.
-fn line_across([l, t, r, b]: [f32; 4], turn: u8, at: f32) -> [f32; 4] {
-    let high = if turn % 2 == 0 { b - t } else { r - l };
-    let half = (high / 14.0).max(0.5) / 2.0;
-    match turn % 4 {
-        0 => [l, t + high * at - half, r, t + high * at + half],
-        1 => [r - high * at - half, t, r - high * at + half, b],
-        2 => [l, b - high * at - half, r, b - high * at + half],
-        _ => [l + high * at - half, t, l + high * at + half, b],
-    }
+fn line_across([tl, tr, bl, br]: [Spot; 4], at: f32) -> [Spot; 4] {
+    let high = (bl.0 - tl.0).hypot(bl.1 - tl.1).max(0.01);
+    let half = (high / 14.0).max(0.5) / 2.0 / high;
+    let down = |t: Spot, b: Spot, by: f32| (t.0 + (b.0 - t.0) * by, t.1 + (b.1 - t.1) * by);
+    [down(tl, bl, at - half), down(tr, br, at - half), down(tl, bl, at + half), down(tr, br, at + half)]
 }
 
 /// The point closest to one, straight or diagonally from another.

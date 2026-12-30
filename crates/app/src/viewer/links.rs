@@ -371,6 +371,9 @@ impl Viewer {
                     .pt_1()
                     .flex()
                     .gap_2()
+                    // Where there is no room, they go on below.
+                    .flex_wrap()
+                    .justify_end()
                     .children(own.map(|(page, id)| {
                         text_button("link-remove", "Remove link", false, t).on_click(cx.listener(move |this, _, window, cx| {
                             this.close_linking(window, cx);

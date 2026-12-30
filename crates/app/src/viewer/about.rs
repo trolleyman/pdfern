@@ -208,6 +208,7 @@ impl Viewer {
         let label = |name: &'static str| div().w(px(84.0)).flex_none().text_color(t.faint).child(name);
         let panel = match self.about? {
             About::App => Self::panel(t)
+                .w(px(440.0))
                 .child(
                     div()
                         .flex()
@@ -225,6 +226,9 @@ impl Viewer {
                 .child(
                     div()
                         .flex()
+                        // The names are not equally wide everywhere, and the window can be small.
+                        .flex_wrap()
+                        .justify_end()
                         .gap_2()
                         .child(close("licences", "Licences", false, Some(About::Licences)))
                         .child(close("privacy", "Privacy", false, Some(About::Privacy)))
