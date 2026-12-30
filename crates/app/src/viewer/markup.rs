@@ -913,6 +913,41 @@ impl Viewer {
         }
     }
 
+    /// Makes annotations and what forms are filled in with a part of the pages.
+    pub(super) fn flatten(&mut self, cx: &mut Context<Self>) {
+        self.finish_markup(cx);
+        let Some(document) = self.document.clone() else { return };
+        let old = document.clone();
+        let work = cx.background_executor().spawn(async move { document.flatten() });
+        cx.spawn(async move |this, cx| {
+            let done = work.await;
+            let _ = this.update(cx, |this, cx| {
+                if !this.document.as_ref().is_some_and(|d| Arc::ptr_eq(d, &old)) {
+                    return this.say("The document has changed. Flatten it again.", cx);
+                }
+                match done {
+                    Ok(Some(done)) => {
+                        this.finish_markup(cx);
+                        this.markup.chosen = None;
+                        this.markup.cropping = false;
+                        this.drop_float();
+                        this.edit(done.document, "flatten", cx);
+                        let things = if done.count == 1 { "annotation or form field" } else { "annotations and form fields" };
+                        let lost = match done.lost {
+                            0 => String::new(),
+                            1 => " 1 comment on them was removed.".into(),
+                            n => format!(" {n} comments on them were removed."),
+                        };
+                        this.say(format!("Flattened {} {things}.{lost}", done.count), cx);
+                    }
+                    Ok(None) => this.say("There are no annotations or form fields to flatten.", cx),
+                    Err(e) => this.say(format!("Could not flatten the document: {}", e.0), cx),
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Deletes everything that was added to any page, as one step to undo.
     pub(super) fn delete_annotations(&mut self, cx: &mut Context<Self>) {
         self.finish_markup(cx);

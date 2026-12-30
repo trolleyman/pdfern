@@ -380,6 +380,33 @@ fn blend_mode(name: &str) -> BlendMode {
     }
 }
 
+/// How an annotation looks now, and where that goes on the page.
+pub(crate) fn look(file: &File, a: &Dict) -> Option<(Arc<Stream>, Transform)> {
+    let appearance = file.get(a, "AP");
+    let Some(appearance) = appearance.dict() else { return None };
+    let mut normal = file.get(appearance, "N");
+    if let Object::Dict(states) = &normal {
+        let state = file.get(a, "AS");
+        normal = state.name().map(|s| file.get(states, s)).unwrap_or_default();
+    }
+    let Some(form) = normal.stream().cloned() else { return None };
+    let numbers = |d: &Dict, k: &str| -> Option<[f32; 4]> {
+        let v = file.numbers(d.raw(k));
+        let [a, b, c, d] = v[..] else { return None };
+        Some([a.min(c) as f32, b.min(d) as f32, a.max(c) as f32, b.max(d) as f32])
+    };
+    let (Some(rect), Some(bbox)) = (numbers(a, "Rect"), numbers(&form.dict, "BBox")) else { return None };
+    let m = matrix(&file.numbers(form.dict.raw("Matrix")));
+    let b = bounds(m, bbox);
+    let (w, h) = (b[2] - b[0], b[3] - b[1]);
+    if w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    let (sx, sy) = ((rect[2] - rect[0]) / w, (rect[3] - rect[1]) / h);
+    let fit = Transform::from_row(sx, 0.0, 0.0, sy, rect[0] - b[0] * sx, rect[1] - b[1] * sy);
+    Some((form, fit))
+}
+
 impl<'a> Interpreter<'a> {
     pub fn new(file: &'a File, cache: &'a Cache, size: (u32, u32), base: Transform) -> Self {
         let state = State {
@@ -507,38 +534,19 @@ impl<'a> Interpreter<'a> {
             {
                 continue;
             }
-            let appearance = self.file.get(a, "AP");
-            let Some(appearance) = appearance.dict() else { continue };
-            let mut normal = self.file.get(appearance, "N");
-            if let Object::Dict(states) = &normal {
-                let state = self.file.get(a, "AS");
-                normal = state.name().map(|s| self.file.get(states, s)).unwrap_or_default();
-            }
-            let Some(form) = normal.stream() else { continue };
-            let numbers = |d: &Dict, k: &str| -> Option<[f32; 4]> {
-                let v = self.file.numbers(d.raw(k));
-                let [a, b, c, d] = v[..] else { return None };
-                Some([a.min(c) as f32, b.min(d) as f32, a.max(c) as f32, b.max(d) as f32])
-            };
-            let (Some(rect), Some(bbox)) = (numbers(a, "Rect"), numbers(&form.dict, "BBox")) else { continue };
-            let m = matrix(&self.file.numbers(form.dict.raw("Matrix")));
-            let b = bounds(m, bbox);
-            let (w, h) = (b[2] - b[0], b[3] - b[1]);
-            if w <= 0.0 || h <= 0.0 {
-                continue;
-            }
-            let (sx, sy) = ((rect[2] - rect[0]) / w, (rect[3] - rect[1]) / h);
-            let fit = Transform::from_row(sx, 0.0, 0.0, sy, rect[0] - b[0] * sx, rect[1] - b[1] * sy);
+            let Some((form, fit)) = look(self.file, a) else { continue };
             let saved = self.state.clone();
             if page.rotate != 0 && self.file.get(a, "Subtype").name() == Some("Text") {
                 // Comments hang from their top left corner and stay upright.
-                self.state.ctm = self.state.ctm.pre_concat(Transform::from_rotate_at(page.rotate as f32, rect[0], rect[3]));
+                let rect = self.file.numbers(a.raw("Rect"));
+                let (left, top) = (rect[0].min(rect[2]) as f32, rect[1].max(rect[3]) as f32);
+                self.state.ctm = self.state.ctm.pre_concat(Transform::from_rotate_at(page.rotate as f32, left, top));
             }
             self.state.ctm = self.state.ctm.pre_concat(fit);
             if let Some(record) = &mut self.record {
                 record.annotation = Some(id);
             }
-            self.form(form, &Dict::default());
+            self.form(&form, &Dict::default());
             self.state = saved;
         }
     }

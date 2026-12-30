@@ -34,7 +34,7 @@ Agreed on 30 December 2026, in this order:
   button removes personal information.
 - [x] Tabs glide to their new places while one is dragged, as pages do in the sidebar
 - [x] Undo and redo say what they are about, such as "Undo move pages"
-- [ ] Flatten: forms, comments and signatures become part of the page
+- [x] Flatten: forms, drawings, highlights and signatures become part of the page. Notes, links and attached files stay.
 - [ ] Split into several files: "Split..." in the menu asks for every few pages, bookmarks of the first level, or the largest size of a file,
   and says how many files that makes. Then it asks for a folder, and saves "Report 1.pdf" and so on there. On the web they come as one zip.
   The open document stays as it is.
@@ -44,6 +44,18 @@ Agreed on 30 December 2026, in this order:
 - [ ] Stamps: "Approved", "Paid", "Draft" and the like with name and date, and own pictures
 - [ ] Layers: a tab in the sidebar, only if the file has some. Showing and hiding them changes the view and what is printed, not the file.
 - [ ] An eraser for drawings
+- [ ] Markdown files: open them, "Open with" from the system, and add them as pages. No export to Markdown yet.
+
+Small things, asked for on 30 December 2026:
+
+- [x] The plus for a new tab is in line with the crosses of the tabs
+- [x] The tab of a Word file or picture shows its full path
+- [x] Messages are in the bottom right corner, without a full stop
+- [x] The dot before "Edited" is in the middle
+- [x] No rotate button in the toolbar, and a clearer icon in the menus
+- [x] Pages that fly to their place go below the header of the sidebar
+- [x] No copy button below text chosen with the Move tool. The keys still copy it.
+- [x] The progress of exporting images and recognising text is in the bottom right corner
 
 With four or more tabs, the sidebar always shows icons.
 

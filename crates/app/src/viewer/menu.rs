@@ -119,6 +119,7 @@ fn menus(single: bool) -> Menus {
         e("scan", "Recognise text", Scans, Recognize),
         e("redact", "Redact", Document, super::Redact),
         None,
+        e("layers", "Flatten", Document, super::Flatten),
         e("delete", "Delete annotations", Document, DeleteAnnotations),
     ];
     let mut help = vec![e("licence", "Licences", Nothing, ShowLicences), e("source", "Source code", Nothing, ShowSource)];

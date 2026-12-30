@@ -276,7 +276,7 @@ fn across(wanted: &Watermark, own: (f32, f32), page: (f32, f32)) -> (Transform, 
 // The content of pages
 
 /// The streams that a page draws, in order.
-fn streams(file: &File, page: &Page) -> Vec<Object> {
+pub(crate) fn streams(file: &File, page: &Page) -> Vec<Object> {
     let raw = page.dict.raw("Contents");
     match file.resolve(raw) {
         Object::Array(all) => all.to_vec(),
@@ -375,7 +375,7 @@ fn closing(kinds: &[Option<String>], open: usize) -> Option<usize> {
 }
 
 /// Puts the content of a page between saving and restoring the coordinates, whatever it does to them.
-fn wrap(file: &File, list: &mut Vec<Object>, add: &mut dyn FnMut(Object) -> Object) {
+pub(crate) fn wrap(file: &File, list: &mut Vec<Object>, add: &mut dyn FnMut(Object) -> Object) {
     let (data, _) = joined(file, list);
     let (mut open, mut extra) = (0, vec![]);
     operators(&data, |op, _, _, end| match op {

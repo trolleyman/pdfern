@@ -65,7 +65,7 @@ actions!(
     pdfrond,
     [
         Open, Print, Find, FindNext, FindPrevious, CopyText, SelectAll, ZoomIn, ZoomOut, ActualSize, FitWidth, FitPage, OneColumn, TwoColumns, ThreeColumns, FourColumns, NewDocument, NewWindow, Quit, ToggleSidebar,
-        LineUp, LineDown, ScrollLeft, ScrollRight, PageUp, PageDown, FirstPage, LastPage, Dismiss, Close, Back, Forward, Home, End, ToPage, DeleteAnnotations, ShowSettings,
+        LineUp, LineDown, ScrollLeft, ScrollRight, PageUp, PageDown, FirstPage, LastPage, Dismiss, Close, Back, Forward, Home, End, ToPage, DeleteAnnotations, Flatten, ShowSettings,
         Highlight, Underline, TextBox, Markup, PastePicture, Remove, Save, SaveAs, SaveClean, SaveWord, SaveImages, SetPassword, Compress, Undo, Redo, RotateRight, RotateLeft, Confirm,
         ShowAbout, ShowLicences, ShowSource, ShowDocument, Recognize, Redact, AddSignature, SignWithCertificate, AddPageNumbers, EditHeaderFooter, EditWatermark, CropPages, AddLink,
         Bold, Italic, Hide, HideOthers, ShowAll, Minimize, ZoomWindow, FullScreen, NewTab, NextTab, PreviousTab, ReopenTab, CloseWindow, AddTextBox
@@ -2917,6 +2917,18 @@ impl Viewer {
     }
 
     /// Dims the pages behind a panel. Below the toolbar, so that the window can still be moved and closed.
+    /// How far above the bottom right corner messages are, and how wide they can be: beside the tools if there is room, and else above.
+    fn corner_place(&self) -> (f32, f32) {
+        let room = (self.content.0 - self.sidebar_width() - TOOLS) / 2.0 - 36.0;
+        match () {
+            _ if !self.markup.open => (20.0, 560.0),
+            _ if self.markup.tool.is_none() && room >= 300.0 => (20.0, room.min(560.0)),
+            _ if self.markup.tool.is_none() => (68.0, 560.0),
+            _ if self.has_field_bar() => (212.0, 560.0),
+            _ => (118.0, 560.0),
+        }
+    }
+
     fn over_pages() -> Div {
         div().absolute().top(px(TOOLBAR)).bottom_0().w_full().px_2().occlude().bg(rgba(0x00000060)).flex().items_center().justify_center()
     }
@@ -3208,18 +3220,13 @@ impl Render for Viewer {
         };
         // In the middle of the pages, like the tools.
         let beside = self.sidebar_width();
-        // In the corner, beside the tools if there is room, and else above them.
-        let room = (self.content.0 - beside - TOOLS) / 2.0 - 36.0;
-        let fits = room >= 300.0 && self.markup.tool.is_none();
+        let (up, widest) = self.corner_place();
+        // Above what tells how far work in the background is.
+        let up = up + 64.0 * [self.recognition.is_some(), self.exporting.is_some()].iter().filter(|b| **b).count() as f32;
         let message = self.message.clone().map(|m| {
             div()
                 .absolute()
-                .bottom(px(match () {
-                    _ if !self.markup.open || fits => 20.0,
-                    _ if self.markup.tool.is_none() => 68.0,
-                    _ if self.has_field_bar() => 212.0,
-                    _ => 118.0,
-                }))
+                .bottom(px(up))
                 .left(px(beside))
                 .right_0()
                 .pl_2()
@@ -3228,7 +3235,7 @@ impl Render for Viewer {
                 .justify_end()
                 .child(
                     div()
-                        .max_w(px(if self.markup.open && fits { room.min(560.0) } else { 560.0 }))
+                        .max_w(px(widest))
                         .min_w_0()
                         .pl_4()
                         .pr_2()
@@ -3336,6 +3343,7 @@ impl Render for Viewer {
                     this.page_field.update(cx, |f, cx| f.take_focus(window, cx));
                 }
             }))
+            .on_action(cx.listener(|this, _: &Flatten, _, cx| this.flatten(cx)))
             .on_action(cx.listener(|this, _: &DeleteAnnotations, _, cx| this.delete_annotations(cx)))
             .on_action(cx.listener(|this, _: &SelectAll, _, cx| {
                 if this.pick_all_pages() || this.group_all(cx) {

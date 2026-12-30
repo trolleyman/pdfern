@@ -217,7 +217,7 @@ impl Document {
     /// A version without who made it, when and with what, without names on comments, and without what cameras write in photos. The
     /// title, subject and keywords stay. None if there is nothing of the kind.
     pub fn without_personal(&self) -> Result<Option<Document>, Error> {
-        if self.file.is_signed() {
+        if !self.signatures().is_empty() {
             return Err(Error("the document is signed, and the signature would no longer be valid".into()));
         }
         let info = self.info();
@@ -233,7 +233,7 @@ impl Document {
         new.file.trailer.0.insert("Info".into(), Object::Ref(num, self.file.generation(num)));
         // Adding to the file would keep all of it.
         new.file.anew = true;
-        Ok(Some(new))
+        Ok(Some(new.change_root(|_, root| root.0.remove("Perms").map(|_| vec![]))))
     }
 }
 

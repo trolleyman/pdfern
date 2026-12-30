@@ -1183,7 +1183,7 @@ impl Document {
         })
     }
 
-    fn change_root(&self, change: impl FnOnce(&File, &mut Dict) -> Option<Vec<(u32, Object)>>) -> Document {
+    pub(crate) fn change_root(&self, change: impl FnOnce(&File, &mut Dict) -> Option<Vec<(u32, Object)>>) -> Document {
         let old = self.file.trailer.raw("Root").clone();
         let mut root = self.file.resolve(&old).dict().cloned().unwrap_or_default();
         let (Object::Ref(num, _), Some(mut changes)) = (&old, change(&self.file, &mut root)) else { return self.with([]) };
