@@ -4,6 +4,7 @@ mod arrange;
 mod attachments;
 mod beside;
 mod bookmarks;
+mod page_marks;
 mod certificate;
 mod color;
 mod comments;
@@ -51,7 +52,7 @@ use crate::field::{Cut, Field, FieldEvent, Placed};
 use crate::frame;
 use crate::touch::{self, Hold};
 use crate::platform::{self, Chosen};
-use crate::settings::{Acceleration, Appearance, History, HomeEnd, SIDEBAR_WIDTH, SIDEBAR_WIDTHS, THUMB_COLUMNS, Settings, Sidebar, Smooth, Spelling, Zoom};
+use crate::settings::{Acceleration, Appearance, History, HomeEnd, PageMarks, SIDEBAR_WIDTH, SIDEBAR_WIDTHS, THUMB_COLUMNS, Settings, Sidebar, Smooth, Spelling, Zoom};
 use crate::style::{Look, Theme, bind, boxed, icon_button, icon_button_for, options, text_button, text_cursor, tip};
 use gpui::{prelude::FluentBuilder, *};
 use pdfrond_pdf::{Bookmark, Document, Link, PageText, Target};
@@ -3211,8 +3212,8 @@ impl Viewer {
         };
         let now = Settings::of(cx).clone();
         let spelling = change.clone();
-        let (appearance, zoom, sidebar, history, home_end, smooth, acceleration) =
-            (change.clone(), change.clone(), change.clone(), change.clone(), change.clone(), change.clone(), change);
+        let (appearance, zoom, sidebar, page_marks, history, home_end, smooth, acceleration) =
+            (change.clone(), change.clone(), change.clone(), change.clone(), change.clone(), change.clone(), change.clone(), change);
         let panel = div()
             .id("settings-panel")
             .w(px(440.0))
@@ -3241,6 +3242,8 @@ impl Viewer {
             .child(row("Appearance", options(Appearance::ALL, now.appearance, t, move |v, _, cx| appearance(cx, &|s| s.appearance = v))))
             .child(row("Zoom on opening", options(Zoom::ALL, now.zoom, t, move |v, _, cx| zoom(cx, &|s| s.zoom = v))))
             .child(row("Sidebar at start", options(Sidebar::ALL, now.sidebar, t, move |v, _, cx| sidebar(cx, &|s| s.sidebar = v))))
+            // In the order of the rows around it, though it is hidden at first.
+            .child(row("Bookmarks on pages", options(&[(PageMarks::Shown, "Shown"), (PageMarks::Hidden, "Hidden")], now.page_marks, t, move |v, _, cx| page_marks(cx, &|s| s.page_marks = v))))
             .child(row("Back/forward buttons", options(History::ALL, now.history, t, move |v, _, cx| history(cx, &|s| s.history = v))))
             .child(row("Home/End keys", options(HomeEnd::ALL, now.home_end, t, move |v, _, cx| home_end(cx, &|s| s.home_end = v))))
             .child(row("Your name", boxed(self.comments.name_field(), t)))
@@ -3391,6 +3394,7 @@ impl Viewer {
                 .bg(scrollbar_color(matches!(self.drag, Some(Drag::Scrollbar(_))), t))
         });
         let ticks = self.draw_ticks();
+        let marks = self.draw_page_marks(t, cx);
         let pages = div()
             .id("pages")
             .key_context("Pages")
@@ -3439,6 +3443,7 @@ impl Viewer {
                 cx.notify();
             }))
             .children(pages)
+            .children(marks)
             .children(ticks)
             .children(bar)
             .child(self.touch_pages(cx))

@@ -12,10 +12,7 @@ Finished ones are ticked, and removed with the next release.
 It has to be safe to rely on:
 
 - [ ] Windows: printing is written, and GitHub starts the app there with each change. Needs somebody with Windows to try both.
-- [ ] Signing the installers: SignPath for Windows and an Apple developer account, both of which need the owner of the project. For
-  [SignPath](https://signpath.org/terms), the privacy statement is `PRIVACY.md`, which the app shows too, at `/pdfrond/#privacy` on the web.
-  Still missing: a section "Code signing policy" in the README and on the releases, with who reviews
-  and approves.
+- [ ] Signing the installers, see "Plan: signing and package managers" below.
 
 To be tried by a person: moving a tab to another window, the title bar of Windows, spelling on Windows and Linux, text recognition with
 real scans, bookmarks, links, comments, forms, headers and watermarks in Acrobat, both ways, a few exports in Word, and forms on turned pages in Preview. Known limits: Preview does not open files whose password
@@ -41,10 +38,10 @@ Known limits:
 - Markdown has no colours for code and no formulas. Pictures from the web are not fetched, and show as a link.
 - Text can be turned with the Move tool, but not made larger or smaller.
 
-Not built yet, as Callum is not sure about it:
+For the next release:
 
-- [ ] Bookmarks as marks at the edge of the page, at the height that they lead to and with letters that show their level. Proposed: a setting,
-  off at first, with small labels in the room left of the page. They would be on the page itself where there is no room, so then only a line.
+- [x] Bookmarks at the left edge of the pages that they lead to, with letters and lines that show their level. A setting, off at first.
+  Titles only show with room beside the page, otherwise there are only lines on the page itself.
 
 Decided while building v0.1.6, and open to change:
 
@@ -56,6 +53,44 @@ Decided while building v0.1.6, and open to change:
 Only if people ask: Bates numbering, PDF/A, comparing two PDFs, and checking whether a certificate can be trusted.
 
 Left out: measuring, what print shops need, 3D and video, portfolios, accounts, a cloud and AI.
+
+### Plan: signing and package managers
+
+Proposed on 30 December 2026, with the rules as they were that day. Nothing is applied for or submitted yet. The project is three days old
+and has no stars, which rules out several of these for now.
+
+First, as nothing stands in the way:
+
+- [ ] A section "Code signing policy" in the README and on the releases, with who reviews and approves. SignPath asks for it.
+  The privacy statement that it also asks for is `PRIVACY.md`, which is at `/pdfrond/#privacy` too.
+- [ ] winget (Windows). It takes installers that are not signed if they install silently and pass its virus scans, and has no rule about how
+  known an app is. Callum has to agree to Microsoft's contributor licence and open the pull request. Files can be prepared here.
+- [ ] AUR (Arch Linux), as `pdfrond-bin`, made of the `.tar.gz`. Needs an account there with an SSH key, which is Callum's.
+
+Signing:
+
+- [ ] macOS: the Apple Developer Program, 99 USD a year. It is the only way to have no warning, and Homebrew needs it too. `cargo packager` can
+  sign and notarise already, so the work is the account, a certificate and five or so secrets on GitHub.
+- [ ] Windows: SignPath is free, but only signs what has "a certain verifiable reputation", so it will likely refuse for now. Apply once people
+  use the app. If it should be sooner: Certum's certificate for open source, about 50 EUR a year. Still to find out is whether that can sign
+  on GitHub, as it asks for a code from a phone. Either way, SmartScreen goes on warning until enough people have downloaded a version.
+
+Once the app is better known:
+
+- [ ] Homebrew (macOS): signed and notarised, a repository of at least 30 days, and 225 stars, 90 forks or 90 watchers if we submit it
+  ourselves (a third of that if somebody else does). A list of our own (a "tap") is possible before that, but does not remove the warning.
+- [ ] Scoop (Windows), in its list "Extras": 100 stars or 50 forks. It would use the portable version.
+- [ ] Flathub (Linux): not for apps that have "only existed for a very short period". Everything is built from source without a network.
+  **Its files must not be written with AI, nor the pull request and the replies in it, so Callum has to do that alone.** How much of the
+  app was written with AI has to be said, and they may refuse it for that. The ID would be `org.trolleyman.pdfrond`.
+
+After that, a release can update winget and the AUR by itself, with a token for each on GitHub. The app does not look for updates, so
+package managers are how people get new versions.
+
+Rules: [SignPath](https://signpath.org/terms), [winget](https://github.com/microsoft/winget-pkgs/blob/master/doc/Validation.md),
+[AUR](https://wiki.archlinux.org/title/AUR_submission_guidelines), [Homebrew](https://docs.brew.sh/Package-Acceptance-Policy),
+[its apps](https://docs.brew.sh/Acceptable-Casks), [Scoop](https://github.com/ScoopInstaller/Extras),
+[Flathub](https://docs.flathub.org/docs/for-app-authors/requirements).
 
 ### Plan: tabs
 

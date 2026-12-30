@@ -120,7 +120,7 @@ def main():
         w = d.window()
         # In the first row of the panel, which is in the middle of the pages.
         middle = w["y"] + TABS + 44 + (w["h"] - TABS - 44) / 2
-        d.click(w["x"] + w["w"] / 2 + 156, middle - 176)
+        d.click(w["x"] + w["w"] / 2 + 156, middle - 198)
         check("choose dark mode", open(settings).read() if os.path.exists(settings) else "", lambda t: "appearance=dark" in t)
         d.key("escape")
 
