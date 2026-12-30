@@ -6,6 +6,9 @@ use pdfrond_pdf::{Annotation, Kind, Show};
 /// Something larger, in pixels, takes too long to draw for each movement of the mouse.
 const LARGEST: f32 = 6.0e6;
 
+/// How much larger something can be shown than it was drawn.
+const MOST_GROWN: f32 = 1.5;
+
 /// How long the zoom has to stay the same before a picture is drawn again.
 const SETTLE: std::time::Duration = std::time::Duration::from_millis(150);
 
@@ -152,10 +155,12 @@ impl Viewer {
                 float.version = version;
                 return;
             }
-            if !still && only_grew(&float.shown, &now) {
-                let was = float.shown.rect;
-                let grown = |a: usize| (now.rect[a + 2] - now.rect[a]) / (was[a + 2] - was[a]).max(0.01);
-                float.grown = (grown(0), grown(1));
+            let was = float.shown.rect;
+            let grown = |a: usize| (now.rect[a + 2] - now.rect[a]) / (was[a + 2] - was[a]).max(0.01);
+            let grown = (grown(0), grown(1));
+            // Much larger, it would only be a blur, so it is drawn again on the way.
+            if !still && only_grew(&float.shown, &now) && grown.0.max(grown.1) < MOST_GROWN {
+                float.grown = grown;
                 float.by = (now.rect[0] - was[0], now.rect[1] - was[1]);
                 float.version = version;
                 return;

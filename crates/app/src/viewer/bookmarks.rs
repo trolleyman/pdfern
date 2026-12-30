@@ -12,6 +12,24 @@ const LEFT: f32 = 6.0;
 /// The most characters of selected text that become a title.
 const LONGEST: usize = 200;
 
+/// The bookmarks that only led to pages that are gone, the outermost of each. One stays if another inside it still leads somewhere.
+pub(super) fn left_over(all: &[Bookmark], gone: impl Fn(usize) -> bool) -> Vec<u32> {
+    let led = |b: &Bookmark| matches!(b.target, Some(Target::Page(page, _)) if gone(page));
+    let leads = |b: &Bookmark| b.target.is_some() && !led(b);
+    let mut out = vec![];
+    let mut at = 0;
+    while at < all.len() {
+        let end = end_of(all, at);
+        if led(&all[at]) && !all[at + 1..end].iter().any(leads) {
+            out.push(all[at].id);
+            at = end;
+        } else {
+            at += 1;
+        }
+    }
+    out
+}
+
 /// Where a dragged bookmark would go.
 #[derive(Clone, Copy)]
 struct Gap {
@@ -27,13 +45,20 @@ pub(super) struct Marking {
     /// One is being dragged, rather than only pressed.
     held: bool,
     gap: Option<Gap>,
+    /// The row in the list without the one that is dragged before which there is room for it.
+    room: usize,
+    /// How far below the top of its row that was pressed.
+    grab: f32,
+    /// How far rows still are from their places, so that they glide there, and when they last moved.
+    away: HashMap<u32, f32>,
+    moved: Option<Instant>,
     /// Headings are being looked for.
     finding: bool,
 }
 
 impl Marking {
     pub(super) fn new(cx: &mut Context<Viewer>) -> Marking {
-        Marking { field: cx.new(|cx| Field::new("Title", cx)), naming: None, held: false, gap: None, finding: false }
+        Marking { field: cx.new(|cx| Field::new("Title", cx)), naming: None, held: false, gap: None, room: 0, grab: 0.0, away: HashMap::new(), moved: None, finding: false }
     }
 
     pub(super) fn field(&self) -> &Entity<Field> {
@@ -43,6 +68,7 @@ impl Marking {
     /// For another document.
     pub(super) fn reset(&mut self) {
         (self.naming, self.held, self.gap, self.finding) = (None, false, None, false);
+        self.away.clear();
     }
 }
 
@@ -94,7 +120,7 @@ impl Viewer {
     fn view_place(&self) -> (usize, f32) {
         let page = self.current_page();
         let top = self.top(page);
-        (page, if top >= self.scroll.1 { 0.0 } else { (self.scroll.1 + GAP - top) / self.zoom })
+        (page, if top >= self.scroll.1 { 0.0 } else { (self.scroll.1 + self.gap() - top) / self.zoom })
     }
 
     /// The selected text, if it is on one page.
@@ -306,22 +332,110 @@ impl Viewer {
         if !self.marking.held && (self.mouse - start).magnitude() <= 5.0 {
             return;
         }
-        self.marking.held = true;
         let list = self.bookmark_scroll.0.borrow().base_handle.clone();
-        let own = self.bookmark_at(id).filter(|_| list.bounds().contains(&self.mouse));
-        self.marking.gap = own.map(|own| {
-            let row = f32::from(self.mouse.y - list.bounds().top() - list.offset().y) / ROW;
-            let deeper = (f32::from(self.mouse.x - start.x) / INDENT).round() as i32;
-            gap_at(&self.bookmarks, &self.shown_bookmarks(), own, row, deeper)
+        let Some(own) = self.bookmark_at(id) else { return };
+        let shown = self.shown_bookmarks();
+        let top = f32::from(list.bounds().top() + list.offset().y);
+        let first = shown.iter().position(|i| *i == own).unwrap_or(0);
+        if !std::mem::replace(&mut self.marking.held, true) {
+            self.marking.grab = (f32::from(start.y) - top - first as f32 * ROW).clamp(0.0, ROW);
+            self.marking.room = first;
+        }
+        // It is out of the list, together with what is inside.
+        let end = end_of(&self.bookmarks, own);
+        let rest: Vec<usize> = shown.iter().copied().filter(|i| !(own..end).contains(i)).collect();
+        let taken = (shown.len() - rest.len()) as f32;
+        if !list.bounds().contains(&self.mouse) {
+            (self.marking.gap, self.marking.room) = (None, first);
+            return;
+        }
+        let row = (f32::from(self.mouse.y) - top) / ROW;
+        let room = self.marking.room as f32;
+        // Over the room for it, nothing changes. Rows below that are further down than they would be.
+        let row = if row < room { row } else if row < room + taken { room } else { row - taken };
+        let deeper = (f32::from(self.mouse.x - start.x) / INDENT).round() as i32;
+        let gap = gap_at(&self.bookmarks, &rest, own, row, deeper);
+        if let Some((before, _)) = gap.line {
+            self.marking.room = before;
+        }
+        self.marking.gap = Some(gap);
+    }
+
+    /// Where the dragged one is, from the top of the list as it is scrolled.
+    fn carried_top(&self) -> f32 {
+        let list = self.bookmark_scroll.0.borrow().base_handle.clone();
+        f32::from(self.mouse.y - list.bounds().top() - list.offset().y) - self.marking.grab
+    }
+
+    /// The dragged one and those inside it that show, by their places in the list.
+    fn carried(&self) -> Vec<usize> {
+        let Some(Drag::Bookmark(id, _)) = self.drag.filter(|_| self.marking.held) else { return vec![] };
+        let Some(own) = self.bookmark_at(id) else { return vec![] };
+        let end = end_of(&self.bookmarks, own);
+        self.shown_bookmarks().into_iter().filter(|i| (own..end).contains(i)).collect()
+    }
+
+    /// Where each row shows now, by its bookmark.
+    fn bookmark_tops(&self) -> HashMap<u32, f32> {
+        let carried = self.carried();
+        let top = self.carried_top();
+        let row = |(at, i): (usize, usize)| {
+            let id = self.bookmarks[i].id;
+            let away = self.marking.away.get(&id).copied().unwrap_or(0.0);
+            let place = carried.iter().position(|c| *c == i).map_or(at as f32 * ROW + away, |n| top + n as f32 * ROW);
+            (id, place)
+        };
+        self.shown_bookmarks().into_iter().enumerate().map(row).collect()
+    }
+
+    /// Lets all rows start from where they were.
+    fn glide_bookmarks_from(&mut self, tops: &HashMap<u32, f32>) {
+        let shown = self.shown_bookmarks();
+        let away = shown.into_iter().enumerate().filter_map(|(at, i)| {
+            let id = self.bookmarks[i].id;
+            Some((id, tops.get(&id)? - at as f32 * ROW))
         });
+        self.marking.away = away.collect();
+    }
+
+    /// Moves rows a little closer to where they belong. Whether there is still some way to go.
+    pub(super) fn glide_bookmarks(&mut self) -> bool {
+        let carried = self.carried();
+        if carried.is_empty() && self.marking.away.is_empty() {
+            self.marking.moved = None;
+            return false;
+        }
+        let now = Instant::now();
+        let seconds = self.marking.moved.replace(now).map_or(1.0 / 60.0, |last| (now - last).as_secs_f32().min(0.05));
+        let left = (-GLIDING * seconds).exp();
+        let mut moving = false;
+        // How many of the rows that stay came before.
+        let mut rest = 0;
+        for (at, i) in self.shown_bookmarks().into_iter().enumerate() {
+            let id = self.bookmarks[i].id;
+            if carried.contains(&i) {
+                continue;
+            }
+            let goal = if carried.is_empty() { 0.0 } else { (rest as f32 + if rest >= self.marking.room { carried.len() as f32 } else { 0.0 } - at as f32) * ROW };
+            rest += 1;
+            let away = self.marking.away.entry(id).or_insert(0.0);
+            *away = goal + (*away - goal) * left;
+            if (*away - goal).abs() < 0.3 { *away = goal } else { moving = true }
+        }
+        if carried.is_empty() {
+            self.marking.away.retain(|_, away| *away != 0.0);
+        }
+        moving
     }
 
     /// The Escape key. Whether one was being dragged.
     pub(super) fn put_bookmark_back(&mut self) -> bool {
         self.marking.gap = None;
+        let tops = self.bookmark_tops();
         let held = std::mem::take(&mut self.marking.held);
         if held {
             self.drag = None;
+            self.glide_bookmarks_from(&tops);
         }
         held
     }
@@ -329,6 +443,7 @@ impl Viewer {
     pub(super) fn drop_bookmark(&mut self, id: u32, cx: &mut Context<Self>) {
         let gap = self.marking.gap.take();
         let Some(at) = self.bookmark_at(id) else { return };
+        let tops = if self.marking.held { self.tops_when_dropped(id) } else { HashMap::new() };
         if !std::mem::take(&mut self.marking.held) {
             // It was only a click.
             if let Some(target) = self.bookmarks[at].target.clone() {
@@ -337,11 +452,22 @@ impl Viewer {
             }
             return;
         }
-        let Some(place) = gap.map(|g| g.place).filter(|p| *p != place_of(&self.bookmarks, at)) else { return };
-        self.finish_markup(cx);
-        let Some(document) = self.document.clone() else { return };
-        self.change_bookmarks(document.move_bookmark(id, place), "move bookmark", cx);
-        self.unfolded.extend(place.inside);
+        let place = gap.map(|g| g.place).filter(|p| *p != place_of(&self.bookmarks, at));
+        if let Some((place, document)) = place.zip(self.document.clone()) {
+            self.finish_markup(cx);
+            self.change_bookmarks(document.move_bookmark(id, place), "move bookmark", cx);
+            self.unfolded.extend(place.inside);
+        }
+        self.glide_bookmarks_from(&tops);
+        cx.notify();
+    }
+
+    /// The same as `bookmark_tops`, although the mouse was let go of it already.
+    fn tops_when_dropped(&mut self, id: u32) -> HashMap<u32, f32> {
+        let drag = self.drag.replace(Drag::Bookmark(id, self.mouse));
+        let tops = self.bookmark_tops();
+        self.drag = drag;
+        tops
     }
 
     /// Scrolls the list while one is dragged to its top or bottom.
@@ -377,7 +503,7 @@ impl Viewer {
         if !self.bookmarks.is_empty() {
             let rows = uniform_list("bookmarks", self.shown_bookmarks().len(), cx.processor(Self::draw_bookmark_rows));
             let list = rows.size_full().track_scroll(&self.bookmark_scroll);
-            return div().size_full().relative().overflow_hidden().child(list).children(self.draw_gap_line(t)).into_any_element();
+            return div().size_full().relative().overflow_hidden().children(self.draw_room(t)).child(list).children(self.draw_carried(t)).into_any_element();
         }
         let text = if self.marking.finding { "Looking for headings..." } else { "No bookmarks" };
         let button = text_button("headings", "Create from headings", false, t).px_2().max_w_full().truncate();
@@ -388,18 +514,37 @@ impl Viewer {
         column.when(!self.marking.finding, |d| d.child(button)).into_any_element()
     }
 
-    /// Where the one that is dragged would go.
-    fn draw_gap_line(&self, t: Theme) -> Option<Div> {
+    /// The room for the one that is dragged, as far in as it would be. Not if it goes inside another one.
+    fn draw_room(&self, t: Theme) -> Option<Div> {
         let (row, depth) = self.marking.gap?.line?;
         let top = f32::from(self.bookmark_scroll.0.borrow().base_handle.offset().y) + row as f32 * ROW;
-        let left = LEFT + INDENT * depth.min(8) as f32 + 8.0;
-        Some(div().absolute().top(px((top - 1.0).max(0.0))).left(px(left)).right(px(SCROLLBAR)).h(px(2.0)).rounded(px(1.0)).bg(t.accent))
+        let left = LEFT + INDENT * depth.min(8) as f32;
+        let high = self.carried().len() as f32 * ROW;
+        Some(div().absolute().top(px(top + 2.0)).left(px(left)).right(px(SCROLLBAR)).h(px(high - 4.0)).rounded(px(5.0)).bg(t.accent.opacity(0.18)))
+    }
+
+    /// What is dragged, at the mouse.
+    fn draw_carried(&self, t: Theme) -> Option<Div> {
+        const MOST: usize = 5;
+        let carried = self.carried();
+        let first = &self.bookmarks[*carried.first()?];
+        // As far in as it would be there.
+        let depth = self.marking.gap.and_then(|g| g.line).map_or(first.depth, |l| l.1);
+        let top = self.carried_top() + f32::from(self.bookmark_scroll.0.borrow().base_handle.offset().y);
+        let rows = carried.iter().take(MOST).map(|i| {
+            let b = &self.bookmarks[*i];
+            let row = div().h(px(ROW)).pl(px(24.0 + INDENT * (b.depth - first.depth).min(8) as f32)).pr_2().flex().items_center();
+            row.child(div().truncate().child(b.title.clone()))
+        });
+        let place = div().absolute().top(px(top)).left(px(LEFT + INDENT * depth.min(8) as f32)).right(px(SCROLLBAR));
+        Some(place.rounded(px(6.0)).bg(t.panel).border_1().border_color(t.line).shadow_lg().children(rows))
     }
 
     fn draw_bookmark_rows(&mut self, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
         let t = Theme::of(window, cx);
         let shown = self.shown_bookmarks();
-        let held = if let Some(Drag::Bookmark(id, _)) = self.drag.filter(|_| self.marking.held) { Some(id) } else { None };
+        let carried = self.carried();
+        let held = !carried.is_empty();
         let into = self.marking.gap.filter(|g| g.line.is_none()).and_then(|g| g.place.inside);
         let menu = self.popup.as_ref().map(|p| p.subject);
         let row = |i: &usize| {
@@ -442,11 +587,19 @@ impl Viewer {
                 .flex()
                 .items_center()
                 .gap_1()
+                .relative()
+                .top(px(self.marking.away.get(&id).copied().unwrap_or(0.0)))
                 .when(b.target.is_none(), |d| d.text_color(t.faint))
-                .when(held == Some(id), |d| d.opacity(0.5))
+                // It is at the mouse instead.
+                .when(carried.contains(i), |d| d.invisible())
+                .when(!held, |d| match &b.target {
+                    None => d.tooltip(tip("Leads nowhere. Its page may have been deleted.".into())),
+                    Some(Target::Address(address)) => d.tooltip(tip(address.clone())),
+                    _ => d,
+                })
                 .map(|d| match () {
                     _ if into == Some(id) || menu == Some(Subject::Bookmark(id)) => d.bg(t.pressed),
-                    _ if held.is_some() => d,
+                    _ if held => d,
                     _ => d.hover(|s| s.bg(t.hover)),
                 })
                 .on_mouse_down(MouseButton::Left, cx.listener(move |this, e, window, cx| this.bookmark_down(id, e, window, cx)))
@@ -458,6 +611,7 @@ impl Viewer {
                 }))
                 .child(fold)
                 .child(title.flex_1().min_w_0())
+                .when(matches!(b.target, Some(Target::Address(_))), |d| d.child(svg().path("link").size(px(14.0)).flex_none().text_color(t.faint)))
         };
         shown.get(range).unwrap_or_default().iter().map(row).collect()
     }
@@ -475,8 +629,22 @@ impl Viewer {
 
 #[cfg(test)]
 mod tests {
-    use super::{gap_at, place_of};
-    use pdfrond_pdf::{Bookmark, BookmarkPlace};
+    use super::{gap_at, left_over, place_of};
+    use pdfrond_pdf::{Bookmark, BookmarkPlace, Target};
+
+    #[test]
+    fn bookmarks_go_with_their_pages() {
+        let mark = |(i, (depth, page)): (usize, (usize, Option<usize>))| {
+            Bookmark { id: i as u32, title: String::new(), depth, open: true, target: page.map(|p| Target::Page(p, None)) }
+        };
+        // 0 has 1 and 2 inside, 3 has 4, and 5 never led anywhere.
+        let all = [(0, Some(1)), (1, Some(1)), (1, Some(2)), (0, Some(3)), (1, Some(3)), (0, None)];
+        let all: Vec<Bookmark> = all.into_iter().enumerate().map(mark).collect();
+        assert_eq!(left_over(&all, |p| p == 3), [3], "with what is inside");
+        assert_eq!(left_over(&all, |p| p == 1), [1], "one with others that still lead somewhere stays");
+        assert_eq!(left_over(&all, |p| p < 3), [0]);
+        assert!(left_over(&all, |_| false).is_empty());
+    }
 
     #[test]
     fn dragging_changes_order_and_nesting() {

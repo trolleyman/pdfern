@@ -85,6 +85,8 @@ fn as_annotation(c: &Chosen, shape: Shape) -> Annotation {
         opacity: 1.0,
         fill: None,
         round: 0.0,
+        dash: Default::default(),
+        ends: Default::default(),
         locked: false,
         fixed_text: true,
         strokes: Default::default(),

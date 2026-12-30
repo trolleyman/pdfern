@@ -8,6 +8,10 @@ use gpui::{
 };
 use std::ops::Range;
 use std::sync::Arc;
+#[cfg(not(target_family = "wasm"))]
+use std::time::Instant;
+#[cfg(target_family = "wasm")]
+use web_time::Instant;
 use unicode_segmentation::*;
 
 actions!(
@@ -69,7 +73,16 @@ pub struct Field {
     pub guide: Option<Arc<Placed>>,
     /// How far it is scrolled to show the cursor.
     scroll: Point<Pixels>,
+    /// Its text can be selected and copied, and not changed.
+    pub read_only: bool,
+    /// When the cursor last moved. From then on it blinks.
+    moved: Instant,
+    /// Draws again whenever the cursor comes or goes, while the field has the focus.
+    blinking: Option<gpui::Task<()>>,
 }
+
+/// How long the cursor shows, and then does not.
+const BLINK: std::time::Duration = std::time::Duration::from_millis(530);
 
 /// Text laid out elsewhere.
 #[derive(Default, PartialEq)]
@@ -295,6 +308,31 @@ impl Field {
             align: 0.0,
             guide: None,
             scroll: Point::default(),
+            read_only: false,
+            moved: Instant::now(),
+            blinking: None,
+        }
+    }
+
+    /// Whether the cursor shows at this moment.
+    fn shows_cursor(&self) -> bool {
+        !self.read_only && self.moved.elapsed().as_millis() / BLINK.as_millis() % 2 == 0
+    }
+
+    /// Starts or ends the blinking. Called with each frame.
+    fn blink(&mut self, focused: bool, cx: &mut Context<Self>) {
+        if !focused || self.read_only {
+            self.blinking = None;
+        } else if self.blinking.is_none() {
+            self.moved = Instant::now();
+            self.blinking = Some(cx.spawn(async move |this, cx| {
+                while let Ok(left) = this.read_with(cx, |f, _| BLINK.as_millis() - f.moved.elapsed().as_millis() % BLINK.as_millis()) {
+                    cx.background_executor().timer(std::time::Duration::from_millis(left as u64 + 2)).await;
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        return;
+                    }
+                }
+            }));
         }
     }
 
@@ -447,6 +485,7 @@ impl Field {
     }
 
     fn move_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
+        self.moved = Instant::now();
         self.selected_range = offset..offset;
         self.selection_reversed = false;
         window.notify_text_selection_changed(&self.focus_handle);
@@ -499,7 +538,7 @@ impl Field {
     }
 
     fn new_line(&mut self, shift: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.multiline {
+        if self.multiline && !self.read_only {
             self.replace_text_in_range(None, "\n", window, cx);
         } else {
             cx.emit(FieldEvent::Enter { shift });
@@ -518,6 +557,7 @@ impl Field {
     }
 
     fn select_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
+        self.moved = Instant::now();
         if self.selection_reversed {
             self.selected_range.start = offset
         } else {
@@ -655,6 +695,9 @@ impl Field {
     /// The cursor and what is selected, from the top left of the text that a guide is for.
     pub fn marks(&self) -> (Option<Bounds<Pixels>>, Vec<Bounds<Pixels>>) {
         let Some(guide) = &self.guide else { return Default::default() };
+        if self.selected_range.is_empty() && !self.shows_cursor() {
+            return Default::default();
+        }
         if self.selected_range.is_empty() {
             let height = guide.place(guide.find(self.cursor_offset()).0).1;
             return (Some(Bounds::new(guide.position(self.cursor_offset()), size(px(1.0), height))), vec![]);
@@ -752,6 +795,10 @@ impl EntityInputHandler for Field {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.read_only {
+            return;
+        }
+        self.moved = Instant::now();
         let range = range_utf16
             .as_ref()
             .map(|range_utf16| self.range_from_utf16(range_utf16))
@@ -778,6 +825,10 @@ impl EntityInputHandler for Field {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.read_only {
+            return;
+        }
+        self.moved = Instant::now();
         let range = range_utf16
             .as_ref()
             .map(|range_utf16| self.range_from_utf16(range_utf16))
@@ -985,7 +1036,9 @@ impl Element for TextElement {
             ElementInputHandler::new(bounds, self.input.clone()),
             cx,
         );
-        for quad in prepaint.selection.drain(..) {
+        // What was selected to be copied is not of interest later.
+        let hidden = self.input.read(cx).read_only && !focus_handle.is_focused(window);
+        for quad in prepaint.selection.drain(..).filter(|_| !hidden) {
             window.paint_quad(quad)
         }
         let layout = prepaint.layout.take().expect("made just before");
@@ -994,7 +1047,9 @@ impl Element for TextElement {
             let _ = line.paint(at, layout.row, gpui::TextAlign::Left, None, window, cx);
         }
 
-        if focus_handle.is_focused(window)
+        let focused = focus_handle.is_focused(window);
+        self.input.update(cx, |input, cx| input.blink(focused, cx));
+        if focused && self.input.read(cx).shows_cursor()
             && let Some(cursor) = prepaint.cursor.take()
         {
             window.paint_quad(cursor);

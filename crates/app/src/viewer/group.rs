@@ -259,13 +259,15 @@ impl Viewer {
     }
 
     /// Gives everything a colour or opacity that can have it.
-    pub(super) fn change_group_look(&mut self, change: impl Fn() -> Change<'static>, trying: bool, cx: &mut Context<Self>) {
+    pub(super) fn change_group_look(&mut self, change: impl Fn() -> Vec<Change<'static>>, trying: bool, cx: &mut Context<Self>) {
         let apply = |this: &mut Self, base: &Document| {
             let mut new: Option<Document> = None;
             for (page, id) in this.group.marks.clone() {
-                // Pictures have no colour, for one.
-                if let Ok(changed) = new.as_ref().unwrap_or(base).change_annotation(page, id, change()) {
-                    new = Some(changed);
+                for change in change() {
+                    // Pictures have no colour, for one.
+                    if let Ok(changed) = new.as_ref().unwrap_or(base).change_annotation(page, id, change) {
+                        new = Some(changed);
+                    }
                 }
             }
             new.ok_or(pdfrond_pdf::Error("none of these can change like this".into()))

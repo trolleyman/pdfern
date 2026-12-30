@@ -126,7 +126,7 @@ impl Splitting {
 impl Viewer {
     pub(super) fn open_splitting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.exporting.is_some() {
-            return self.say("An export is already in progress", cx);
+            return self.say("Files are already being saved", cx);
         }
         if self.has_open_redactions(cx) {
             return;
@@ -224,6 +224,7 @@ impl Viewer {
                 Err(e) => return drop(this.update(cx, |this, cx| this.say(e, cx))),
             };
             let shown = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
+            let saved_at = path.clone();
             let executor = cx.background_executor().clone();
             let mut place = if web { Place::Zip(path, pdfrond_office::Zip::new(&comments::today().1)) } else { Place::Folder(path) };
             let mut files = names(&base, &titles);
@@ -239,7 +240,7 @@ impl Viewer {
             }
             let started = this.update(cx, |this, cx| {
                 if this.exporting.is_some() {
-                    this.say("An export is already in progress", cx);
+                    this.say("Files are already being saved", cx);
                     return false;
                 }
                 this.message = None;
@@ -287,7 +288,7 @@ impl Viewer {
             };
             let _ = this.update(cx, |this, cx| {
                 this.exporting = None;
-                this.say(message, cx);
+                this.say_saved(message, (done > 0 && !is_zip).then_some(saved_at), cx);
             });
         })
         .detach();
@@ -311,7 +312,7 @@ impl Viewer {
         let summary = panel.summary(cx);
         let can = summary.is_ok();
         let number = |name: &'static str, field: &Entity<Field>, unit: &'static str| {
-            labelled(name, t).child(boxed(field, t).w(px(80.0))).child(div().text_color(t.faint).child(unit))
+            labelled(name, t).h(px(30.0)).child(boxed(field, t).w(px(80.0))).child(div().text_color(t.faint).child(unit))
         };
         let buttons = div()
             .pt_1()
@@ -330,8 +331,12 @@ impl Viewer {
             .w(px(420.0))
             .child(Self::panel_title("Split into files"))
             .child(labelled("Split by", t).child(div().id("split-by").flex_1().child(options(&ALL, panel.by, t, choose))))
-            .when(panel.by == By::Pages, |d| d.child(number("Every", &panel.every, "pages")))
-            .when(panel.by == By::Size, |d| d.child(number("At most", &panel.size, "MB per file")))
+            // All are as high, so that nothing moves when changing between them.
+            .child(match panel.by {
+                By::Pages => number("Every", &panel.every, "pages"),
+                By::Bookmarks => labelled("At each", t).h(px(30.0)).child(div().text_color(t.faint).child("outermost bookmark")),
+                By::Size => number("At most", &panel.size, "MB per file"),
+            })
             .child(div().text_color(t.faint).child(summary.map_or_else(|e| e, |s| s.into())))
             .child(buttons);
         Some(Self::over_pages().child(content))

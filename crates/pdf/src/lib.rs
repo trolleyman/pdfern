@@ -44,7 +44,7 @@ mod tables;
 mod traces;
 mod words;
 
-pub use annotate::{Annotation, Change, Face, Family, Figure, Kind, LINE, Mark, New, PADDING, Picture, Rgb, RubberStamp, Shape, Stack, TextRow};
+pub use annotate::{Annotation, Change, Dash, End, Face, Family, Figure, Kind, LINE, Mark, New, PADDING, Picture, Rgb, RubberStamp, Shape, Stack, TextRow};
 pub use annotate::{Answer, Byline, Comment, State, Status, read_date};
 pub use crop::Margins;
 pub use content::{Item, ItemKind, Items, Rework};

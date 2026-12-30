@@ -1,6 +1,7 @@
 //! Choosing any colour, with the mouse or by its number.
 use super::markup::color;
 use super::*;
+use crate::settings::MOST_COLORS;
 use pdfrond_pdf::Rgb;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -17,6 +18,8 @@ pub(super) struct Picker {
     light: f32,
     opacity: f32,
     held: Option<Part>,
+    /// Whether another colour was picked since it opened.
+    changed: bool,
     /// The colour when the mouse button went down.
     before: Rgb,
     opacity_before: f32,
@@ -72,19 +75,40 @@ pub(super) fn from_number(text: &str) -> Option<Rgb> {
 }
 
 impl Viewer {
-    pub(super) fn toggle_picker(&mut self, chosen: bool, _: &mut Window, cx: &mut Context<Self>) {
-        let was = self.markup.picker.take();
-        if was.is_none_or(|p| p.chosen != chosen)
+    /// Opens or closes it. It starts with the custom colour that is known, which is then used.
+    pub(super) fn toggle_picker(&mut self, chosen: bool, custom: Option<(Rgb, f32)>, _: &mut Window, cx: &mut Context<Self>) {
+        let open = self.markup.picker.as_ref().map(|p| p.chosen);
+        self.close_picker(cx);
+        if open != Some(chosen)
             && let Some(now) = self.color_now(chosen)
         {
+            let (now, opacity) = custom.unwrap_or((now, 1.0));
+            if custom.is_some() {
+                self.use_color(chosen, now, opacity, cx);
+            }
             let (hue, strength, light) = from_rgb(now);
-            let opacity = self.opacity_now(chosen);
             let (square, strip, opacity_strip) = Default::default();
             self.markup.picker =
-                Some(Picker { chosen, hue, strength, light, opacity, held: None, before: now, opacity_before: opacity, square, strip, opacity_strip });
+                Some(Picker { chosen, hue, strength, light, opacity, held: None, changed: false, before: now, opacity_before: opacity, square, strip, opacity_strip });
             self.color_field.update(cx, |f, cx| f.set_text(number(now), cx));
         }
         cx.notify();
+    }
+
+    /// Puts a colour first among those that were used before.
+    fn remember_color(&mut self, c: Rgb, opacity: f32, cx: &mut Context<Self>) {
+        let one = (c, (opacity * 100.0).round() as u8);
+        if Settings::of(cx).colors.first() == Some(&one) {
+            return;
+        }
+        let kept = Settings::change(cx, |s| {
+            s.colors.retain(|c| *c != one);
+            s.colors.insert(0, one);
+            s.colors.truncate(MOST_COLORS);
+        });
+        if let Err(e) = kept {
+            self.say(e, cx);
+        }
     }
 
     pub(super) fn color_event(&mut self, _: &Entity<Field>, event: &FieldEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -96,7 +120,8 @@ impl Viewer {
                     return self.say("Enter a hex colour like #1f5fbf", cx);
                 };
                 if let Some(picker) = self.markup.picker.take() {
-                    self.use_color(picker.chosen, c, cx);
+                    self.use_color(picker.chosen, c, picker.opacity, cx);
+                    self.remember_color(c, picker.opacity, cx);
                 }
                 self.refocus(window, cx);
             }
@@ -122,14 +147,13 @@ impl Viewer {
             Some(Part::Opacity) => {
                 // In steps of a hundredth, and never quite invisible.
                 picker.opacity = (share(&picker.opacity_strip).0 * 100.0).round().max(5.0) / 100.0;
-                let (chosen, opacity) = (picker.chosen, picker.opacity);
-                return self.set_opacity(chosen, opacity, true, cx);
             }
             None => return,
         }
-        let (chosen, now) = (picker.chosen, to_rgb(picker.hue, picker.strength, picker.light));
+        picker.changed = true;
+        let (chosen, now, opacity) = (picker.chosen, to_rgb(picker.hue, picker.strength, picker.light), picker.opacity);
         self.color_field.update(cx, |f, cx| f.set_text(number(now), cx));
-        self.try_color(chosen, now, cx);
+        self.try_color(chosen, now, opacity, cx);
     }
 
     /// All of the dragging is a single step to undo.
@@ -146,9 +170,10 @@ impl Viewer {
             if self.is_changing() {
                 self.abandon(cx);
             } else {
-                self.use_color(picker.chosen, picker.before, cx);
-                self.set_opacity(picker.chosen, picker.opacity_before, false, cx);
+                self.use_color(picker.chosen, picker.before, picker.opacity_before, cx);
             }
+        } else if picker.changed {
+            self.remember_color(to_rgb(picker.hue, picker.strength, picker.light), picker.opacity, cx);
         }
         cx.notify();
         true
@@ -209,7 +234,27 @@ impl Viewer {
         let clear = div().flex().flex_col().gap(px(4.0)).text_size(px(12.0)).text_color(t.faint)
             .child(div().flex().justify_between().child("Opacity").child(percent))
             .child(clear);
-        let swatch = div().size(px(28.0)).flex_none().rounded(px(5.0)).border_1().border_color(t.line).bg(color(to_rgb(hue, strength, light)));
+        let shown = swatch(to_rgb(hue, strength, light), picker.opacity).size(px(28.0)).flex_none().rounded(px(5.0)).border_1().border_color(t.line);
+        let before = Settings::of(cx).colors.clone();
+        let before = (!before.is_empty()).then(|| {
+            div().flex().gap(px(6.0)).children(before.into_iter().enumerate().map(|(i, (c, percent))| {
+                let opacity = percent as f32 / 100.0;
+                let hint = if percent < 100 { format!("{} at {percent}%", number(c)) } else { number(c) };
+                swatch(c, opacity)
+                    .id(("used-color", i))
+                    .size(px(22.0))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(t.line)
+                    .hover(|s| s.border_color(t.accent))
+                    .tooltip(tip(hint))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.markup.picker = None;
+                        this.use_color(chosen, c, opacity, cx);
+                        this.remember_color(c, opacity, cx);
+                    }))
+            }))
+        });
         let panel = div()
             .p(px(12.0))
             .flex()
@@ -225,12 +270,23 @@ impl Viewer {
             .child(square)
             .child(strip)
             .child(clear)
-            .child(div().flex().items_center().gap_2().child(swatch).child(div().flex_1().child(boxed(&self.color_field, t))));
+            .child(div().flex().items_center().gap_2().child(shown).child(div().flex_1().child(boxed(&self.color_field, t))))
+            .children(before);
         let panel = panel.when(held.is_some(), |d| d.child(follow(cx, |this, e, cx| this.pick_at(e.position, cx), Self::picked)));
         let corner = if up { Anchor::BottomLeft } else { Anchor::TopLeft };
         let place = div().absolute().left(px(-100.0)).map(|d| if up { d.bottom(px(30.0)) } else { d.top(px(30.0)) });
         Some(place.child(deferred(anchored().anchor(corner).snap_to_window_with_margin(px(8.0)).child(panel))))
     }
+}
+
+/// A colour as it looks if something shows through. Without that, it is plain.
+pub(super) fn swatch(c: Rgb, opacity: f32) -> Div {
+    let half = linear_color_stop;
+    if opacity >= 0.995 {
+        return div().bg(color(c));
+    }
+    // One side is opaque, so that the colour can be told as well.
+    div().bg(linear_gradient(135.0, half(color(c), 0.5), half(color(c).opacity(opacity), 0.5)))
 }
 
 /// Grey and white squares, which stand for nothing being there.

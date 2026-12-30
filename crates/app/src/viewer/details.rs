@@ -7,8 +7,13 @@ use pdfrond_pdf::Details;
 /// The fields while the panel is open.
 pub(super) struct Detailing {
     fields: [Entity<Field>; 4],
-    _subscriptions: [Subscription; 4],
+    /// What can not be changed, as fields to select and copy from.
+    facts: Vec<(&'static str, Entity<Field>)>,
+    _subscriptions: Vec<Subscription>,
 }
+
+/// The name of the row with pages that are only pictures of text.
+const SCANS: &str = "Without text";
 
 const NAMES: [&str; 4] = ["Title", "Author", "Subject", "Keywords"];
 
@@ -16,15 +21,48 @@ impl Viewer {
     pub(super) fn start_details(&mut self, cx: &mut Context<Self>, window: &mut Window) {
         let Some(document) = &self.document else { return };
         let Details { title, author, subject, keywords } = document.details();
-        let fields = [title, author, subject, keywords].map(|text| {
+        // Nothing says how keywords are to be separated, but most programs use commas.
+        let fields = [(title, "None"), (author, "None"), (subject, "None"), (keywords, "Separated by commas")].map(|(text, hint)| {
             cx.new(|cx| {
-                let mut field = Field::new("None", cx);
+                let mut field = Field::new(hint, cx);
                 field.set_text(text, cx);
                 field
             })
         });
-        let subscriptions = std::array::from_fn(|i| cx.subscribe_in(&fields[i], window, Self::details_event));
-        self.detailing = Some(Detailing { fields, _subscriptions: subscriptions });
+        let path = self.path().map(|p| std::path::absolute(p).unwrap_or(p.into()));
+        let folder = path.as_ref().and_then(|p| p.parent()).map(|p| SharedString::from(p.to_string_lossy().into_owned()));
+        let pages = SharedString::from(self.sizes.len().to_string());
+        let first = [("File", Some(self.name.clone())), ("Folder", folder), ("Pages", Some(pages)), (SCANS, Some("".into()))];
+        let facts = first.into_iter().chain(self.origin_facts()).filter_map(|(name, text)| Some((name, text?)));
+        let facts: Vec<_> = facts
+            .map(|(name, text)| {
+                let field = cx.new(|cx| {
+                    let mut field = Field::new("", cx);
+                    field.read_only = true;
+                    // Long ones, such as a folder, go on below.
+                    field.multiline = true;
+                    field.set_text(text, cx);
+                    field
+                });
+                (name, field)
+            })
+            .collect();
+        let all = fields.iter().chain(facts.iter().map(|f| &f.1));
+        let subscriptions = all.map(|f| cx.subscribe_in(f, window, Self::details_event)).collect();
+        self.detailing = Some(Detailing { fields, facts, _subscriptions: subscriptions });
+        self.tell_scans(cx);
+    }
+
+    /// Says how many pages are scans, once that is known.
+    pub(super) fn tell_scans(&mut self, cx: &mut Context<Self>) {
+        let text = match self.scan_count() {
+            None | Some(0) => String::new(),
+            Some(1) => "1 page (scanned)".into(),
+            Some(n) => format!("{n} pages (scanned)"),
+        };
+        if let Some((_, field)) = self.detailing.as_ref().and_then(|d| d.facts.iter().find(|f| f.0 == SCANS)) {
+            field.clone().update(cx, |f, cx| f.set_text(text, cx));
+        }
     }
 
     fn details_event(&mut self, from: &Entity<Field>, event: &FieldEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -37,7 +75,7 @@ impl Viewer {
                 self.show_about(None, window, cx);
             }
             FieldEvent::Tab { back } => {
-                let at = panel.fields.iter().position(|f| f == from).unwrap_or(0);
+                let at = panel.fields.iter().position(|f| f == from).unwrap_or(3);
                 let next = panel.fields[(at + if *back { 3 } else { 1 }) % 4].clone();
                 next.update(cx, |f, cx| f.take_focus(window, cx));
             }
@@ -63,7 +101,7 @@ impl Viewer {
         }
     }
 
-    fn remove_personal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn remove_personal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_about(None, window, cx);
         let Some(document) = self.document.clone() else { return };
         let old = document.clone();
@@ -95,7 +133,7 @@ impl Viewer {
     }
 
     /// When and with what the file was made.
-    pub(super) fn origin_facts(&self) -> [(&'static str, Option<SharedString>); 4] {
+    fn origin_facts(&self) -> [(&'static str, Option<SharedString>); 4] {
         let origin = self.document.as_ref().map(|d| d.origin()).unwrap_or_default();
         let date = |d: Option<String>| d.and_then(|d| written_date(&d)).map(SharedString::from);
         // Often there is only one program.
@@ -108,8 +146,12 @@ impl Viewer {
         ]
     }
 
-    pub(super) fn personal_button(&self, t: Theme, cx: &Context<Self>) -> Stateful<Div> {
-        text_button("personal", "Remove personal information", false, t).on_click(cx.listener(|this, _, window, cx| this.remove_personal(window, cx)))
+    /// What can not be changed, in rows below the fields.
+    pub(super) fn draw_facts(&self, label: impl Fn(&'static str) -> Div, cx: &App) -> Option<Div> {
+        let facts = self.detailing.as_ref()?.facts.iter().filter(|f| !f.1.read(cx).text().is_empty());
+        // The field is as high as its text.
+        let rows = facts.map(|(name, field)| div().flex().gap_3().child(label(name)).child(div().flex_1().min_w_0().child(field.clone())));
+        Some(div().flex().flex_col().gap_1().children(rows))
     }
 
     /// Whether the fields are open for the document details.

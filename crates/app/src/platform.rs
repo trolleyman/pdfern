@@ -271,7 +271,7 @@ mod desktop {
 
     /// Asks for a folder to put several files in. `None` if the user cancelled.
     pub fn choose_folder(cx: &App) -> Task<Result<Option<PathBuf>, SharedString>> {
-        let options = gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Export".into()) };
+        let options = gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Save here".into()) };
         let asked = cx.prompt_for_paths(options);
         cx.background_executor().spawn(async move {
             match asked.await {

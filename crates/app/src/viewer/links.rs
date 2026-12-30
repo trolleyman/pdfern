@@ -287,9 +287,6 @@ impl Viewer {
             Ok(new) => {
                 let is_new = self.linking.panel.as_ref().is_some_and(|p| p.own.is_none());
                 self.close_linking(window, cx);
-                if self.is_linking() {
-                    self.pick(None, cx);
-                }
                 if let Some(new) = new {
                     self.edit(new, if is_new { "add link" } else { "change link" }, cx);
                 }
@@ -330,8 +327,17 @@ impl Viewer {
         out
     }
 
+    /// Where the link under the mouse leads, or else what to do.
     pub(super) fn link_bar(&self, t: Theme) -> Div {
-        bar(t).child(div().flex_none().px_2().py(px(3.0)).text_color(t.faint).child("Drag over text or an area"))
+        let (page, x, y) = self.point_on_page(self.mouse);
+        let under = self.links.get(&page).and_then(|links| links.iter().rev().find(|l| holds(l.rect, (x, y))));
+        let text = match under.map(|l| &l.target) {
+            Some(Target::Address(address)) => address.clone(),
+            Some(Target::Page(page, _)) => format!("Page {}", page + 1),
+            None => "Drag over text or an area to add a link, or click one to change it".into(),
+        };
+        let text = div().px_2().py(px(3.0)).truncate().when(under.is_none(), |d| d.text_color(t.faint)).child(text);
+        bar(t).max_w(px((self.view.0 - 16.0).min(560.0))).child(text)
     }
 
     pub(super) fn linking_panel(&self, t: Theme, cx: &mut Context<Self>) -> Option<Div> {

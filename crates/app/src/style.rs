@@ -23,6 +23,8 @@ pub struct Theme {
     pub pressed: Hsla,
     pub field: Hsla,
     pub accent: Hsla,
+    /// What went wrong.
+    pub bad: Hsla,
 }
 
 impl Theme {
@@ -43,6 +45,7 @@ impl Theme {
                 pressed: c(0x474a47),
                 field: c(0x1f201f),
                 accent: c(0x5fa37c),
+                bad: c(0xef8a80),
             },
             false => Theme {
                 panel: c(0xf7f7f5),
@@ -54,6 +57,7 @@ impl Theme {
                 pressed: c(0xd9dad5),
                 field: c(0xffffff),
                 accent: c(0x2f7350),
+                bad: c(0xb3261e),
             },
         }
     }
@@ -79,6 +83,7 @@ macro_rules! icons {
 icons![
     "sidebar", "open", "search", "scan", "arrange", "print", "plus", "minus", "up", "down", "menu", "certificate", "copy", "paste", "select-all", "page", "licence", "source", "page-before", "page-after", "rotate-left", "left", "right", "info", "lock", "compress", "split", "attachment", "eye", "eye-off", "replace", "stamp", "eraser", "edit-text", "redact", "close", "width", "minimize", "maximize", "restore", "settings", "save", "save-as",
     "undo", "redo", "rotate", "markup", "highlight", "underline", "strike", "comment", "text", "pen", "picture", "sign", "crop", "page-number", "header-footer", "watermark", "delete", "layers", "shapes", "select", "box", "oval", "triangle", "line", "arrow", "fit-page", "columns-1", "columns-2", "columns-3", "columns-4", "check", "two-windows", "page-add",
+    "more", "to-top", "to-up", "to-down", "to-bottom", "line-solid", "line-dashed", "line-dotted", "end-none", "end-arrow", "end-open", "end-circle", "end-square", "end-bar",
     "form", "field-text", "field-tick", "field-list", "field-radio",
     "key-command", "key-shift", "key-option", "key-control", "key-enter", "key-erase", "key-left", "key-right", "bookmark", "link", "send"];
 
@@ -237,7 +242,8 @@ pub fn icon_button_for(name: &'static str, id: &'static str, tip: String, look: 
         })
         // The toolbar can also be the title bar, and must not move the window from here.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .tooltip(self::tip(tip))
+        // None while what it opened is there, which it would cover.
+        .when(!tip.is_empty(), |d| d.tooltip(self::tip(tip)))
         .child(svg().path(name).size(px(20.0)).text_color(t.text))
 }
 

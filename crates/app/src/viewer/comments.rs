@@ -219,7 +219,7 @@ pub(super) fn small(id: impl Into<ElementId>, icon: &'static str, name: &'static
         .hover(|s| s.bg(t.hover))
         .active(|s| s.bg(t.pressed))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .tooltip(tip(name.into()))
+        .when(!name.is_empty(), |d| d.tooltip(tip(name.into())))
         .child(svg().path(icon).size(px(16.0)).text_color(if on { t.accent } else { t.faint }))
 }
 
@@ -269,7 +269,7 @@ impl Comments {
     }
 
     fn has_any(&self) -> bool {
-        self.expected || !self.known.is_empty()
+        self.expected || self.known.values().flatten().any(|e| has_words(&e.comment))
     }
 
     /// Follows pages to their new places.
@@ -288,7 +288,8 @@ impl Comments {
     fn arrange(&mut self) {
         let mut rows = vec![];
         for (page, entries) in &self.known {
-            let shown = entries.iter().filter(|e| !self.open_only || !e.comment.is_done());
+            // What only marks something says nothing.
+            let shown = entries.iter().filter(|e| has_words(&e.comment) && (!self.open_only || !e.comment.is_done()));
             let shown: Vec<Row> = shown.map(|e| Row::Comment(*page, e.clone())).collect();
             if !shown.is_empty() {
                 rows.push(Row::Page(*page));
@@ -312,7 +313,7 @@ impl Comments {
     }
 
     fn counts(&self) -> (usize, usize) {
-        let all = self.known.values().flatten();
+        let all = self.known.values().flatten().filter(|e| has_words(&e.comment));
         (all.clone().count(), all.filter(|e| !e.comment.is_done()).count())
     }
 }
@@ -725,7 +726,7 @@ impl Viewer {
 
     pub(super) fn draw_comments(&mut self, t: Theme, cx: &mut Context<Self>) -> AnyElement {
         if self.comments.rows.is_empty() {
-            let text = if self.comments.known.is_empty() { "No comments" } else { "All resolved" };
+            let text = if self.comments.counts().0 == 0 { "No comments" } else { "All resolved" };
             let text = if self.comments.running.is_some() { "" } else { text };
             return div().p(px(14.0)).text_color(t.faint).child(text).into_any_element();
         }
@@ -758,46 +759,90 @@ impl Viewer {
         row.child(choice("all-comments", format!("All {all}"), !only)).child(choice("open-comments", format!("Open {open}"), only))
     }
 
-    /// What the sidebar can show.
+    /// What the sidebar can show, as tabs that belong to what is below them. Pages and bookmarks are always there. The rest is in a
+    /// list, and has a tab while it is open.
     pub(super) fn draw_tabs(&self, t: Theme, cx: &mut Context<Self>) -> Div {
-        let comments = self.comments.has_any() || self.side == Side::Comments;
-        let attachments = !self.attached.list.is_empty();
-        let layers = !self.layers.list.is_empty();
-        // More than three never fit with their names.
-        let more = [comments, attachments, layers].into_iter().filter(|there| *there).count();
-        let tight = more > 1 || more == 1 && self.sidebar_shown_width() < ROOM;
+        let more = [
+            (Side::Comments, "comment", "Comments", self.comments.has_any()),
+            (Side::Attachments, "attachment", "Attachments", !self.attached.list.is_empty()),
+            (Side::Layers, "layers", "Layers", !self.layers.list.is_empty()),
+        ];
         let side = self.side;
+        let third = more.iter().find(|m| m.0 == side).copied();
+        let rest: Vec<_> = more.into_iter().filter(|m| m.3 && m.0 != side).collect();
+        // Not all names fit beside a third one. That of the one that is open always does.
+        let tight = third.is_some() && self.sidebar_shown_width() < ROOM;
         let tab = |to: Side, icon: &'static str, name: &'static str| {
+            let on = side == to;
             div()
                 .id(name)
-                .flex_auto()
-                .h(px(26.0))
+                .h(px(29.0))
+                .px(px(9.0))
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(5.0))
-                .map(|d| if side == to { d.bg(t.pressed) } else { d.text_color(t.faint).hover(|s| s.bg(t.hover)) })
-                .map(|d| match tight {
-                    true => d.tooltip(tip(name.into())).child(svg().path(icon).size(px(18.0)).text_color(if side == to { t.text } else { t.faint })),
-                    false => d.child(name),
+                .rounded_t(px(7.0))
+                .border_t_1()
+                .border_l_1()
+                .border_r_1()
+                .map(|d| if on { d.bg(t.panel).border_color(t.line) } else { d.border_color(transparent_black()).text_color(t.faint).hover(|s| s.bg(t.hover)) })
+                .map(|d| match tight && !on {
+                    true => d.flex_none().px(px(6.0)).tooltip(tip(name.into())).child(svg().path(icon).size(px(17.0)).text_color(t.faint)),
+                    false => d.px(px(if tight { 7.0 } else { 9.0 })).min_w_0().child(div().truncate().child(name)),
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.side = to;
                     cx.notify();
                 }))
         };
+        let button = (!rest.is_empty()).then(|| {
+            let button = small("more-sides", "more", if self.side_list { "" } else { "More" }, false, t)
+                .size(px(25.0))
+                .when(self.side_list, |d| d.bg(t.pressed))
+                .on_hover(cx.listener(|this, over: &bool, _, _| this.over_side_list = *over))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.side_list = !this.side_list;
+                    cx.notify();
+                }));
+            let list = self.side_list.then(|| {
+                let rows = rest.into_iter().map(|(to, icon, name, _)| {
+                    let row = div().id(("side", to as usize)).h(px(28.0)).px_2().flex().items_center().gap_3().rounded(px(5.0)).hover(|s| s.bg(t.hover));
+                    row.child(svg().path(icon).size(px(18.0)).flex_none().text_color(t.text)).child(div().whitespace_nowrap().child(name)).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            (this.side, this.side_list) = (to, false);
+                            cx.notify();
+                        },
+                    ))
+                });
+                let panel = div().p(px(5.0)).min_w(px(150.0)).flex().flex_col().rounded(px(8.0)).bg(t.panel).border_1().border_color(t.line).shadow_lg().occlude();
+                let panel = panel.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    // A click on the button closes it too, by itself.
+                    if !this.over_side_list {
+                        this.side_list = false;
+                        cx.notify();
+                    }
+                }));
+                let place = anchored().anchor(Anchor::TopLeft).snap_to_window_with_margin(px(8.0)).child(panel.children(rows));
+                div().absolute().left_0().top(px(28.0)).child(deferred(place))
+            });
+            div().relative().flex_none().mb(px(2.0)).child(button).children(list)
+        });
         div()
             .flex_none()
-            .p(px(6.0))
+            .relative()
+            .h(px(36.0))
+            .px(px(6.0))
             .flex()
-            .gap_1()
-            .border_b_1()
-            .border_color(t.line)
+            .items_end()
+            .gap(px(2.0))
+            .bg(t.desk)
+            // The one that is open covers it.
+            .child(div().absolute().left_0().right_0().bottom_0().h(px(1.0)).bg(t.line))
             .child(tab(Side::Pages, "page", "Pages"))
             .child(tab(Side::Bookmarks, "bookmark", "Bookmarks"))
-            .when(comments, |d| d.child(tab(Side::Comments, "comment", "Comments")))
-            .when(attachments, |d| d.child(tab(Side::Attachments, "attachment", "Attachments")))
-            .when(layers, |d| d.child(tab(Side::Layers, "layers", "Layers")))
+            .children(third.map(|(to, icon, name, _)| tab(to, icon, name)))
+            .child(div().flex_1())
+            .children(button)
     }
 
     // Beside what is chosen

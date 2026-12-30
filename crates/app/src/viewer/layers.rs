@@ -37,6 +37,7 @@ impl Viewer {
             return;
         }
         self.layers.of = self.document.clone();
+        self.has_password = self.document.as_ref().is_some_and(|d| d.has_password());
         self.list_layers();
     }
 

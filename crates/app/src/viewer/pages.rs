@@ -52,6 +52,14 @@ struct Flight {
     from: Option<Point<Pixels>>,
 }
 
+/// Deletes pages, together with the bookmarks that led to them.
+fn without_pages(document: &Document, pages: &[usize]) -> Result<Document, pdfrond_pdf::Error> {
+    let left_over = bookmarks::left_over(&document.bookmarks(), |page| pages.contains(&page));
+    let new = document.delete_pages(pages)?;
+    // A damaged list of bookmarks is no reason to keep the pages.
+    Ok(if left_over.is_empty() { new } else { new.remove_bookmarks(&left_over).unwrap_or(new) })
+}
+
 /// How long pages fly, in seconds.
 const FLIGHT: f32 = 0.18;
 /// How large pages are in the stack, and how far apart.
@@ -506,14 +514,14 @@ impl Viewer {
         if pages.len() >= document.page_count() {
             // An empty one takes their place, as there has to be a page.
             let ((w, h), count) = (document.page_size(0), document.page_count());
-            let empty = Document::blank(w, h).and_then(|blank| document.insert_pages(&blank, count)?.delete_pages(&pages));
+            let empty = Document::blank(w, h).and_then(|blank| without_pages(&document.insert_pages(&blank, count)?, &pages));
             if self.change_pages(empty, "delete pages", cx) {
                 self.picked.pages = BTreeSet::from([0]);
                 self.picked.anchor = 0;
             }
             return;
         }
-        if self.change_pages(document.delete_pages(&pages), if pages.len() == 1 { "delete page" } else { "delete pages" }, cx) {
+        if self.change_pages(without_pages(&document, &pages), if pages.len() == 1 { "delete page" } else { "delete pages" }, cx) {
             // The next page is chosen, so that several can be deleted one by one.
             let next = pages[0].min(self.sizes.len() - 1);
             self.picked.pages = BTreeSet::from([next]);
@@ -838,7 +846,7 @@ impl Viewer {
             div().h(px(1.0)).mx_2().my(px(4.0)).flex_none().bg(t.line).into_any_element()
         };
         let delete = if many { format!("Delete {} pages", pages.len()) } else { "Delete page".into() };
-        let export = if many { "Export as images..." } else { "Export as image..." };
+        let export = if many { "Save as images..." } else { "Save as image..." };
         let rows = vec![
             row("copy-pages", "copy", "Copy", true, Box::new(|this, _, cx| {
                 this.copy_pages(cx);

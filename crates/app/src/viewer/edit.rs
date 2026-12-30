@@ -399,7 +399,7 @@ impl Viewer {
             let Ok(written) = written else { return };
             let written = written.await;
             let _ = this.update(cx, |this, cx| match written {
-                Ok(Some(place)) => this.say(format!("Saved {}", place.name), cx),
+                Ok(Some(place)) => this.say_saved(format!("Saved {}", place.name), place.path, cx),
                 Ok(None) => {}
                 Err(e) => this.say(e, cx),
             });

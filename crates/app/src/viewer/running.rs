@@ -57,7 +57,7 @@ impl Viewer {
         if numbers {
             // To where they will be.
             let page = self.current_page();
-            let bottom = self.top(page) + self.sizes[page].1 * self.zoom + GAP / 2.0;
+            let bottom = self.top(page) + self.sizes[page].1 * self.zoom + self.gap() / 2.0;
             if bottom > self.scroll.1 + self.view.1 {
                 self.scroll_to(self.scroll.0, bottom - self.view.1);
             }

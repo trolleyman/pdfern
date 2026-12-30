@@ -53,6 +53,11 @@ impl Figure {
         matches!(self, Figure::Line | Figure::Arrow)
     }
 
+    /// Which of the two something with these ends is.
+    pub fn with_ends(ends: [End; 2]) -> Figure {
+        if ends == [End::None; 2] { Figure::Line } else { Figure::Arrow }
+    }
+
     /// How long the head of an arrow is, for the width of its line.
     fn head(width: f32) -> f32 {
         4.0 * width + 4.0
@@ -64,6 +69,69 @@ impl Figure {
         let angle = (b.1 - a.1).atan2(b.0 - a.0).to_degrees();
         let size = ((b.0 - a.0).hypot(b.1 - a.1).max(0.1), high);
         Shape { center: ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0), size, angle: angle.rem_euclid(360.0), ..Shape::new([0.0; 4]) }
+    }
+}
+
+/// What a line begins or ends with.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum End {
+    #[default]
+    None,
+    Arrow,
+    /// Only two lines.
+    Open,
+    Circle,
+    Square,
+    Bar,
+}
+
+impl End {
+    pub const ALL: [End; 6] = [End::None, End::Arrow, End::Open, End::Circle, End::Square, End::Bar];
+
+    fn name(self) -> &'static str {
+        match self {
+            End::None => "None",
+            End::Arrow => "ClosedArrow",
+            End::Open => "OpenArrow",
+            End::Circle => "Circle",
+            End::Square => "Square",
+            End::Bar => "Butt",
+        }
+    }
+}
+
+/// How a line is broken up.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Dash {
+    #[default]
+    Solid,
+    Dashed,
+    Dotted,
+}
+
+impl Dash {
+    pub const ALL: [Dash; 3] = [Dash::Solid, Dash::Dashed, Dash::Dotted];
+
+    /// The operators for it. Dots are round.
+    fn operators(self, width: f32) -> String {
+        match self {
+            Dash::Solid => String::new(),
+            Dash::Dashed => format!("[{:.3} {:.3}] 0 d ", 4.0 * width, 2.5 * width),
+            Dash::Dotted => format!("1 J [0 {:.3}] 0 d ", 2.0 * width),
+        }
+    }
+
+    /// The style of the border, for programs that draw it themselves.
+    fn style(self, width: f32) -> Object {
+        let mut style = dict([("W", Object::Real(width as f64))]);
+        let gaps = match self {
+            Dash::Solid => return Object::Dict(style.into()),
+            Dash::Dashed => [4.0 * width, 2.5 * width],
+            Dash::Dotted => [width, width],
+        };
+        style.0.insert("S".into(), name("D"));
+        style.0.insert("D".into(), numbers(gaps));
+        Object::Dict(style.into())
     }
 }
 
@@ -157,6 +225,9 @@ pub struct Annotation {
     pub fill: Option<Rgb>,
     /// The radius of the corners of a box.
     pub round: f32,
+    /// How the lines of a figure are, and what a line begins and ends with.
+    pub dash: Dash,
+    pub ends: [End; 2],
     /// The file asks not to change it.
     pub locked: bool,
     /// The file asks not to change what it says.
@@ -300,7 +371,7 @@ pub enum New<'a> {
     /// `scale` is how large it is compared to `Document::stamp_size`. From then on it is like a picture.
     Stamp { stamp: RubberStamp<'a>, center: (f32, f32), scale: f32 },
     /// Without a line if that has no width.
-    Figure { figure: Figure, shape: Shape, width: f32, color: Rgb, fill: Option<Rgb>, round: f32 },
+    Figure { figure: Figure, shape: Shape, width: f32, color: Rgb, fill: Option<Rgb>, round: f32, dash: Dash, ends: [End; 2] },
 }
 
 /// A word in a frame, such as "Approved", with who and when below it.
@@ -326,6 +397,10 @@ pub enum Change<'a> {
     Fill(Option<Rgb>),
     /// The radius of the corners of a box.
     Round(f32),
+    /// How the lines of a figure are.
+    Dash(Dash),
+    /// What a line begins and ends with.
+    Ends([End; 2]),
     Color(Rgb),
     /// From 0 for invisible to 1.
     Opacity(f32),
@@ -917,7 +992,7 @@ impl<'a> Edit<'a> {
     }
 
     fn figure(&mut self, annotation: &mut Dict, figure: Figure, shape: Shape, look: FigureLook) {
-        let FigureLook { width, color, fill, round } = look;
+        let FigureLook { width, color, fill, round, dash, .. } = look;
         if figure.is_line() {
             return self.line(annotation, figure, shape, look);
         }
@@ -959,14 +1034,14 @@ impl<'a> Edit<'a> {
         }
         if width > 0.0 {
             let [r, g, b] = fraction(color);
-            let _ = writeln!(content, "{r:.3} {g:.3} {b:.3} RG {width:.3} w {}S", path(width / 2.0));
+            let _ = writeln!(content, "{r:.3} {g:.3} {b:.3} RG {width:.3} w {}{}S", dash.operators(width), path(width / 2.0));
         }
         annotation.0.insert("C".into(), numbers(fraction(color)));
         match fill {
             Some(fill) => annotation.0.insert("IC".into(), numbers(fraction(fill))),
             None => annotation.0.remove("IC"),
         };
-        annotation.0.insert("BS".into(), Object::Dict(Arc::new(dict([("W", Object::Real(width as f64))]))));
+        annotation.0.insert("BS".into(), dash.style(width));
         annotation.0.insert("PdfrondRound".into(), Object::Real(round as f64));
         for key in ["RD", "BE", "Border"] {
             annotation.0.remove(key);
@@ -988,19 +1063,52 @@ impl<'a> Edit<'a> {
         let (long, middle) = (shape.size.0, shape.size.1 / 2.0);
         let [r, g, b] = fraction(look.color);
         let mut content = format!("{r:.3} {g:.3} {b:.3} RG {r:.3} {g:.3} {b:.3} rg {width:.3} w ");
-        let head = Figure::head(width).min(long);
-        let to = if figure == Figure::Arrow { long - head * 0.8 } else { long };
-        let _ = writeln!(content, "0 {middle:.3} m {to:.3} {middle:.3} l S");
-        if figure == Figure::Arrow {
-            let (back, wing) = (long - head, head * 0.45);
-            let _ = writeln!(content, "{long:.3} {middle:.3} m {back:.3} {:.3} l {back:.3} {:.3} l h f", middle + wing, middle - wing);
+        let has_both = !look.ends.contains(&End::None);
+        let head = Figure::head(width).min(if has_both { long / 2.0 } else { long });
+        // How much of the line is below each end.
+        let below = look.ends.map(|end| match end {
+            End::None | End::Bar => 0.0,
+            End::Arrow => head * 0.8,
+            End::Open => width * 0.8,
+            End::Circle | End::Square => head * 0.6,
+        });
+        let _ = writeln!(content, "q {}{:.3} {middle:.3} m {:.3} {middle:.3} l S Q", look.dash.operators(width), below[0], long - below[1]);
+        for (end, tip, way) in [(look.ends[0], 0.0, 1.0), (look.ends[1], long, -1.0)] {
+            let (back, wing) = (tip + way * head, head * 0.45);
+            let _ = match end {
+                End::None => Ok(()),
+                End::Arrow => writeln!(content, "{tip:.3} {middle:.3} m {back:.3} {:.3} l {back:.3} {:.3} l h f", middle + wing, middle - wing),
+                End::Open => {
+                    // As sharp as the other one, without the tip going past the end.
+                    let (tip, wing) = (tip + way * width * 0.8, wing - width / 2.0);
+                    writeln!(content, "{back:.3} {:.3} m {tip:.3} {middle:.3} l {back:.3} {:.3} l S", middle + wing, middle - wing)
+                }
+                End::Circle => {
+                    let (radius, x) = (head * 0.33, tip + way * head * 0.33);
+                    let k = radius * 0.5523;
+                    let (l, r, t, b) = (x - radius, x + radius, middle + radius, middle - radius);
+                    writeln!(
+                        content,
+                        "{r:.3} {middle:.3} m {r:.3} {:.3} {:.3} {t:.3} {x:.3} {t:.3} c {:.3} {t:.3} {l:.3} {:.3} {l:.3} {middle:.3} c \
+                         {l:.3} {:.3} {:.3} {b:.3} {x:.3} {b:.3} c {:.3} {b:.3} {r:.3} {:.3} {r:.3} {middle:.3} c h f",
+                        middle + k, x + k, x - k, middle + k, middle - k, x - k, x + k, middle - k
+                    )
+                }
+                End::Square => {
+                    let side = head * 0.62;
+                    writeln!(content, "{:.3} {:.3} {side:.3} {side:.3} re f", if way > 0.0 { tip } else { tip - side }, middle - side / 2.0)
+                }
+                End::Bar => {
+                    let x = tip + way * width / 2.0;
+                    writeln!(content, "{x:.3} {:.3} m {x:.3} {:.3} l S", middle + wing, middle - wing)
+                }
+            };
         }
         let ends = ends.map(|p| self.to_page(p));
         annotation.0.insert("L".into(), numbers(ends.iter().flat_map(|p| [p.0, p.1])));
-        let end = if figure == Figure::Arrow { "ClosedArrow" } else { "None" };
-        annotation.0.insert("LE".into(), Object::Array(vec![name("None"), name(end)].into()));
+        annotation.0.insert("LE".into(), Object::Array(look.ends.map(|e| name(e.name())).to_vec().into()));
         annotation.0.insert("C".into(), numbers(fraction(look.color)));
-        annotation.0.insert("BS".into(), Object::Dict(Arc::new(dict([("W", Object::Real(width as f64))]))));
+        annotation.0.insert("BS".into(), look.dash.style(width));
         self.draw_box(annotation, &content, Dict::default(), &shape, vec![]);
     }
 
@@ -1021,11 +1129,13 @@ struct FigureLook {
     color: Rgb,
     fill: Option<Rgb>,
     round: f32,
+    dash: Dash,
+    ends: [End; 2],
 }
 
 impl Annotation {
     fn figure_look(&self) -> FigureLook {
-        FigureLook { width: self.width, color: self.color, fill: self.fill, round: self.round }
+        FigureLook { width: self.width, color: self.color, fill: self.fill, round: self.round, dash: self.dash, ends: self.ends }
     }
 }
 
@@ -1473,12 +1583,7 @@ impl Document {
             "Circle" => Kind::Figure(Figure::Oval),
             "Polygon" if self.file.get(a, "PdfrondFigure").name() == Some("Triangle") => Kind::Figure(Figure::Triangle),
             // Other ends would be lost by changing them.
-            "Line" => match self.file.get(a, "LE").array().map(|e| e.iter().map(|e| self.file.resolve(e)).collect::<Vec<_>>()).as_deref() {
-                None => Kind::Figure(Figure::Line),
-                Some([a, b]) if (a.name(), b.name()) == (Some("None"), Some("None")) => Kind::Figure(Figure::Line),
-                Some([a, b]) if (a.name(), b.name()) == (Some("None"), Some("ClosedArrow")) => Kind::Figure(Figure::Arrow),
-                _ => Kind::Other,
-            },
+            "Line" => self.ends(a).map_or(Kind::Other, |ends| Kind::Figure(Figure::with_ends(ends))),
             _ => Kind::Other,
         };
         let mut rect = displayed(page, &self.file.numbers(a.raw("Rect")))?;
@@ -1527,11 +1632,31 @@ impl Document {
                 [r, g, b] if matches!(kind, Kind::Figure(_)) => Some([r, g, b].map(|v| (v * 255.0).round() as u8)),
                 _ => None,
             },
+            dash: if matches!(kind, Kind::Figure(_)) { self.dash(a, width) } else { Dash::Solid },
+            ends: self.ends(a).filter(|_| kind == Kind::Figure(Figure::Arrow)).unwrap_or_default(),
             round: self.file.get(a, "PdfrondRound").num().unwrap_or(0.0) as f32,
             opacity: self.file.get(a, "CA").num().map_or(1.0, |v| v.clamp(0.0, 1.0)) as f32,
             locked: flags & 0b1100_0000 != 0,
             fixed_text: flags & 0b10_0100_0000 != 0,
         })
+    }
+
+    /// What a line begins and ends with. Nothing if that is something else, which would be lost by changing the line.
+    fn ends(&self, a: &Dict) -> Option<[End; 2]> {
+        let read = |o: &Object| End::ALL.into_iter().find(|e| self.file.resolve(o).name() == Some(e.name()));
+        match self.file.get(a, "LE").array() {
+            None => Some([End::None; 2]),
+            Some([from, to]) => Some([read(from)?, read(to)?]),
+            _ => None,
+        }
+    }
+
+    fn dash(&self, a: &Dict, width: f32) -> Dash {
+        let style = self.file.get(a, "BS");
+        let Some(style) = style.dict().filter(|s| self.file.get(s, "S").name() == Some("D")) else { return Dash::Solid };
+        // Other programs have the usual one of 3 points.
+        let long = self.file.numbers(style.raw("D")).first().map_or(3.0, |v| *v as f32);
+        if long <= 1.2 * width { Dash::Dotted } else { Dash::Dashed }
     }
 
     /// Whether an appearance is neither slanted nor mirrored, also not by stretching it to its rectangle.
@@ -1630,7 +1755,7 @@ impl Document {
                 edit.drawing(&mut a, strokes, width, color);
                 a
             }
-            New::Figure { figure, shape, width, color, fill, round } => {
+            New::Figure { figure, shape, width, color, fill, round, dash, ends } => {
                 if !shape.is_valid() || !(0.0..1000.0).contains(&width) || !(0.0..1e5).contains(&round) {
                     return Err(invalid());
                 }
@@ -1640,8 +1765,9 @@ impl Document {
                     Figure::Triangle => "Polygon",
                     Figure::Line | Figure::Arrow => "Line",
                 };
+                let figure = if figure.is_line() { Figure::with_ends(ends) } else { figure };
                 let mut a = edit.base(subtype, color);
-                edit.figure(&mut a, figure, shape, FigureLook { width, color, fill, round });
+                edit.figure(&mut a, figure, shape, FigureLook { width, color, fill, round, dash, ends });
                 a
             }
             New::Picture { shape, picture } => {
@@ -1724,8 +1850,8 @@ impl Document {
                 }
                 edit.drawing(&mut a, &strokes, width, now.color);
             }
-            Change::Width(_) | Change::Fill(_) | Change::Round(_) | Change::Color(_) | Change::Opacity(_) | Change::Shape(_)
-                if let Kind::Figure(figure) = now.kind =>
+            Change::Width(_) | Change::Fill(_) | Change::Round(_) | Change::Color(_) | Change::Opacity(_) | Change::Shape(_) | Change::Dash(_) | Change::Ends(_)
+                if let Kind::Figure(mut figure) = now.kind =>
             {
                 let (mut look, mut shape) = (now.figure_look(), now.shape);
                 match change {
@@ -1733,6 +1859,11 @@ impl Document {
                     Change::Fill(fill) => look.fill = fill,
                     Change::Round(v) if (0.0..1e5).contains(&v) => look.round = v,
                     Change::Color(color) => look.color = color,
+                    Change::Dash(dash) => look.dash = dash,
+                    Change::Ends(ends) if figure.is_line() => {
+                        look.ends = ends;
+                        figure = Figure::with_ends(ends);
+                    }
                     Change::Opacity(v) => set_opacity(&mut a, v),
                     Change::Shape(new) if new.is_valid() => shape = new,
                     _ => return Err(Error("it has no size".into())),
@@ -2410,7 +2541,7 @@ mod tests {
         let (blue, white) = ([0, 0, 255], [255; 3]);
         let shape = Shape { center: (100.0, 50.0), size: (80.0, 40.0), ..Shape::new([0.0; 4]) };
         for figure in [Figure::Box, Figure::Oval] {
-            let new = New::Figure { figure, shape, width: 4.0, color: RED, fill: Some(blue), round: 10.0 };
+            let new = New::Figure { figure, shape, width: 4.0, color: RED, fill: Some(blue), round: 10.0, dash: Default::default(), ends: Default::default() };
             let (page, id) = blank(0).annotate(0, new).unwrap();
             // The line, the inside and a corner, which is round in both.
             let at = |p: &Document| [(61.0, 50.0), (100.0, 50.0), (61.0, 31.0)].map(|(x, y)| pixel(p, x, y));
@@ -2432,11 +2563,54 @@ mod tests {
     }
 
     #[test]
+    fn lines_have_ends_and_dashes() {
+        let white = [255; 3];
+        let shape = Figure::Line.between((20.0, 50.0), (180.0, 50.0), 4.0);
+        let new = |ends, dash| {
+            let new = New::Figure { figure: Figure::Line, shape, width: 4.0, color: RED, fill: None, round: 0.0, dash, ends };
+            let (page, id) = blank(0).annotate(0, new).unwrap();
+            (Document::open(page.save()).unwrap(), id)
+        };
+        for from in End::ALL {
+            for to in End::ALL {
+                let (page, id) = new([from, to], Dash::Solid);
+                let a = page.annotations(0).remove(id);
+                assert_eq!((a.kind, a.ends), (Kind::Figure(Figure::with_ends([from, to])), [from, to]));
+                assert!((a.rect[0] - 20.0).abs() < 1.0 && (a.rect[2] - 180.0).abs() < 1.0, "{:?}", a.rect);
+                assert_eq!(pixel(&page, 100.0, 50.0), RED);
+                // Beside the line there is only something at its ends.
+                let beside = |at: &[f32]| at.iter().any(|x| pixel(&page, *x, 45.0) != white);
+                assert_eq!([beside(&[21.0, 27.0, 36.0]), beside(&[100.0]), beside(&[179.0, 173.0, 164.0])], [from != End::None, false, to != End::None], "{from:?} {to:?}");
+            }
+        }
+        for dash in Dash::ALL {
+            let (page, id) = new([End::None; 2], dash);
+            assert_eq!(page.annotations(0)[id].dash, dash);
+            let gaps = (30..170).filter(|x| pixel(&page, *x as f32, 50.0) == white).count();
+            assert_eq!(gaps > 20, dash != Dash::Solid, "{dash:?} {gaps}");
+            // It stays with other changes, and can become another one.
+            let blue = page.change_annotation(0, id, Change::Color([0, 0, 255])).unwrap();
+            assert_eq!(blue.annotations(0)[id].dash, dash);
+            let arrow = blue.change_annotation(0, id, Change::Ends([End::Circle, End::Open])).unwrap();
+            assert_eq!((arrow.annotations(0)[id].kind, arrow.annotations(0)[id].dash), (Kind::Figure(Figure::Arrow), dash));
+            let again = arrow.change_annotation(0, id, Change::Ends([End::None; 2])).unwrap().change_annotation(0, id, Change::Dash(Dash::Solid)).unwrap();
+            assert_eq!((again.annotations(0)[id].kind, again.annotations(0)[id].dash), (Kind::Figure(Figure::Line), Dash::Solid));
+        }
+        let shape = Shape::new([20.0, 20.0, 180.0, 80.0]);
+        for figure in [Figure::Box, Figure::Oval, Figure::Triangle] {
+            let new = New::Figure { figure, shape, width: 3.0, color: RED, fill: None, round: 0.0, dash: Dash::Dotted, ends: Default::default() };
+            let (page, id) = blank(0).annotate(0, new).unwrap();
+            assert_eq!(Document::open(page.save()).unwrap().annotations(0)[id].dash, Dash::Dotted);
+        }
+    }
+
+    #[test]
     fn lines_arrows_and_triangles() {
         let white = [255; 3];
         for (turned, figure) in [(0, Figure::Line), (90, Figure::Line), (0, Figure::Arrow), (180, Figure::Arrow)] {
             let shape = figure.between((40.0, 30.0), (120.0, 90.0), 4.0);
-            let new = New::Figure { figure, shape, width: 4.0, color: RED, fill: None, round: 0.0 };
+            let ends = if figure == Figure::Arrow { [End::None, End::Arrow] } else { Default::default() };
+            let new = New::Figure { figure, shape, width: 4.0, color: RED, fill: None, round: 0.0, dash: Dash::Solid, ends };
             let (page, id) = blank(turned).annotate(0, new).unwrap();
             let page = Document::open(page.save()).unwrap();
             let a = page.annotations(0).remove(id);
@@ -2449,7 +2623,7 @@ mod tests {
             assert_eq!(beside, figure == Figure::Arrow, "{turned}");
         }
         let shape = Shape { center: (100.0, 50.0), size: (80.0, 60.0), ..Shape::new([0.0; 4]) };
-        let new = New::Figure { figure: Figure::Triangle, shape, width: 2.0, color: RED, fill: Some([0, 0, 255]), round: 0.0 };
+        let new = New::Figure { figure: Figure::Triangle, shape, width: 2.0, color: RED, fill: Some([0, 0, 255]), round: 0.0, dash: Default::default(), ends: Default::default() };
         let (page, id) = blank(0).annotate(0, new).unwrap();
         assert_eq!([pixel(&page, 100.0, 60.0), pixel(&page, 100.0, 79.0), pixel(&page, 64.0, 25.0)], [[0, 0, 255], RED, white]);
         let a = page.annotations(0).remove(id);

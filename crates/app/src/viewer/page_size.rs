@@ -141,7 +141,7 @@ impl Viewer {
                     self.zoom = self.zoom.min(self.width_zoom());
                 }
                 // Above a page there is only a gap, which has the same height for all.
-                let within = if part > 0.0 { part.min(1.0) * self.sizes[page].1 * self.zoom } else { -GAP / 2.0 };
+                let within = if part > 0.0 { part.min(1.0) * self.sizes[page].1 * self.zoom } else { -self.gap() / 2.0 };
                 self.scroll_to(self.scroll.0, self.top(page) + within);
             }
             Err(e) => self.say(format!("Could not change the size: {}", e.0), cx),

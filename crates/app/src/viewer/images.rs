@@ -27,7 +27,7 @@ pub(super) struct Imaging {
 
 /// How far an export is.
 pub(super) struct Exporting {
-    /// Such as "Exporting image", before which one it is.
+    /// Such as "Saving image", before which one it is.
     what: &'static str,
     done: usize,
     count: usize,
@@ -190,7 +190,7 @@ impl Viewer {
     /// For some pages, or for all if none are given.
     pub(super) fn open_imaging(&mut self, pages: Vec<usize>, window: &mut Window, cx: &mut Context<Self>) {
         if self.exporting.is_some() {
-            return self.say("An export is already in progress.", cx);
+            return self.say("Files are already being saved.", cx);
         }
         if self.has_open_redactions(cx) {
             return;
@@ -283,6 +283,7 @@ impl Viewer {
                 Err(e) => return drop(this.update(cx, |this, cx| this.say(e, cx))),
             };
             let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
+            let saved_at = path.clone();
             let executor = cx.background_executor().clone();
             let mut place = if count == 1 {
                 Place::File(path)
@@ -303,11 +304,11 @@ impl Viewer {
             let started = this.update(cx, |this, cx| {
                 // One that was started while this one asked where to save.
                 if this.exporting.is_some() {
-                    this.say("An export is already in progress.", cx);
+                    this.say("Files are already being saved.", cx);
                     return false;
                 }
                 this.message = None;
-                this.exporting = Some(Exporting::new("Exporting image", count));
+                this.exporting = Some(Exporting::new("Saving image", count));
                 true
             });
             if !started.unwrap_or(false) {
@@ -333,7 +334,7 @@ impl Viewer {
                 let made;
                 (place, made) = work.await;
                 if let Err(e) = made {
-                    problem = Some(format!("Could not export page {}: {e}.", page + 1));
+                    problem = Some(format!("Could not save page {}: {e}.", page + 1));
                     break;
                 }
                 done += 1;
@@ -343,17 +344,17 @@ impl Viewer {
                 problem = place.finish().err();
             }
             let message = match problem {
-                None if done == count && count == 1 => format!("Exported {name}."),
-                None if done == count => format!("Exported {} to {name}.{kept}", images(done)),
+                None if done == count && count == 1 => format!("Saved {name}."),
+                None if done == count => format!("Saved {} to {name}.{kept}", images(done)),
                 // What was made before that is there, except on the web.
                 stopped => {
-                    let stopped = stopped.unwrap_or("Export cancelled.".into());
-                    if done == 0 || is_zip { stopped } else { format!("{stopped} {} exported to {name}.", images(done)) }
+                    let stopped = stopped.unwrap_or("Cancelled.".into());
+                    if done == 0 || is_zip { stopped } else { format!("{stopped} {} saved to {name}.", images(done)) }
                 }
             };
             let _ = this.update(cx, |this, cx| {
                 this.exporting = None;
-                this.say(message, cx);
+                this.say_saved(message, (done > 0 && !is_zip).then_some(saved_at), cx);
             });
         })
         .detach();
@@ -437,13 +438,13 @@ impl Viewer {
                 this.close_imaging(window, cx);
             })))
             .child(
-                text_button("images-export", "Export...", true, t)
+                text_button("images-export", "Save...", true, t)
                     .when(!can, |d| d.opacity(0.4))
                     .on_click(cx.listener(|this, _, window, cx| this.export_images(window, cx))),
             );
         let content = Self::panel(t)
             .w(px(420.0))
-            .child(Self::panel_title(if panel.single { "Export as image" } else { "Export as images" }))
+            .child(Self::panel_title(if panel.single { "Save as image" } else { "Save as images" }))
             .child(row("Format", options(&FORMATS, panel.format, t, choose_format)))
             .when(panel.format == Format::Jpeg, |d| d.child(row("Quality", options(&QUALITIES, panel.quality, t, choose_quality))))
             .child(row("Resolution", options(&RESOLUTIONS, panel.dpi, t, choose_dpi)))

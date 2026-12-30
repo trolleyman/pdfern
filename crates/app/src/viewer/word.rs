@@ -10,7 +10,7 @@ fn remarks(layout: &Layout) -> Option<String> {
         return Some("This PDF only contains images. Recognise text first to get editable text.".into());
     }
     let count = layout.unreadable;
-    (count > 0).then(|| format!("Characters on {} have no Unicode mapping, so they were exported as images.", pages(count)))
+    (count > 0).then(|| format!("Characters on {} have no Unicode mapping, so they were saved as images.", pages(count)))
 }
 
 async fn convert(document: Arc<Document>, executor: BackgroundExecutor) -> Result<(Vec<u8>, Option<String>), String> {
@@ -47,18 +47,21 @@ impl Viewer {
                 }
             };
             let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            let _ = this.update(cx, |this, cx| this.say(format!("Exporting {name}..."), cx));
+            let _ = this.update(cx, |this, cx| this.say(format!("Saving {name}..."), cx));
             let executor = cx.background_executor().clone();
             let work = executor.clone().spawn(async move {
                 let (data, remarks) = convert(document, executor).await?;
                 platform::put(&path, &data)?;
-                Ok::<_, String>(remarks)
+                Ok::<_, String>((remarks, path))
             });
-            let message = match work.await {
-                Ok(remarks) => [Some(format!("Exported {name}.")), remarks].into_iter().flatten().collect::<Vec<_>>().join(" "),
-                Err(e) => format!("Could not export {name}: {e}"),
-            };
-            let _ = this.update(cx, |this, cx| this.say(message, cx));
+            let done = work.await;
+            let _ = this.update(cx, |this, cx| match done {
+                Ok((remarks, path)) => {
+                    let message = [Some(format!("Saved {name}.")), remarks].into_iter().flatten().collect::<Vec<_>>().join(" ");
+                    this.say_saved(message, Some(path), cx)
+                }
+                Err(e) => this.say(format!("Could not save {name}: {e}"), cx),
+            });
         })
         .detach();
     }

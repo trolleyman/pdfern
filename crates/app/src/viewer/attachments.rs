@@ -187,9 +187,9 @@ impl Viewer {
                     Err(e) => return drop(this.update(cx, |this, cx| this.say(e, cx))),
                 };
                 let shown = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
-                let done = cx.background_executor().spawn(async move { platform::put(&path, &data) }).await;
+                let done = cx.background_executor().spawn(async move { platform::put(&path, &data).map(|()| path) }).await;
                 let _ = this.update(cx, |this, cx| match done {
-                    Ok(()) => this.say(format!("Saved {shown}"), cx),
+                    Ok(path) => this.say_saved(format!("Saved {shown}"), Some(path), cx),
                     Err(e) => this.say(format!("Could not save {shown}: {e}"), cx),
                 });
             })

@@ -31,8 +31,16 @@ pub(super) struct Entry {
 /// The menus with what is in them. `None` is a line between groups.
 pub(super) type Menus = Vec<(&'static str, Vec<Option<Entry>>)>;
 
-/// `single` is whether the document has only one page.
-pub(super) fn menus(single: bool) -> Menus {
+/// What some names in the menus depend on.
+#[derive(Clone, Copy, PartialEq, Default)]
+pub(super) struct About {
+    /// The document has only one page.
+    pub(super) single: bool,
+    /// It has a password.
+    pub(super) locked: bool,
+}
+
+pub(super) fn menus(about: About) -> Menus {
     use Needs::*;
     fn e(icon: &'static str, name: &'static str, needs: Needs, action: impl Action) -> Option<Entry> {
         Some(Entry { icon, name, needs, action: Box::new(action) })
@@ -45,14 +53,9 @@ pub(super) fn menus(single: bool) -> Menus {
         e("save", "Save", Changes, Save),
         e("save-as", "Save as...", Document, SaveAs),
         e("save-as", "Save without annotations...", Document, SaveClean),
-        e("save-as", "Export as Word document...", Document, SaveWord),
-        e("picture", if single { "Export as image..." } else { "Export as images..." }, Document, SaveImages),
+        e("save-as", "Save as Word document...", Document, SaveWord),
+        e("picture", if about.single { "Save as image..." } else { "Save as images..." }, Document, SaveImages),
         None,
-        e("attachment", "Add attachment...", Document, super::AddAttachment),
-        e("info", "Document details", Document, ShowDocument),
-        e("lock", "Password...", Document, SetPassword),
-        e("split", "Split...", Document, SplitFile),
-        e("compress", "Compress...", Document, super::Compress),
         e("print", "Print...", Document, Print),
     ];
     if !cfg!(target_family = "wasm") {
@@ -102,13 +105,24 @@ pub(super) fn menus(single: bool) -> Menus {
         None,
         e("page", "To page...", Document, ToPage),
     ];
+    let document = vec![
+        e("info", "Document details...", Document, ShowDocument),
+        None,
+        e("attachment", "Add attachment...", Document, super::AddAttachment),
+        e("lock", if about.locked { "Change password..." } else { "Set password..." }, Document, SetPassword),
+        e("eye-off", "Remove personal information", Document, RemovePersonal),
+        None,
+        e("split", "Split into files...", Document, SplitFile),
+        e("compress", "Compress...", Document, super::Compress),
+        e("scan", "Recognise text", Scans, Recognize),
+    ];
     let tools = vec![
         e("highlight", "Highlight", Document, Highlight),
         e("underline", "Underline", Document, Underline),
         // On macOS, a key without Cmd in the menu bar would be taken from whoever types it.
         if cfg!(target_os = "macos") { e("text", "Add text box", Document, AddTextBox) } else { e("text", "Add text box", Document, TextBox) },
         e("edit-text", "Edit text", Document, super::EditText),
-        e("link", "Link...", Document, AddLink),
+        e("link", "Links", Document, AddLink),
         e("sign", "Add signature...", Document, AddSignature),
         e("stamp", "Add stamp...", Document, AddStamp),
         e("certificate", "Sign with certificate...", Document, SignWithCertificate),
@@ -121,7 +135,6 @@ pub(super) fn menus(single: bool) -> Menus {
         e("header-footer", "Header and footer...", Document, EditHeaderFooter),
         e("watermark", "Watermark...", Document, EditWatermark),
         None,
-        e("scan", "Recognise text", Scans, Recognize),
         e("redact", "Redact", Document, super::Redact),
         None,
         e("layers", "Flatten", Document, super::Flatten),
@@ -131,12 +144,14 @@ pub(super) fn menus(single: bool) -> Menus {
     if !cfg!(target_os = "macos") {
         help.insert(2, e("info", "About PDFrond", Nothing, ShowAbout));
     }
-    vec![("File", file), ("Edit", edit), ("View", view), ("Go", go), ("Tools", tools), ("Help", help)]
+    vec![("File", file), ("Edit", edit), ("View", view), ("Go", go), ("Document", document), ("Tools", tools), ("Help", help)]
 }
 
-/// Whether the menu bar of macOS is for a document with only one page.
+/// Whether the menu bar of macOS is for a document with only one page, and for one with a password.
 #[cfg(target_os = "macos")]
 static SINGLE: AtomicBool = AtomicBool::new(false);
+#[cfg(target_os = "macos")]
+static LOCKED: AtomicBool = AtomicBool::new(false);
 
 /// What the steps are that it can undo and redo.
 #[cfg(target_os = "macos")]
@@ -149,9 +164,10 @@ pub(super) fn step_name(name: &str, what: &str) -> String {
 
 /// Keeps the menu bar of macOS right for the document in front.
 #[cfg(target_os = "macos")]
-pub(super) fn follow(single: bool, steps: [SharedString; 2], cx: &mut App) {
+pub(super) fn follow(about: About, steps: [SharedString; 2], cx: &mut App) {
     let other = std::mem::replace(&mut *STEPS.lock().unwrap(), steps.clone()) != steps;
-    if SINGLE.swap(single, Ordering::Relaxed) != single || other {
+    let changed = SINGLE.swap(about.single, Ordering::Relaxed) != about.single;
+    if LOCKED.swap(about.locked, Ordering::Relaxed) != about.locked || changed || other {
         cx.defer(|cx| {
             let settings = Settings::of(cx);
             let menus = menu_bar(settings.columns, &settings.recent);
@@ -205,7 +221,7 @@ pub fn menu_bar(columns: usize, recent: &[std::path::PathBuf]) -> Vec<Menu> {
         MenuItem::action("Next tab", NextTab),
         MenuItem::action("Previous tab", PreviousTab),
     ]);
-    let others = menus(SINGLE.load(Ordering::Relaxed)).into_iter().map(|(name, entries)| Menu::new(name).items(entries.into_iter().map(item)));
+    let others = menus(About { single: SINGLE.load(Ordering::Relaxed), locked: LOCKED.load(Ordering::Relaxed) }).into_iter().map(|(name, entries)| Menu::new(name).items(entries.into_iter().map(item)));
     let mut all: Vec<Menu> = std::iter::once(app).chain(others).collect();
     if !recent.is_empty() {
         let entry = |path: &std::path::PathBuf| MenuItem::action(recent::in_words(path).0, OpenRecent(path.clone()));
@@ -282,6 +298,10 @@ impl Viewer {
         }
     }
 
+    pub(super) fn about_menus(&self) -> About {
+        About { single: self.sizes.len() == 1, locked: self.has_password }
+    }
+
     fn use_entry(&mut self, entry: &Entry, window: &mut Window, cx: &mut Context<Self>) {
         if self.can_use(entry.needs, cx) {
             self.close_menu(window, cx);
@@ -295,10 +315,11 @@ impl Viewer {
             cx.stop_propagation();
             return self.close_menu(window, cx);
         }
+        let about = self.about_menus();
         let Some(open) = self.menu.as_mut().filter(|_| KEYS.contains(&key)) else { return };
         cx.stop_propagation();
         cx.notify();
-        let all = menus(self.sizes.len() == 1);
+        let all = menus(about);
         let step = |at: Option<usize>, count: usize| match (at, key) {
             (None, "up") => count - 1,
             (None, _) => 0,
@@ -366,7 +387,7 @@ impl Viewer {
                 .when(on, |d| d.bg(t.pressed))
                 .map(|d| if can { d.hover(|s| s.bg(t.hover)) } else { d.opacity(0.4) })
         };
-        let all = menus(self.sizes.len() == 1);
+        let all = menus(self.about_menus());
         let names = all.iter().enumerate().map(|(i, (name, _))| {
             row(("menu", i), open.menu == Some(i), true)
                 .child(div().flex_1().child(*name))
@@ -406,7 +427,7 @@ impl Viewer {
                     })
                     .children(shortcut(&*entry.action, cx).filter(|_| !small).map(|keys| crate::style::keys(&keys, t.faint.into(), cx).pl_4().flex_none()))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        if let Some(Some(entry)) = menus(this.sizes.len() == 1).get(menu).and_then(|m| m.1.get(i)) {
+                        if let Some(Some(entry)) = menus(this.about_menus()).get(menu).and_then(|m| m.1.get(i)) {
                             this.use_entry(entry, window, cx);
                         }
                     }))
@@ -440,11 +461,11 @@ impl Viewer {
 
 #[cfg(test)]
 mod tests {
-    use super::menus;
+    use super::{About, menus};
 
     #[test]
     fn menus_are_in_order() {
-        for (name, entries) in [false, true].into_iter().flat_map(menus) {
+        for (name, entries) in [false, true].into_iter().flat_map(|yes| menus(About { single: yes, locked: yes })) {
             assert!(entries.first().is_some_and(|e| e.is_some()) && entries.last().is_some_and(|e| e.is_some()), "{name}");
             for entry in entries.into_iter().flatten() {
                 assert!(crate::style::has_icon(entry.icon), "{}", entry.icon);

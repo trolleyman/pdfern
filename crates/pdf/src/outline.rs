@@ -243,6 +243,16 @@ impl Document {
         Ok(outline.done())
     }
 
+    /// The same for several, none of which is inside another.
+    pub fn remove_bookmarks(&self, ids: &[u32]) -> Result<Document, Error> {
+        let mut outline = Outline::new(self)?;
+        for id in ids {
+            let parent = outline.take_out(*id)?;
+            outline.update(parent);
+        }
+        Ok(outline.done())
+    }
+
     /// A version in which a bookmark is elsewhere, with those inside it.
     pub fn move_bookmark(&self, id: u32, place: BookmarkPlace) -> Result<Document, Error> {
         let mut outline = Outline::new(self)?;

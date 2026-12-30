@@ -455,7 +455,7 @@ impl Viewer {
                         }
                     }))
                     .child(icon_button("minus", "Smaller text", Look::Normal, t).on_click(step(-1.0)))
-                    .child(div().w(px(36.0)).text_center().child(size))
+                    .child(div().min_w(px(30.0)).text_center().child(size))
                     .child(icon_button("plus", "Larger text", Look::Normal, t).on_click(step(1.0))),
             )
             .child(line())

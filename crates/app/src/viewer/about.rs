@@ -206,20 +206,6 @@ impl Viewer {
             text_button(id, label, strong, t).on_click(cx.listener(move |this, _, window, cx| this.show_about(to, window, cx)))
         };
         let label = |name: &'static str| div().w(px(84.0)).flex_none().text_color(t.faint).child(name);
-        let path = self.path().map(|p| std::path::absolute(p).unwrap_or(p.into()));
-        let folder = path.as_ref().and_then(|p| p.parent()).map(|p| SharedString::from(p.to_string_lossy().into_owned()));
-        let pages = SharedString::from(self.sizes.len().to_string());
-        let scans = self.scan_count();
-        let scanned = SharedString::from(match scans {
-            None => "...".to_string(),
-            Some(0) => "None".into(),
-            Some(1) => "1 page".into(),
-            Some(n) => format!("{n} pages"),
-        });
-        let facts = [("File", Some(self.name.clone())), ("Folder", folder), ("Pages", Some(pages)), ("Scans", Some(scanned))].into_iter().chain(self.origin_facts());
-        let facts = div().flex().flex_col().gap_1().children(
-            facts.filter_map(|(name, v)| Some(div().flex().gap_3().child(label(name)).child(div().flex_1().min_w_0().child(v?)))),
-        );
         let panel = match self.about? {
             About::App => Self::panel(t)
                 .child(
@@ -284,21 +270,8 @@ impl Viewer {
                 .w(px(440.0))
                 .child(Self::panel_title("Document details"))
                 .children(self.draw_details(label, t))
-                .child(facts)
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .when(scans.is_some_and(|n| n > 0) && self.recognition.is_none(), |d| {
-                            d.child(text_button("recognise", "Recognise text", false, t).on_click(cx.listener(|this, _, window, cx| {
-                                this.show_about(None, window, cx);
-                                this.recognize(window, cx);
-                            })))
-                        })
-                        .child(self.personal_button(t, cx))
-                        .child(div().flex_1())
-                        .child(close("document-close", "Close", true, None))
-                ),
+                .children(self.draw_facts(label, cx))
+                .child(div().flex().justify_end().child(close("document-close", "Close", true, None))),
         };
         Some(Self::over_pages().id("about").child(panel))
     }

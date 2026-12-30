@@ -195,7 +195,7 @@ fn all_go_without_annotations_but_those_of_locked_ones() {
 fn anything_can_have_words() {
     let blank = document(&[""], "");
     let shape = Shape::new([50.0, 50.0, 90.0, 80.0]);
-    let new = New::Figure { figure: Figure::Box, shape, width: 2.0, color: [200, 0, 0], fill: None, round: 0.0 };
+    let new = New::Figure { figure: Figure::Box, shape, width: 2.0, color: [200, 0, 0], fill: None, round: 0.0, dash: Default::default(), ends: Default::default() };
     let (page, id) = blank.annotate(0, new).unwrap();
     assert!(page.comments(0).is_empty());
     let page = page.change_annotation(0, id, Change::Text("Look here")).unwrap().sign_annotation(0, id, ADA, true).unwrap();

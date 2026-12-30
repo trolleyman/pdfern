@@ -134,7 +134,9 @@ impl Viewer {
             let Ok(written_to) = written_to else { return };
             let written_to = written_to.await;
             let _ = this.update(cx, |this, cx| match written_to {
-                Ok(Some(place)) => this.say(format!("Saved {}: compressed from {} to {}", place.name, written(now), written(size)), cx),
+                Ok(Some(place)) => {
+                    this.say_saved(format!("Saved {}: compressed from {} to {}", place.name, written(now), written(size)), place.path, cx)
+                }
                 Ok(None) => {}
                 Err(e) => this.say(e, cx),
             });

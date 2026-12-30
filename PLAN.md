@@ -43,78 +43,32 @@ Known limits of what came with v0.1.5:
 
 ### After v0.1.5: menus, panels and the sidebar
 
-Asked for on 30 December 2026. **How each is solved is only proposed, and Callum has to agree before it is built.**
+Asked for on 30 December 2026, and built that day as proposed. For the next release, together with the privacy statement:
 
-Toolbars:
+- [x] Tools at the bottom in groups, and a "..." with links, redacting, signing with a certificate, and what has no room
+- [x] A tool that shows, changes and adds links
+- [x] The page, zoom and fit on the right of the toolbar
+- [x] A list after the button for fitting, for one to four pages in a row
+- [x] A menu "Document", and "Save as" instead of "Export as"
+- [x] Document details that can be copied, and without buttons for other things
+- [x] A cursor that blinks, one eye for both passwords, and panels that keep their height
+- [x] Messages about saved files stay longer and show them in their folder
+- [x] A colour of its own for each tool. Opacity only for custom colours, of which the last eight are kept.
+- [x] Styles for lines, and for both ends of arrows. A click with the tool for shapes chooses one that is there.
+- [x] Sidebar tabs that look like tabs, with a "..." for the rest. Highlights without words are no comments.
+- [x] Bookmarks make room while one is dragged, show which are links, say why they are grey, and go with their pages
+- [x] Less room between pages when zoomed out, and sharp pictures while they are made larger
 
-- [ ] The tools at the bottom are in clearer groups, as the one in the middle is too long. Proposed, with a line between each: select, edit
-  text, move | highlight, underline, strikethrough, comment | text box, draw, erase, shapes | picture, signature, stamp | form field
-- [ ] A "..." at the end of the tools at the bottom, for those that have no button there. It has "Redact". Proposed: also "Links" and "Sign with
-  certificate...", and on narrow windows whatever does not fit, instead of a second row.
-- [ ] A tool for links in there, which shows all links on the pages, edits them and adds new ones. Proposed: it takes the place of "Link...",
-  frames each link, shows where it leads, changes or removes it with a click, and adds one by dragging.
-- [ ] At the top, the page, zoom and fit are on the right with the other buttons, with a line between fit and undo
-- [ ] For shapes, it is not clear that the second number is for the corners. Proposed: a line before "Corners", and one before the first number.
-- [ ] Each tool remembers its own colour and size, rather than sharing them. Now, highlights and comments share one colour, and all
-  others another. Open: whether they are also kept for the next start.
-- [ ] In the colour picker, "Another colour" is called "Custom colour"
-- [ ] Opacity belongs to the custom colour. The ready-made ones are always opaque, and choosing one leaves the opacity of the custom one alone.
-- [ ] The colour picker shows custom colours that were used before. Proposed: the last eight, with their opacity, the same for all tools and kept
-  for the next start.
-- [ ] With the tool for shapes, a click on a shape that is there chooses it, rather than starting a new one, and the cursor says so before.
-  Proposed: the same for the other tools that make something, with things of their own kind.
-- [ ] Arrows can have another head and tail, and lines another style. Proposed: a list for each end (none, arrow, open arrow, circle, square, bar)
-  and one for the line (solid, dashed, dotted), which all shapes have. The PDF format knows all of these.
-- [ ] An icon each for "Move to top", "Move up", "Move down" and "Move to bottom" in the menu for the order of things
-- [ ] A little less room between a number and its minus and plus, wherever there are such
+Not built yet, as Callum is not sure about it:
 
-File menu, where document details are in an odd place, the group from attachments to print has no clear sense, and some names do not say what
-they do ("Add attachment..." but only "Password..."):
+- [ ] Bookmarks as marks at the edge of the page, at the height that they lead to and with letters that show their level. Proposed: a setting,
+  off at first, with small labels in the room left of the page. They would be on the page itself where there is no room, so then only a line.
 
-- [ ] "Export as" is "Save as": "Save as Word document...", "Save as images..."
-- [ ] Proposed: File keeps new and open, the ways to save, print, and quit. A new menu "Document" has details, "Add attachment...", "Set password..."
-  ("Change password..." if there is one), "Split into files...", "Compress...", "Recognise text" and "Remove personal information..."
+Decided while building it, and open to change:
 
-Document details:
-
-- [ ] No buttons for recognising text and for removing personal information, which are in the menu instead. See whether the room on the right of
-  "Close" is right then, as it looks too wide.
-- [ ] The values, such as the file, folder and dates, can be selected and copied
-- [ ] Say how keywords are separated. The app keeps them as they are typed, and most programs use commas, so proposed is a hint in the field.
-- [ ] "Scans: 1 page" is not clear. It counts pages that are only a picture of text. Proposed: "Without text: 1 page (scanned)", and only if
-  there are some.
-
-Password:
-
-- [ ] The cursor blinks. No text field in the app does that yet, so it is for all of them.
-- [ ] One eye, in the first field, which shows or hides both
-- [ ] "The passwords don't match" moves nothing. Proposed: it takes the place of the explanation at the top, above the fields.
-
-Splitting and messages:
-
-- [ ] The split panel keeps its height when changing between pages, bookmarks and file size
-- [ ] Messages about saved files stay longer, and a click shows the files in their folder. Proposed: "Show in folder" as a button in the message.
-
-Pages:
-
-- [ ] The room between pages is the same at every zoom, so it looks large when zoomed out. Proposed: below 100% it shrinks with the pages, down to
-  a few pixels.
-- [ ] A small picture that is made larger is very blurred while the mouse is held, also past its frame. `update_float` in `viewer/float.rs`
-  stretches what was drawn before, and only draws again after. Proposed: draw it again on the way once it has grown by half.
-
-Sidebar:
-
-- [ ] The frame around the current page is a little thicker, so that it is plain which one that is
-- [ ] Highlights without any words are not listed or counted as comments. Proposed: only what has a text or an answer is.
-- [ ] The tabs look more like tabs, connected to what is below them. Proposed: Pages and Bookmarks always show, and a "..." has the others, such as
-  comments, attachments and layers. The one that is open shows beside them.
-- [ ] Bookmarks that lead to a web address look like those that lead to a page. Proposed: an icon of a link, and the address on hovering.
-- [ ] Nothing says why some bookmarks are grey, which is as they lead nowhere, such as after their page was deleted. Proposed: a tooltip that says so.
-- [ ] Perhaps bookmarks go when their page is deleted. Callum is not sure. Proposed: they do, and undoing brings both back, but one that has
-  others inside which still lead somewhere stays.
-- [ ] Moving a bookmark is animated, so that it is plain what goes where. Proposed: as with pages, the others make room, and it glides there.
-
-With more than three tabs, the sidebar always shows icons.
+- A press on a drawing with the tool for drawing goes on drawing, rather than choosing it. Otherwise writing over a stroke would not work.
+- What a tool uses is only remembered until the tab is closed. Only the custom colours are kept.
+- While a line is dragged out, it shows without its ends and dashes.
 
 Only if people ask: Bates numbering, PDF/A, comparing two PDFs, and checking whether a certificate can be trusted.
 

@@ -95,6 +95,7 @@ impl Viewer {
             }
             let _ = this.update(cx, |this, cx| {
                 this.scans = Some((document, count));
+                this.tell_scans(cx);
                 cx.notify();
             });
         })

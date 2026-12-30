@@ -21,10 +21,10 @@ fn problem(first: &str, second: &str) -> Option<&'static str> {
     }
 }
 
-/// A field for a password, with an eye in it that shows or hides what is typed.
-pub(super) fn password_box(id: &'static str, field: &Entity<Field>, t: Theme, cx: &mut Context<Viewer>) -> Div {
+/// A field for a password, with an eye in it that shows or hides what is typed, there and in another field if there is one.
+pub(super) fn password_box(id: &'static str, field: &Entity<Field>, other: Option<&Entity<Field>>, t: Theme, cx: &mut Context<Viewer>) -> Div {
     let hidden = field.read(cx).masked;
-    let own = field.clone();
+    let all: Vec<Entity<Field>> = std::iter::once(field).chain(other).cloned().collect();
     let eye = div()
         .id(id)
         .flex_none()
@@ -42,10 +42,12 @@ pub(super) fn password_box(id: &'static str, field: &Entity<Field>, t: Theme, cx
             cx.stop_propagation();
         })
         .on_click(cx.listener(move |_, _, _, cx| {
-            own.update(cx, |f, cx| {
-                f.masked = !f.masked;
-                cx.notify();
-            });
+            for field in &all {
+                field.update(cx, |f, cx| {
+                    f.masked = !hidden;
+                    cx.notify();
+                });
+            }
             cx.notify();
         }));
     let row = div().pl_2().pr(px(3.0)).py(px(3.0)).flex().items_center().gap_1().rounded(px(5.0)).bg(t.field).border_1().border_color(t.line);
@@ -155,13 +157,14 @@ impl Viewer {
         let panel = Self::panel(t)
             .w(px(420.0))
             .child(Self::panel_title(if has_one { "Change password" } else { "Set password" }))
-            .child(faint(about))
-            .child(password_box("first-password", &panel.first, t, cx))
-            .child(password_box("second-password", &panel.second, t, cx))
-            .when(unusual, |d| {
-                d.child(faint("Some apps, such as Preview, don't accept accented letters in passwords."))
+            // What is wrong takes the place of this, so that nothing moves.
+            .child(match &panel.problem {
+                Some(problem) => div().text_color(t.bad).child(problem.clone()),
+                None if unusual => faint("Some apps, such as Preview, don't accept accented letters."),
+                None => faint(about),
             })
-            .children(panel.problem.clone().map(|p| div().child(p)))
+            .child(password_box("first-password", &panel.first, Some(&panel.second), t, cx))
+            .child(boxed(&panel.second, t))
             .child(faint("If you forget the password, it can't be recovered."))
             .when(signed, |d| d.child("This PDF is signed. Changing the password will invalidate the signature."))
             .child(

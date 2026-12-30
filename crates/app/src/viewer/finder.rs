@@ -87,7 +87,7 @@ impl Viewer {
         let typed = finder.field.read(cx).text().to_string();
         let [undone, redone] = self.steps();
         let mut found = vec![];
-        let mut all = menus(self.sizes.len() == 1);
+        let mut all = menus(self.about_menus());
         if cfg!(target_os = "macos") {
             // These are in the menu of the app itself there.
             let of_app = |icon, name, action: Box<dyn Action>| Some(Entry { icon, name, needs: Needs::Nothing, action });

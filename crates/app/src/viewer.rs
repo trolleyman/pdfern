@@ -72,7 +72,7 @@ actions!(
         Open, Print, Find, FindNext, FindPrevious, FindReplace, CopyText, SelectAll, ZoomIn, ZoomOut, ActualSize, FitWidth, FitPage, OneColumn, TwoColumns, ThreeColumns, FourColumns, NewDocument, NewWindow, Quit, ToggleSidebar,
         LineUp, LineDown, ScrollLeft, ScrollRight, PageUp, PageDown, FirstPage, LastPage, Dismiss, Close, Back, Forward, Home, End, ToPage, DeleteAnnotations, Flatten, FindAction, ShowSettings,
         Highlight, Underline, TextBox, Markup, PastePicture, Remove, Save, SaveAs, SaveClean, SaveWord, SaveImages, SplitFile, AddAttachment, SetPassword, Compress, Undo, Redo, RotateRight, RotateLeft, Confirm,
-        ShowAbout, ShowLicences, ShowPrivacy, ShowSource, ShowDocument, Recognize, Redact, AddSignature, AddStamp, SignWithCertificate, AddPageNumbers, EditHeaderFooter, EditWatermark, CropPages, AddLink,
+        ShowAbout, ShowLicences, ShowPrivacy, ShowSource, ShowDocument, RemovePersonal, Recognize, Redact, AddSignature, AddStamp, SignWithCertificate, AddPageNumbers, EditHeaderFooter, EditWatermark, CropPages, AddLink,
         Bold, Italic, EditText, Hide, HideOthers, ShowAll, Minimize, ZoomWindow, FullScreen, NewTab, NextTab, PreviousTab, ReopenTab, CloseWindow, AddTextBox
     ]
 );
@@ -118,7 +118,7 @@ pub fn keys(cx: &App) -> Vec<KeyBinding> {
 pub const GLIDING: f32 = 21.0;
 const TOOLBAR: f32 = 44.0;
 /// About how wide the bar with the tools is.
-const TOOLS: f32 = 516.0;
+const TOOLS: f32 = 590.0;
 /// The size of the text of the app.
 const TEXT: f32 = 13.0;
 /// Where the view was, to go back to.
@@ -144,6 +144,8 @@ const NARROW: f32 = 900.0;
 /// Below this one it only has what is needed most, and the sidebar goes over the pages, as on a phone.
 const SMALL: f32 = 640.0;
 const GAP: f32 = 16.0;
+/// The least that it gets, as it shrinks with pages that are smaller than usual.
+const LEAST_GAP: f32 = 3.0;
 const SCROLLBAR: f32 = 12.0;
 /// How much of the sidebar's width is not for thumbnails, and of the height of each of its rows.
 const THUMB_MARGIN: (f32, f32) = (56.0, 38.0);
@@ -361,6 +363,8 @@ pub struct Viewer {
     toast_held: bool,
     /// Counts messages.
     said: u64,
+    /// The message, by its number, that is about something saved here.
+    saved_at: Option<(u64, PathBuf)>,
     password: Option<Password>,
     password_field: Entity<Field>,
     color_field: Entity<Field>,
@@ -463,6 +467,8 @@ pub struct Viewer {
     /// The same where it goes over the pages. It never starts like that, as it would cover them.
     sidebar_over: bool,
     slide: Slide,
+    /// Whether the document is locked, as of the last version that was looked at.
+    has_password: bool,
     attached: attachments::Attached,
     layers: layers::Layers,
     /// The same for thumbnails and bookmarks, so that switching moves nothing.
@@ -485,6 +491,12 @@ pub struct Viewer {
     popup: Option<popup::Popup>,
     /// What the sidebar shows.
     side: Side,
+    /// Whether the list with the rest of that is open, and the mouse over its button.
+    side_list: bool,
+    /// The same for the list of how many pages are in a row.
+    column_list: bool,
+    over_column_list: bool,
+    over_side_list: bool,
     page_field: Entity<Field>,
     zoom_menu: bool,
     /// The mouse is over the button of the zoom menu.
@@ -573,6 +585,7 @@ impl Viewer {
             toast: None,
             toast_held: false,
             said: 0,
+            saved_at: None,
             password: None,
             password_field,
             color_field,
@@ -649,6 +662,7 @@ impl Viewer {
             sidebar_over: false,
             attached: attachments::Attached::new(window, cx),
             layers: Default::default(),
+            has_password: false,
             slide: Slide { open: 0.0, goal: 0.0, moved: Instant::now(), kind: (u64::MAX, false, false) },
             sidebar_size: Settings::of(cx).sidebar_width,
             settings_open: false,
@@ -666,6 +680,10 @@ impl Viewer {
             popup: None,
             unfolded: HashSet::new(),
             side: Side::Pages,
+            side_list: false,
+            column_list: false,
+            over_column_list: false,
+            over_side_list: false,
             page_field,
             zoom_menu: false,
             over_zoom: false,
@@ -724,6 +742,26 @@ impl Viewer {
         if !stays {
             self.expire(time, cx);
         }
+        cx.notify();
+    }
+
+    /// The same about something that was saved. It stays longer, and has a button that shows it.
+    pub fn say_saved(&mut self, message: impl Into<SharedString>, path: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.say(message, cx);
+        if let Some(path) = path.filter(|_| cfg!(not(target_family = "wasm"))) {
+            // The time that it had no longer counts.
+            self.said += 1;
+            self.saved_at = Some((self.said, path));
+            self.expire(std::time::Duration::from_secs(12), cx);
+        }
+    }
+
+    fn show_saved(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, path)) = &self.saved_at {
+            // Several files went to a folder, which opens. One file is shown in its own.
+            if path.is_dir() { cx.open_with_system(path) } else { cx.reveal_path(path) }
+        }
+        self.message = None;
         cx.notify();
     }
 
@@ -1011,7 +1049,12 @@ impl Viewer {
     // Where things are
 
     fn top(&self, page: usize) -> f32 {
-        self.tops[page] * self.zoom + (self.row(page) + 1) as f32 * GAP
+        self.tops[page] * self.zoom + (self.row(page) + 1) as f32 * self.gap()
+    }
+
+    /// The room between pages.
+    fn gap(&self) -> f32 {
+        (GAP * (self.zoom / FULL).min(1.0)).max(LEAST_GAP)
     }
 
     fn in_row(&self) -> usize {
@@ -1025,7 +1068,7 @@ impl Viewer {
     /// How wide a full row is, with pages as wide as the widest.
     fn row_width(&self) -> f32 {
         let count = self.in_row() as f32;
-        count * self.widest * self.zoom + (count - 1.0) * GAP
+        count * self.widest * self.zoom + (count - 1.0) * self.gap()
     }
 
     /// The pages that are in a row with one, and itself.
@@ -1037,7 +1080,7 @@ impl Viewer {
     fn height(&self) -> f32 {
         let Some(last) = self.sizes.len().checked_sub(1) else { return 0.0 };
         let high = self.sizes[self.row_of(last)].iter().map(|s| s.1).fold(0.0, f32::max);
-        self.top(last) + high * self.zoom + GAP
+        self.top(last) + high * self.zoom + self.gap()
     }
 
     /// The last one, if there are several in a row.
@@ -1073,7 +1116,7 @@ impl Viewer {
         let snap = |v: f32| (v * self.pixels).round() / self.pixels;
         // In the middle of its column.
         let (cell, column) = (self.widest * self.zoom, page % self.in_row());
-        let left = (self.view.0 - self.row_width()) / 2.0 + column as f32 * (cell + GAP);
+        let left = (self.view.0 - self.row_width()) / 2.0 + column as f32 * (cell + self.gap());
         let x = left + (cell - self.sizes[page].0 * self.zoom) / 2.0 - self.scroll.0;
         (snap(x), snap(self.top(page) - self.scroll.1))
     }
@@ -1280,15 +1323,15 @@ impl Viewer {
     fn point_on_page(&self, p: Point<Pixels>) -> (usize, f32, f32) {
         let (x, y) = self.local(p);
         let last = self.page_at(self.scroll.1 + y.clamp(0.0, self.view.1));
-        let from_left = x + self.scroll.0 - (self.view.0 - self.row_width()) / 2.0 + GAP / 2.0;
-        let column = (from_left / (self.widest * self.zoom + GAP)).max(0.0) as usize;
+        let from_left = x + self.scroll.0 - (self.view.0 - self.row_width()) / 2.0 + self.gap() / 2.0;
+        let column = (from_left / (self.widest * self.zoom + self.gap())).max(0.0) as usize;
         let page = (self.row_of(last).start + column).min(last);
         let (left, top) = self.place(page);
         (page, (x - left) / self.zoom, (y - top) / self.zoom)
     }
 
     pub fn scroll_to(&mut self, x: f32, y: f32) {
-        let spare = ((self.row_width() + 2.0 * GAP - self.view.0) / 2.0).max(0.0);
+        let spare = ((self.row_width() + 2.0 * self.gap() - self.view.0) / 2.0).max(0.0);
         self.coast.pages = (0.0, 0.0);
         self.scroll = (x.clamp(-spare, spare), y.clamp(0.0, (self.height() - self.view.1).max(0.0)));
     }
@@ -1356,7 +1399,7 @@ impl Viewer {
     fn go_to(&mut self, page: usize, cx: &mut Context<Self>) {
         if page < self.sizes.len() {
             self.aimed = page;
-            self.scroll_to(self.scroll.0, self.top(page) - GAP / 2.0);
+            self.scroll_to(self.scroll.0, self.top(page) - self.gap() / 2.0);
             cx.notify();
         }
     }
@@ -1427,7 +1470,7 @@ impl Viewer {
                 self.picked.active = false;
                 self.jump(|this| match height {
                     // A little space above, so that the heading does not touch the toolbar.
-                    Some(y) if *y > 0.0 => this.scroll_to(this.scroll.0, this.top(*page) + y * this.zoom - GAP),
+                    Some(y) if *y > 0.0 => this.scroll_to(this.scroll.0, this.top(*page) + y * this.zoom - this.gap()),
                     _ => this.go_to(*page, cx),
                 });
                 cx.notify();
@@ -1762,7 +1805,7 @@ impl Viewer {
                 let over = inside && self.texts.get(&page).is_some_and(|t| t.is_over(x, y));
                 let link = if inside && self.markup.tool.is_none() { self.link_at(e.position).cloned() } else { None };
                 let cursor = if inside { self.markup_cursor() } else { None };
-                if self.is_arranging() || self.is_erasing() || self.is_editing_text() {
+                if self.is_arranging() || self.is_erasing() || self.is_editing_text() || self.is_linking() {
                     // For the outline of what is under the mouse, or of the eraser.
                     cx.notify();
                 }
@@ -2040,6 +2083,9 @@ impl Viewer {
             window.request_animation_frame();
         }
         if self.shows_sidebar() && self.side == Side::Pages && self.glide() {
+            window.request_animation_frame();
+        }
+        if self.shows_sidebar() && self.side == Side::Bookmarks && self.glide_bookmarks() {
             window.request_animation_frame();
         }
         if matches!(self.drag, Some(Drag::Pages(..) | Drag::Bookmark(..))) {
@@ -2668,7 +2714,7 @@ impl Viewer {
                                 color: t.accent,
                                 offset: point(px(0.0), px(0.0)),
                                 blur_radius: px(0.0),
-                                spread_radius: px(2.0),
+                                spread_radius: px(3.0),
                                 inset: false,
                             }])
                         })
@@ -2848,7 +2894,7 @@ impl Viewer {
             (true, true) => Look::On,
             (true, false) => Look::Normal,
         };
-        let between = || div().w(px(1.0)).h(px(18.0)).mx(px(3.0)).bg(t.line);
+        let between = || div().flex_none().w(px(1.0)).h(px(18.0)).mx(px(3.0)).bg(t.line);
         let able = |on: bool| if on { Look::Normal } else { Look::Disabled };
         // What the menus have too goes first.
         let (wide, small) = (self.content.0 >= NARROW, self.is_small());
@@ -2865,8 +2911,6 @@ impl Viewer {
             .child(
                 group()
                     .flex_1()
-                    // The middle is that of the pages, not of the window.
-                    .flex_basis(px(self.sidebar_width()))
                     .min_w_0()
                     // macOS has them in its menu bar.
                     .when(!cfg!(target_os = "macos"), |d| d.child(self.menu_button(t, cx)))
@@ -2899,7 +2943,7 @@ impl Viewer {
                     )),
             )
             // Without a document there are no pages to count or to zoom.
-            .when(open, |d| d.child(
+            .child(group().flex_none().when(open, |d| d.child(
                 group()
                     .flex_none()
                     .child(
@@ -2926,10 +2970,12 @@ impl Viewer {
                                 .on_click(cx.listener(|this, _, _, cx| this.fit(Fit::Width, cx))),
                             _ => icon_button("fit-page", "Fit to page (Ctrl+3)", look(false), t)
                                 .on_click(cx.listener(|this, _, _, cx| this.fit(Fit::Page, cx))),
-                        }))
+                        })
+                        .child(self.column_button(t, cx))
+                        .child(between()))
             ))
             .child(
-                group().flex_1().justify_end().child(group()
+                group()
                     .child(
                         icon_button_for("undo", "undo", format!("{} (Ctrl+Z)", menu::step_name("Undo", &undone)), able(self.can_undo()), t)
                             .on_click(cx.listener(|this, _, _, cx| this.undo(cx))),
@@ -2956,6 +3002,53 @@ impl Viewer {
         bar
     }
 
+    /// Shows how many pages are in a row, and opens a list to change that.
+    fn column_button(&self, t: Theme, cx: &mut Context<Self>) -> Div {
+        const ALL: [(&str, &str); 4] = [("columns-1", "One column"), ("columns-2", "Two columns"), ("columns-3", "Three columns"), ("columns-4", "Four columns")];
+        let (now, open) = (self.columns.clamp(1, ALL.len()), self.column_list);
+        let button = div()
+            .id("columns")
+            .h(px(30.0))
+            .pl(px(5.0))
+            .pr(px(2.0))
+            .flex()
+            .items_center()
+            .rounded(px(6.0))
+            .map(|d| if open { d.bg(t.pressed) } else { d.hover(|s| s.bg(t.hover)).tooltip(tip("Pages in a row".into())) })
+            .child(svg().path(ALL[now - 1].0).size(px(20.0)).flex_none().text_color(t.text))
+            .child(svg().path("down").size(px(12.0)).flex_none().text_color(t.faint))
+            // The toolbar can also be the title bar, and must not move the window from here.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_hover(cx.listener(|this, over: &bool, _, _| this.over_column_list = *over))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.column_list = !this.column_list;
+                cx.notify();
+            }));
+        let list = open.then(|| {
+            let rows = ALL.into_iter().enumerate().map(|(i, (icon, name))| {
+                let row = div().id(name).h(px(28.0)).px_2().flex().items_center().gap_3().rounded(px(5.0)).hover(|s| s.bg(t.hover));
+                row.child(svg().path(icon).size(px(18.0)).flex_none().text_color(t.text))
+                    .child(div().flex_1().whitespace_nowrap().child(name))
+                    .when(i + 1 == now, |d| d.child(svg().path("check").size(px(16.0)).flex_none().text_color(t.accent)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.column_list = false;
+                        this.set_columns(i + 1, cx);
+                        cx.notify();
+                    }))
+            });
+            let panel = div().p(px(5.0)).min_w(px(180.0)).flex().flex_col().rounded(px(8.0)).bg(t.panel).border_1().border_color(t.line).shadow_lg().occlude();
+            let panel = panel.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                // A click on the button closes it too, by itself.
+                if !this.over_column_list {
+                    this.column_list = false;
+                    cx.notify();
+                }
+            }));
+            div().absolute().right_0().top(px(34.0)).child(deferred(panel.children(rows)))
+        });
+        div().relative().flex_none().child(button).children(list)
+    }
+
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         if self.document.is_some() {
             let shown = if self.is_small() { &mut self.sidebar_over } else { &mut self.sidebar };
@@ -2972,7 +3065,7 @@ impl Viewer {
         let page = self.current_page();
         self.zoom_to(self.fit_zoom(fit, page), 0.0);
         if fit == Fit::Page {
-            self.scroll_to(0.0, self.top(page) - GAP / 2.0);
+            self.scroll_to(0.0, self.top(page) - self.gap() / 2.0);
         }
     }
 
@@ -3183,9 +3276,9 @@ impl Viewer {
     fn corner_place(&self) -> (f32, f32) {
         // What belongs to a tool can be wider than the bar with all of them.
         let bars = match self.markup.tool {
-            None => TOOLS,
+            None => TOOLS.min(self.view.0),
             Some(_) if self.has_field_bar() => 620.0,
-            Some(_) => TOOLS.max(500.0),
+            Some(_) => TOOLS.min(self.view.0),
         };
         let room = (self.content.0 - self.sidebar_width() - bars) / 2.0 - 36.0;
         match () {
@@ -3221,7 +3314,7 @@ impl Viewer {
                     .text_color(t.faint)
                     .child(if wrong { "Incorrect password. Try again.".to_string() } else { format!("{name} is password protected. Enter the password to {}.", if adding.is_some() { "add it" } else { "open it" }) }),
             )
-            .child(password::password_box("open-password", &self.password_field, t, cx))
+            .child(password::password_box("open-password", &self.password_field, None, t, cx))
             .child(
                 div()
                     .flex()
@@ -3415,7 +3508,7 @@ impl Render for Viewer {
         self.clock += 1;
         #[cfg(target_os = "macos")]
         if window.is_window_active() {
-            menu::follow(self.sizes.len() == 1, self.steps(), cx);
+            menu::follow(self.about_menus(), self.steps(), cx);
         }
         // Typing can end in many ways, and its field no longer shows then.
         self.leave_field(window, cx);
@@ -3533,7 +3626,11 @@ impl Render for Viewer {
                         .border_color(t.line)
                         .shadow_lg()
                         .occlude()
-                        .child(div().min_w_0().child(m))
+                        // The button is below, as there can be little room beside the tools.
+                        .child(div().min_w_0().flex().flex_col().items_start().child(m).children(self.saved_at.as_ref().filter(|s| s.0 == self.said).map(|_| {
+                            let button = div().id("show-saved").ml(px(-6.0)).px(px(6.0)).py(px(2.0)).rounded(px(5.0)).text_color(t.accent);
+                            button.hover(|s| s.bg(t.hover)).child("Show in folder").on_click(cx.listener(|this, _, _, cx| this.show_saved(cx)))
+                        })))
                         .child(icon_button("close", "Dismiss", Look::Normal, t).on_click(cx.listener(|this, _, _, cx| {
                             this.message = None;
                             cx.notify();
@@ -3578,6 +3675,7 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &Open, window, cx| this.choose(window, cx)))
             .on_action(cx.listener(|this, _: &ShowAbout, window, cx| this.show_about(Some(about::About::App), window, cx)))
             .on_action(cx.listener(|this, _: &ShowLicences, window, cx| this.show_about(Some(about::About::Licences), window, cx)))
+            .on_action(cx.listener(|this, _: &RemovePersonal, window, cx| this.remove_personal(window, cx)))
             .on_action(cx.listener(|this, _: &ShowPrivacy, window, cx| this.show_about(Some(about::About::Privacy), window, cx)))
             .on_action(cx.listener(|_, _: &ShowSource, _, cx| cx.open_url(about::SOURCE)))
             .on_action(cx.listener(|this, _: &ShowDocument, window, cx| this.show_document(window, cx)))
@@ -3815,8 +3913,8 @@ impl Viewer {
             HomeEnd::Document => self.jump(|this| this.nudge(0.0, if end { f32::MAX } else { f32::MIN }, cx)),
             HomeEnd::Page if !self.sizes.is_empty() => {
                 let page = self.current_page();
-                let bottom = self.top(page) + self.sizes[page].1 * self.zoom + GAP / 2.0 - self.view.1;
-                let to = if end { bottom.max(self.top(page) - GAP / 2.0) } else { self.top(page) - GAP / 2.0 };
+                let bottom = self.top(page) + self.sizes[page].1 * self.zoom + self.gap() / 2.0 - self.view.1;
+                let to = if end { bottom.max(self.top(page) - self.gap() / 2.0) } else { self.top(page) - self.gap() / 2.0 };
                 self.jump(|this| this.nudge(0.0, to - this.scroll.1, cx));
             }
             _ => {}
