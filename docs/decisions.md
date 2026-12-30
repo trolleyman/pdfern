@@ -1,0 +1,35 @@
+# Decisions
+
+## What PDFrond is
+
+The aim is that nobody has to go back to Acrobat, without what most people never use.
+
+- **Everything happens on the computer of the user.** There are no accounts, no cloud and no AI, and nothing is collected.
+- **The PDF library is our own**, not PDFium. So one library does everything, also on the web, and a wrong file can be handled the way we want.
+- **GPUI draws the interface**, so that one source covers the desktop and the web. No Electron.
+- **The models for text recognition are part of the app** rather than a separate download, as they are small.
+
+Left out on purpose: measuring, what print shops need, 3D and video, portfolios, accounts, a cloud and AI.
+Only if people ask: Bates numbering, PDF/A, comparing two PDFs, checking whether a certificate can be trusted, and opening files that are locked with one.
+
+## How it looks
+
+- Nothing that looks generated. No titles in capitals.
+- Nothing moves while something loads, and choosing something moves nothing either.
+- Text side by side shares a baseline.
+- Soft shadows are good, subtle gradients are acceptable.
+- Short, plain sentences in the interface, in British spelling. Three dots, not an ellipsis, and hyphens, not dashes.
+
+## How it behaves
+
+- **Tabs** are in the title bar, so they take no room from the page. One file has a tab too, so that nothing jumps when a second one comes. They only come
+  back on the next start after a crash.
+- **Ctrl+1 to 3 are for the zoom**, not for tabs.
+- **Printing is in the menu and on Ctrl+P**, not in the toolbar.
+- **Undo and redo are on the right**, away from back and forward, as both pairs are arrows.
+- **A press on a drawing with the tool for drawing goes on drawing**, rather than choosing it. Otherwise nobody could write over a stroke.
+- **A shape has a fill or an outline**, as without both it could not be seen.
+- **Highlights belong to what they are on**, and move and go with it.
+- **Text added with "Fill & Sign" is only taken apart on a page where the tools for that are used**, as Acrobat no longer knows it as such afterwards.
+- **The order of the sidebar tabs is fixed**, and none can be hidden.
+- **Signing with a certificate has a panel of its own**, apart from drawn signatures, as it signs the whole file.

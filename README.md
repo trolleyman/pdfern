@@ -27,6 +27,8 @@ Fast, open source, local-first PDF editor for desktop and web.
 | --- | --- |
 | ![Filling in a form](docs/form.png) | ![Dark mode](docs/pages.png) |
 
+How to use it is described [here](docs/using.md), and [what does not work](docs/limits.md) too.
+
 ## Installation
 
 Installers for Linux, Windows and macOS are on the [releases page](https://github.com/trolleyman/pdfrond/releases). The one
@@ -52,17 +54,7 @@ For the web version, run `scripts/build-web-app.sh` and serve `dist/web`.
 | `crates/app` | Desktop and web app, using [GPUI](https://www.gpui.rs) |
 | `crates/bench` | Rendering comparisons |
 
-Run the tests with `cargo test`, and the desktop tests with `scripts/test-desktop.py` (needs GNOME). Plans and known problems are in
-[PLAN.md](PLAN.md).
-
-### Releasing
-
-1. Set the version in `crates/app/Cargo.toml`, and build once so that `Cargo.lock` has it too.
-2. Push a tag: `git tag v0.1.2 && git push origin v0.1.2`. GitHub Actions makes the installers, puts the web version online, and
-   drafts a [release](https://github.com/trolleyman/pdfrond/releases) that lists the commits since the last one. If a part fails, there is
-   no draft: `gh run rerun <run> --failed` tries only that part again.
-3. Replace that list with a summary of what changed for users, in your own words, and publish it:
-   `gh release edit v0.1.2 --notes-file notes.md --draft=false`
+How it is built, tested and released is in [docs](docs/README.md), and what comes next in [PLAN.md](PLAN.md).
 
 ## Privacy
 
