@@ -112,6 +112,8 @@ enum Source {
 
 pub(crate) struct StandIn {
     source: Source,
+    /// Whether nobody will see the difference: it is the same font, or one made to look like it.
+    pub alike: bool,
     /// How much larger its letters have to be to look as high as the others.
     pub ratio: f32,
     /// Its object, and how many letters that has.
@@ -132,7 +134,7 @@ fn may_embed(font: &Installed) -> bool {
 
 impl StandIn {
     pub(crate) fn on_page(name: Arc<str>, font: Arc<Font>) -> StandIn {
-        StandIn { source: Source::Page(name, font), ratio: 1.0, object: None }
+        StandIn { source: Source::Page(name, font), alike: false, ratio: 1.0, object: None }
     }
 
     /// The same font from the system, with this style.
@@ -147,18 +149,25 @@ impl StandIn {
             return None;
         }
         let font = names.iter().find_map(|n| Installed::named(&format!("{}{n}", style.family)))?;
-        may_embed(&font).then_some(StandIn { source: Source::Installed(font, vec![]), ratio: 1.0, object: None })
+        may_embed(&font).then_some(StandIn { source: Source::Installed(font, vec![]), alike: true, ratio: 1.0, object: None })
     }
 
     pub(crate) fn standard(file: &File, style: &Style) -> StandIn {
         let name = style.standard();
-        StandIn { source: Source::Standard(name, Box::new(Font::new(file, &standard_dict(name)))), ratio: 1.0, object: None }
+        let twins: &[&str] = match style.class {
+            Class::Sans => &["arial", "helvetica", "liberationsans", "arimo", "nimbussan"],
+            Class::Serif => &["times", "liberationserif", "tinos", "nimbusrom"],
+            Class::Mono => &["courier", "liberationmono", "cousine", "nimbusmon"],
+        };
+        let narrow = ["narrow", "condensed", "rounded"].iter().any(|w| style.family.contains(w));
+        let alike = !narrow && twins.iter().any(|t| style.family.starts_with(t));
+        StandIn { source: Source::Standard(name, Box::new(Font::new(file, &standard_dict(name)))), alike, ratio: 1.0, object: None }
     }
 
     /// Any font of the system with this character.
     pub(crate) fn with(c: char) -> Option<StandIn> {
         let font = Installed::with(c).filter(may_embed)?;
-        Some(StandIn { source: Source::Installed(font, vec![]), ratio: 1.0, object: None })
+        Some(StandIn { source: Source::Installed(font, vec![]), alike: false, ratio: 1.0, object: None })
     }
 
     /// The code of a character, and how wide it is in thousandths of the text size.

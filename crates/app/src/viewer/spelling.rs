@@ -1,9 +1,9 @@
-//! Marking words in text boxes that may be wrong, and the menu with what they could be instead.
+//! Marking words that may be wrong in text boxes and in text of the page that is being edited, and the menu with what they could be instead.
 use super::*;
 use crate::spelling;
 use pdfrond_pdf::Face;
 
-const WAVE: Rgba = Rgba { r: 0.88, g: 0.12, b: 0.12, a: 1.0 };
+pub(super) const WAVE: Rgba = Rgba { r: 0.88, g: 0.12, b: 0.12, a: 1.0 };
 /// How many suggestions there are at most.
 const GUESSES: usize = 5;
 
@@ -114,10 +114,26 @@ pub(super) fn waves(areas: &[Bounds<Pixels>]) -> Vec<Vec<Point<Pixels>>> {
     areas.iter().map(wave).collect()
 }
 
+/// The same between the corners of an area that may be turned, from its top left clockwise.
+pub(super) fn wave_between([a, b, _, d]: [(f32, f32); 4]) -> Vec<(f32, f32)> {
+    let (wide, high) = ((b.0 - a.0).hypot(b.1 - a.1), (d.0 - a.0).hypot(d.1 - a.1));
+    let area = Bounds::new(Default::default(), size(px(wide), px(high)));
+    let place = |p: &Point<Pixels>| {
+        let (x, y) = (f32::from(p.x) / wide.max(0.01), f32::from(p.y) / high.max(0.01));
+        (a.0 + (b.0 - a.0) * x + (d.0 - a.0) * y, a.1 + (b.1 - a.1) * x + (d.1 - a.1) * y)
+    };
+    waves(&[area])[0].iter().map(place).collect()
+}
+
 impl Viewer {
+    /// What somebody is typing in, if that is checked.
+    fn checked_field(&self) -> &Entity<Field> {
+        self.typed_field().unwrap_or(self.markup.field())
+    }
+
     /// Where the words that may be wrong are, from the top left of the text that is being typed, and their colour.
     pub(super) fn wrong_words(&mut self, cx: &mut Context<Self>) -> (Vec<Bounds<Pixels>>, Hsla) {
-        let field = self.markup.field().read(cx);
+        let field = self.checked_field().read(cx);
         if !spelling::is_available() || Settings::of(cx).spelling == Spelling::Off {
             self.spelling.forget();
         } else if self.spelling.follow(field.text(), &field.selection()) {
@@ -128,12 +144,12 @@ impl Viewer {
                 let _ = this.update(cx, |this, cx| this.check_spelling(cx));
             }));
         }
-        let field = self.markup.field().read(cx);
+        let field = self.checked_field().read(cx);
         (self.spelling.shown().flat_map(|w| field.rects(w.clone())).collect(), WAVE.into())
     }
 
     fn check_spelling(&mut self, cx: &mut Context<Self>) {
-        let field = self.markup.field().read(cx);
+        let field = self.checked_field().read(cx);
         // If it changed again just now, the next frame sees to it.
         if self.spelling.text.as_deref() == Some(field.text()) {
             self.spelling.found(spelling::check(field.text()), &field.selection());
@@ -144,8 +160,9 @@ impl Viewer {
     /// A press of the right button. On a word that may be wrong, it opens the menu.
     pub(super) fn spelling_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.mouse = e.position;
-        let Some(at) = self.mouse_in_text() else { return };
-        let field = self.markup.field().read(cx);
+        let at = if self.is_typing_over() { self.mouse_in_typed() } else { self.mouse_in_text() };
+        let Some(at) = at else { return };
+        let field = self.checked_field().read(cx);
         let hit = |w: &&Range<usize>| field.rects((*w).clone()).iter().any(|r| r.contains(&at));
         let Some(word) = self.spelling.wrong.iter().find(hit).cloned() else { return };
         let mut guesses = field.text().get(word.clone()).map(|w| spelling::suggest(w, field.text())).unwrap_or_default();
@@ -164,11 +181,11 @@ impl Viewer {
     }
 
     pub(super) fn draw_spelling_menu(&mut self, t: Theme, cx: &mut Context<Self>) -> Option<Div> {
-        if !self.markup.is_typing_text() {
+        if !self.markup.is_typing_text() && !self.is_typing_over() {
             // The next text box starts afresh.
             self.spelling.forget();
         }
-        let now = (self.markup.field().read(cx).selection(), self.scroll, self.zoom);
+        let now = (self.checked_field().read(cx).selection(), self.scroll, self.zoom);
         self.spelling.menu.take_if(|m| m.with != now);
         let menu = self.spelling.menu.as_ref()?;
         let word: SharedString = self.spelling.text.as_ref()?.get(menu.word.clone())?.to_string().into();

@@ -60,7 +60,14 @@ pub(super) fn number(c: Rgb) -> String {
     format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
 }
 
+/// A colour as `#1f5fbf`, or as how much red, green and blue it has, such as `31, 95, 191`.
 pub(super) fn from_number(text: &str) -> Option<Rgb> {
+    let inner = text.trim().trim_start_matches("rgb").trim_matches(['(', ')']);
+    let parts: Vec<&str> = inner.split([',', ' ', ';']).filter(|p| !p.is_empty()).collect();
+    if parts.len() > 1 {
+        let parts: Vec<u8> = parts.iter().map(|p| p.parse().ok()).collect::<Option<_>>()?;
+        return parts.try_into().ok();
+    }
     let digits = text.trim().trim_start_matches('#');
     let digits = match digits.len() {
         3 => digits.chars().flat_map(|c| [c, c]).collect(),
@@ -74,16 +81,29 @@ pub(super) fn from_number(text: &str) -> Option<Rgb> {
     Some([(n >> 16) as u8, (n >> 8) as u8, n as u8])
 }
 
+/// The colour that is meant by the middle one of 5 by 5 pixels. The edges of letters are paler than they are, so on one it is what
+/// stands out the most from what is around it.
+fn meant(rgba: &[u8]) -> Option<Rgb> {
+    let all: Vec<Rgb> = rgba.chunks_exact(4).map(|p| [p[0], p[1], p[2]]).collect();
+    let middle = *all.get(12)?;
+    let around = *all.iter().max_by_key(|c| all.iter().filter(|o| o == c).count())?;
+    let apart = |c: &Rgb| (0..3).map(|i| (c[i] as i32 - around[i] as i32).pow(2)).sum::<i32>();
+    // In a photo no colour is there often.
+    let is_plain = all.iter().filter(|c| **c == around).count() >= 6;
+    if middle == around || !is_plain { Some(middle) } else { all.into_iter().max_by_key(apart) }
+}
+
 impl Viewer {
     /// Opens or closes it. It starts with the custom colour that is known, which is then used.
     pub(super) fn toggle_picker(&mut self, chosen: bool, custom: Option<(Rgb, f32)>, _: &mut Window, cx: &mut Context<Self>) {
         let open = self.markup.picker.as_ref().map(|p| p.chosen);
         self.close_picker(cx);
         if open != Some(chosen)
-            && let Some(now) = self.color_now(chosen)
+            && let Some(now) = self.text_color(cx).filter(|_| chosen).or_else(|| self.color_now(chosen))
         {
+            let used = (now, self.opacity_now(chosen));
             let (now, opacity) = custom.unwrap_or((now, 1.0));
-            if custom.is_some() {
+            if custom.is_some_and(|c| c != used) {
                 self.use_color(chosen, now, opacity, cx);
             }
             let (hue, strength, light) = from_rgb(now);
@@ -117,7 +137,7 @@ impl Viewer {
             FieldEvent::Changed => {}
             FieldEvent::Enter { .. } => {
                 let Some(c) = from_number(self.color_field.read(cx).text()) else {
-                    return self.say("Enter a hex colour like #1f5fbf", cx);
+                    return self.say("Enter a colour like #1f5fbf or 31, 95, 191", cx);
                 };
                 if let Some(picker) = self.markup.picker.take() {
                     self.use_color(picker.chosen, c, picker.opacity, cx);
@@ -130,6 +150,25 @@ impl Viewer {
                 self.refocus(window, cx);
             }
         }
+    }
+
+    /// A press while a colour is to be taken from the page. Whether it was for that.
+    pub(super) fn drop_at(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(chosen) = self.markup.dropper.take() else { return false };
+        cx.notify();
+        let (page, x, y) = self.point_on_page(at);
+        let (w, h) = self.sizes[page];
+        let inside = (0.0..w).contains(&x) && (0.0..h).contains(&y);
+        // As it is shown, since thin lines are paler in a small picture.
+        let scale = self.zoom * self.pixels;
+        let area = [((x * scale) as u32).saturating_sub(2), ((y * scale) as u32).saturating_sub(2), 5, 5];
+        let seen = self.document.as_ref().filter(|_| inside).and_then(|d| d.render_area(page, scale, area).ok());
+        if let Some(c) = seen.and_then(|r| meant(&r.rgba)) {
+            self.use_color(chosen, c, 1.0, cx);
+            self.remember_color(c, 1.0, cx);
+        }
+        self.refocus(window, cx);
+        true
     }
 
     fn pick_at(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
@@ -158,7 +197,8 @@ impl Viewer {
 
     /// All of the dragging is a single step to undo.
     fn picked(&mut self, cx: &mut Context<Self>) {
-        if self.markup.picker.as_mut().is_some_and(|p| p.held.take().is_some()) {
+        // Text of a page that is being edited goes on being edited.
+        if self.markup.picker.as_mut().is_some_and(|p| p.held.take().is_some()) && !self.is_typing_over() {
             self.settle(cx);
         }
     }
@@ -167,7 +207,7 @@ impl Viewer {
     pub(super) fn close_picker(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(picker) = self.markup.picker.take() else { return false };
         if picker.held.is_some() {
-            if self.is_changing() {
+            if self.is_changing() && !self.is_typing_over() {
                 self.abandon(cx);
             } else {
                 self.use_color(picker.chosen, picker.before, picker.opacity_before, cx);
@@ -234,7 +274,7 @@ impl Viewer {
         let clear = div().flex().flex_col().gap(px(4.0)).text_size(px(12.0)).text_color(t.faint)
             .child(div().flex().justify_between().child("Opacity").child(percent))
             .child(clear);
-        let shown = swatch(to_rgb(hue, strength, light), picker.opacity).size(px(28.0)).flex_none().rounded(px(5.0)).border_1().border_color(t.line);
+        let shown = swatch(to_rgb(hue, strength, light), if chosen && self.is_typing_over() { 1.0 } else { picker.opacity }).size(px(28.0)).flex_none().rounded(px(5.0)).border_1().border_color(t.line);
         let before = Settings::of(cx).colors.clone();
         let before = (!before.is_empty()).then(|| {
             div().flex().gap(px(6.0)).children(before.into_iter().enumerate().map(|(i, (c, percent))| {
@@ -269,8 +309,17 @@ impl Viewer {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(square)
             .child(strip)
-            .child(clear)
-            .child(div().flex().items_center().gap_2().child(shown).child(div().flex_1().child(boxed(&self.color_field, t))))
+            // Text that is a part of the page is always opaque.
+            .when(!(chosen && self.is_typing_over()), |d| d.child(clear))
+            .child(
+                div().flex().items_center().gap_2().child(shown).child(div().flex_1().min_w_0().child(boxed(&self.color_field, t))).child(
+                    icon_button("dropper", "Take a colour from the page", Look::Normal, t).on_click(cx.listener(move |this, _, _, cx| {
+                        this.close_picker(cx);
+                        this.markup.dropper = Some(chosen);
+                        cx.notify();
+                    })),
+                ),
+            )
             .children(before);
         let panel = panel.when(held.is_some(), |d| d.child(follow(cx, |this, e, cx| this.pick_at(e.position, cx), Self::picked)));
         let corner = if up { Anchor::BottomLeft } else { Anchor::TopLeft };
@@ -332,7 +381,18 @@ pub(super) fn follow(
 
 #[cfg(test)]
 mod tests {
-    use super::{from_number, from_rgb, number, to_rgb};
+    use super::{from_number, from_rgb, meant, number, to_rgb};
+
+    #[test]
+    fn takes_the_colour_of_thin_letters() {
+        let (paper, edge, ink) = ([255, 255, 255, 255], [160, 200, 250, 255], [20, 115, 232, 255]);
+        let column = |x: usize| [paper, paper, edge, ink, paper][x];
+        let pixels: Vec<u8> = (0..25).flat_map(|i| column(i % 5)).collect();
+        assert_eq!(meant(&pixels), Some([20, 115, 232]));
+        let photo: Vec<u8> = (0..25).flat_map(|i| [i * 10, 0, 0, 255]).collect();
+        assert_eq!(meant(&photo), Some([120, 0, 0]));
+        assert_eq!(meant(&[255; 100]), Some([255; 3]));
+    }
 
     #[test]
     fn converts_colours() {
@@ -345,6 +405,9 @@ mod tests {
             assert_eq!(from_number(&number(c)), Some(c));
         }
         assert_eq!(from_number(" fa0 "), Some([255, 170, 0]));
+        assert_eq!(from_number("31, 95, 191"), Some([31, 95, 191]));
+        assert_eq!(from_number("rgb(31 95 191)"), Some([31, 95, 191]));
+        assert_eq!((from_number("31, 95"), from_number("31, 95, 256"), from_number("1, 2, 3, 4")), (None, None, None));
         assert_eq!(from_number("#12345"), None);
         assert_eq!(from_number("+12345"), None);
     }

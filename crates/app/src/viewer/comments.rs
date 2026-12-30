@@ -7,7 +7,6 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 /// With less room, three names do not fit there.
-const ROOM: f32 = 230.0;
 /// The most characters shown of the text that something marks.
 const QUOTE: usize = 300;
 /// How high a comment in the list is, about, until it was drawn once.
@@ -266,10 +265,6 @@ impl Comments {
 
     pub(super) fn scrolled(&self) -> Scrolled {
         Scrolled::List(self.list.clone())
-    }
-
-    fn has_any(&self) -> bool {
-        self.expected || self.known.values().flatten().any(|e| has_words(&e.comment))
     }
 
     /// Follows pages to their new places.
@@ -763,15 +758,24 @@ impl Viewer {
     /// list, and has a tab while it is open.
     pub(super) fn draw_tabs(&self, t: Theme, cx: &mut Context<Self>) -> Div {
         let more = [
-            (Side::Comments, "comment", "Comments", self.comments.has_any()),
-            (Side::Attachments, "attachment", "Attachments", !self.attached.list.is_empty()),
-            (Side::Layers, "layers", "Layers", !self.layers.list.is_empty()),
+            (Side::Comments, "comment", "Comments"),
+            (Side::Attachments, "attachment", "Attachments"),
+            (Side::Layers, "layers", "Layers"),
         ];
         let side = self.side;
         let third = more.iter().find(|m| m.0 == side).copied();
-        let rest: Vec<_> = more.into_iter().filter(|m| m.3 && m.0 != side).collect();
-        // Not all names fit beside a third one. That of the one that is open always does.
-        let tight = third.is_some() && self.sidebar_shown_width() < ROOM;
+        let rest: Vec<_> = more.into_iter().filter(|m| m.0 != side).collect();
+        let tabs: Vec<_> = [(Side::Pages, "page", "Pages"), (Side::Bookmarks, "bookmark", "Bookmarks")].into_iter().chain(third).collect();
+        // Beside the edges and the button for the others.
+        let room = self.sidebar_shown_width() - 12.0 - 27.0;
+        // About how wide a tab with its name is.
+        let long = |name: &str| 18.0 + match name { "Pages" => 37.0, "Layers" => 42.0, "Attachments" => 75.0, _ => 66.0 };
+        const ICON: f32 = 22.0;
+        let names: f32 = tabs.iter().map(|m| long(m.2) + 2.0).sum();
+        let own = tabs.iter().find(|m| m.0 == side).map_or(0.0, |m| long(m.2) + 2.0);
+        // With icons and names, with names, with the name of the one that is open, or only with icons.
+        let (with_icons, with_names) = (names + ICON * tabs.len() as f32 <= room, names <= room);
+        let with_own = own + (tabs.len() - 1) as f32 * 33.0 <= room;
         let tab = |to: Side, icon: &'static str, name: &'static str| {
             let on = side == to;
             div()
@@ -785,10 +789,14 @@ impl Viewer {
                 .border_t_1()
                 .border_l_1()
                 .border_r_1()
-                .map(|d| if on { d.bg(t.panel).border_color(t.line) } else { d.border_color(transparent_black()).text_color(t.faint).hover(|s| s.bg(t.hover)) })
-                .map(|d| match tight && !on {
-                    true => d.flex_none().px(px(6.0)).tooltip(tip(name.into())).child(svg().path(icon).size(px(17.0)).text_color(t.faint)),
-                    false => d.px(px(if tight { 7.0 } else { 9.0 })).min_w_0().child(div().truncate().child(name)),
+                .map(|d| if on { d.bg(t.panel).border_color(t.line) } else { d.bg(t.panel.opacity(0.35)).border_color(t.line.opacity(0.6)).text_color(t.faint).hover(|s| s.bg(t.hover)) })
+                .flex_none()
+                .gap(px(5.0))
+                .map(|d| {
+                    let named = with_names || on && with_own;
+                    let drawn = || svg().path(icon).size(px(17.0)).flex_none().text_color(if on { t.text } else { t.faint });
+                    d.when(with_icons || !named, |d| d.child(drawn()))
+                        .map(|d| if named { d.child(div().whitespace_nowrap().child(name)) } else { d.px(px(6.0)).tooltip(tip(name.into())) })
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.side = to;
@@ -805,7 +813,7 @@ impl Viewer {
                     cx.notify();
                 }));
             let list = self.side_list.then(|| {
-                let rows = rest.into_iter().map(|(to, icon, name, _)| {
+                let rows = rest.into_iter().map(|(to, icon, name)| {
                     let row = div().id(("side", to as usize)).h(px(28.0)).px_2().flex().items_center().gap_3().rounded(px(5.0)).hover(|s| s.bg(t.hover));
                     row.child(svg().path(icon).size(px(18.0)).flex_none().text_color(t.text)).child(div().whitespace_nowrap().child(name)).on_click(cx.listener(
                         move |this, _, _, cx| {
@@ -838,9 +846,7 @@ impl Viewer {
             .bg(t.desk)
             // The one that is open covers it.
             .child(div().absolute().left_0().right_0().bottom_0().h(px(1.0)).bg(t.line))
-            .child(tab(Side::Pages, "page", "Pages"))
-            .child(tab(Side::Bookmarks, "bookmark", "Bookmarks"))
-            .children(third.map(|(to, icon, name, _)| tab(to, icon, name)))
+            .children(tabs.iter().map(|(to, icon, name)| tab(*to, icon, name)))
             .child(div().flex_1())
             .children(button)
     }

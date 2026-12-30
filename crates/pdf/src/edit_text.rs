@@ -1,6 +1,6 @@
 //! Typing in the text that is part of a page. A passage is the paragraph or line that is changed: it knows which operator draws each of its
 //! letters, lays out again only the lines that change, and writes only the operators whose letters are others or elsewhere.
-use crate::annotate::{Kind, Rgb, apply, bounds, compressed, corners, fraction};
+use crate::annotate::{Kind, Rgb, apply, bounds, compressed, corners, fraction, numbers};
 use crate::content::{Item, ItemKind, Items, refused, union, write_matrix};
 use crate::font::Font;
 use crate::interpret::{Look, Step, StepKind};
@@ -146,6 +146,20 @@ pub struct PassageRow {
     pub places: Vec<(usize, f32)>,
     pub top: f32,
     pub height: f32,
+}
+
+/// What a passage said at some time, and how it looked.
+#[derive(Clone)]
+pub struct PassageState {
+    text: String,
+    cells: Vec<Cell>,
+    last: Cell,
+}
+
+impl PassageState {
+    pub fn text(&self) -> &str {
+        &self.text
+    }
 }
 
 /// Another look for a part of a passage.
@@ -321,6 +335,27 @@ impl Document {
             return Err(say("it is an invisible text layer over a scanned image"));
         }
         Ok(None)
+    }
+
+    /// The text inside of the forms of a page, which `items` has as pictures.
+    pub fn texts_in_forms(&self, page: usize, items: &Items) -> Vec<Item> {
+        let Ok(own) = self.page(page) else { return vec![] };
+        let mut out = vec![];
+        self.texts_within(page, items, &own.resources.dict().cloned().unwrap_or_default(), 0, &mut out);
+        out
+    }
+
+    fn texts_within(&self, page: usize, items: &Items, resources: &Dict, depth: usize, out: &mut Vec<Item>) {
+        for item in items.list.iter().filter(|i| i.kind == ItemKind::Picture) {
+            let step = item.lines[0].1[0];
+            let Some(form) = self.form_at(items, step, resources) else { continue };
+            let Ok(inner) = self.items_of_form(page, items, step, &form, resources) else { continue };
+            out.extend(inner.list.iter().filter(|i| i.kind == ItemKind::Text).cloned());
+            if depth < 4 {
+                let own = self.file.get(&form.dict, "Resources").dict().cloned().unwrap_or(resources.clone());
+                self.texts_within(page, &inner, &own, depth + 1, out);
+            }
+        }
     }
 
     fn form_at(&self, items: &Items, step: usize, resources: &Dict) -> Option<Arc<Stream>> {
@@ -813,7 +848,7 @@ impl Passage {
         count != self.original.len() || self.cells[..count].iter().enumerate().any(|(i, c)| c.id != i || !c.is_plain())
     }
 
-    /// Letters that come from a similar font, as the one in the file lacks them.
+    /// Letters that look different, as the font in the file lacks them and only a similar one has them.
     pub fn borrowed(&self) -> &[char] {
         &self.borrowed
     }
@@ -828,6 +863,17 @@ impl Passage {
         self.text = self.was.clone();
         self.places = self.cells.iter().map(|c| c.x).collect();
         self.rows = self.lines.iter().map(|l| Row { cells: l.cells.clone(), y: l.y, left: l.left, right: l.right, size: l.size }).collect();
+    }
+
+    /// What it says and how that looks, to go back to.
+    pub fn state(&self) -> PassageState {
+        PassageState { text: self.text.clone(), cells: self.cells.clone(), last: self.last.clone() }
+    }
+
+    /// Goes back to a state that this passage had before.
+    pub fn restore(&mut self, state: PassageState) {
+        (self.text, self.cells, self.last) = (state.text, state.cells, state.last);
+        if self.is_changed() { self.lay_out() } else { self.show_original() }
     }
 
     /// Takes the text as it is after a change, with the cursor behind that.
@@ -990,7 +1036,7 @@ impl Passage {
                 let Some(other) = self.other(document, &look.font, &wanted, turn, c) else { break };
                 if let Some((code, wide)) = self.others[other].encode(c) {
                     let ratio = self.others[other].ratio;
-                    if own && !self.others[other].is_of_page() && !self.borrowed.contains(&c) {
+                    if own && !self.others[other].is_of_page() && !self.others[other].alike && !self.borrowed.contains(&c) {
                         self.borrowed.push(c);
                     }
                     return set(self, cell, Ink::Other(other, code), wide, ratio);
@@ -1538,6 +1584,9 @@ impl Passage {
                 dict.0.remove(key);
             }
             dict.0.insert("Resources".into(), Object::Dict(resources.into()));
+            if let Some(frame) = self.wider_frame(document, level) {
+                dict.0.insert("BBox".into(), numbers(frame));
+            }
             let copy = document.file.fresh_number();
             objects.push((copy, compressed(dict, &content)));
             resources = match depth.checked_sub(1) {
@@ -1561,6 +1610,28 @@ impl Passage {
         objects.push((number, Object::Dict(dict.into())));
         let new = document.with(objects);
         self.with_marks(new)
+    }
+
+    /// The frame of a form if the text goes past it now, which would cut it off.
+    fn wider_frame(&self, document: &Document, level: &Level) -> Option<[f32; 4]> {
+        let StepKind::Picture { ctm, .. } = level.items.steps.get(level.step)?.kind else { return None };
+        let [a, b, c, d] = document.numbers::<4>(&level.form.dict, "BBox")?;
+        let old = [a.min(c), b.min(d), a.max(c), b.max(d)];
+        let own = document.numbers::<6>(&level.form.dict, "Matrix");
+        let own = own.map_or(Transform::identity(), |m| Transform::from_row(m[0], m[1], m[2], m[3], m[4], m[5]));
+        let back = ctm.pre_concat(own).invert()?;
+        let within = |r: [f32; 4]| bounds(corners(r).map(|p| apply(back, self.to_page(p))));
+        // Only sides that the text did not reach before, as the rest was meant to be cut off.
+        let was = self.lines.iter().map(|l| [l.left, l.y - 0.85 * l.size, l.right, l.y + 0.25 * l.size]).reduce(union).map(within)?;
+        let now = self.rows.iter().map(|r| [r.left, r.y - 0.85 * r.size, r.right, r.y + 0.25 * r.size]).reduce(union).map(within)?;
+        let mut new = old;
+        for i in 0..4 {
+            let outer = if i < 2 { f32::min } else { f32::max };
+            if (outer(now[i], was[i]) - was[i]).abs() > 0.01 {
+                new[i] = outer(old[i], now[i] + if i < 2 { -1.0 } else { 1.0 });
+            }
+        }
+        (new != old && new.iter().all(|v| v.is_finite())).then_some(new)
     }
 
     fn resources_of(&self, document: &Document, depth: usize) -> Result<Dict, Error> {
@@ -1829,7 +1900,7 @@ fn short(v: f32) -> String {
 }
 
 /// The content with some of its operators replaced.
-fn splice(items: &Items, parts: BTreeMap<usize, Vec<u8>>) -> Vec<u8> {
+pub(crate) fn splice(items: &Items, parts: BTreeMap<usize, Vec<u8>>) -> Vec<u8> {
     let mut out = Vec::with_capacity(items.data.len() + 1024);
     let mut at = 0;
     for (step, part) in parts {
@@ -2024,6 +2095,11 @@ mod tests {
         // And back up again.
         let (_, text) = typed(&document, &mut passage, "a much longer paragraph", "it");
         assert!(text.contains("The first line of it that goes on below"), "{text}");
+        let (longer, before) = (passage.state(), passage.rows());
+        passage.restyle(&document, 0..3, Restyle::Bold(true));
+        passage.retype(&document, "", 0);
+        passage.restore(longer);
+        assert_eq!(passage.rows(), before);
         // Undoing it by hand leaves nothing behind.
         passage.retype(&document, "The first line of a paragraph that goes on below this and has a third line of text with some more.", 20);
         assert!(!passage.is_changed());
@@ -2052,7 +2128,7 @@ mod tests {
         let mut passage = open(&document, "abc");
         let (new, text) = typed(&document, &mut passage, "abc", "abxc");
         assert!(text.contains("abxc"), "{text}");
-        assert_eq!(passage.borrowed(), ['x']);
+        assert!(passage.borrowed().is_empty(), "the letters of Times look like the others");
         // As wide as in Times.
         let (was, now) = (place(&document, "cInside"), place(&new, "cInside"));
         assert!(near((was.0 + 5.0, was.1), now), "{was:?} {now:?}");
@@ -2068,6 +2144,25 @@ mod tests {
         let (new, text) = typed(&document, &mut passage, "Inside", "Insides");
         assert!(text.contains("Insides"), "{text}");
         assert!(near(place(&new, "Inside"), place(&document, "Inside")));
+    }
+
+    #[test]
+    fn forms_grow_with_their_text() {
+        let document = page(0);
+        let items = document.items(0).unwrap();
+        let inner = document.texts_in_forms(0, &items);
+        assert_eq!(inner.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(), ["Inside"]);
+        // Its frame ends at 200, and what is past that does not show.
+        let mut passage = open(&document, "Inside");
+        let (new, _) = typed(&document, &mut passage, "Inside", "Inside of a form goes a zebra");
+        let x = place(&new, "zebra").0;
+        assert!(x > 200.0, "{x}");
+        let ink = |d: &Document| {
+            let r = d.render_area(0, 4.0, [x as u32 * 4, 660, 80, 80]).unwrap();
+            r.rgba.chunks_exact(4).filter(|p| p[1] < 128).count()
+        };
+        assert_eq!(ink(&document), 0);
+        assert!(ink(&new) > 5);
     }
 
     #[test]

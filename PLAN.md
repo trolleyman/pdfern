@@ -20,10 +20,6 @@ has accented letters, and redaction can not make some fonts anew, mostly those t
 
 Expected, but few would leave over them:
 
-- [ ] Text boxes and the like that were added in PDFrond or another program and then saved by Acrobat can not be changed here. **Waiting for
-  a sample: ask Callum for a PDF that shows it.** Either Acrobat kept them as annotations, and PDFrond has to recognise them, or they are part
-  of the page by then. Editing the text of a page helps with that, but a box that moves as one would be better.
-
 To be tried by hand:
 
 - [ ] A tab that is dragged out of its window follows the mouse as a small picture (macOS and Windows), and other bars make room
@@ -42,6 +38,36 @@ For the next release:
 
 - [x] Bookmarks at the left edge of the pages that they lead to, with letters and lines that show their level. A setting, off at first.
   Titles only show with room beside the page, otherwise there are only lines on the page itself.
+- [x] Highlights, underlines and strikethroughs move, turn and go with what they are on: text boxes, pictures, and text within forms. With the
+  Move tool they can be moved by themselves too, and one more click on one chooses what is below.
+- [x] Text that was added with "Fill & Sign" of Acrobat can be moved, changed and deleted piece by piece. Acrobat takes it for a part of the
+  page after that, but only on pages where the tools for moving or editing were used.
+- [x] Undo and redo while typing, word by word
+- [x] Editing text of a page: a frame around it, letters past the edge of a form show, the custom colour, marks for spelling, and a note about
+  another font only if that looks different
+- [x] A click right at the start of a text box is for the cursor, not for the handle
+- [x] Spelling no longer gives up on a text with many mistakes
+- [x] Sidebar tabs show icons if there is room, or only icons if there is not. "..." always has all of the others.
+- [x] A setting for the tools: at the bottom, on the left or on the right
+- [x] Colours as `31, 95, 191` too, and taking one from the page
+- [x] The icon while the web version loads
+
+Left as it is, but open: the order of the sidebar tabs is fixed, and none can be hidden.
+
+### Plan: the bar for shapes
+
+Asked for on 30 December 2026, to be agreed on before it is built. Now there is a switch between outline and fill, a dot for the thickness, and a
+list for dashes, and it is not clear what belongs together. Proposed, after PowerPoint, which has one menu for the fill and one for the outline:
+
+- [ ] Two rows with a name in front, and no switch. "Fill" has "None" and the colours. "Outline" has "None", the colours, and the line.
+- [ ] The line is one button, which shows it as it is: its colour, thickness and dashes. The dot, the numbers with plus and minus, and the
+  list for dashes go. It opens a panel with thicknesses to choose from and a field for any other, and solid, dashed and dotted lines.
+- [ ] Lines and arrows have no fill, so only the second row. The two ends are in the same panel, each with its shapes in a row.
+- [ ] "Corners", order and delete are at the end of the first row, or of the only one, and always in the same place.
+- [ ] The tool for drawing gets the same button for its line, without dashes.
+
+To decide: whether an outline can be "None", as a shape without fill and outline can not be seen. Proposed: choosing "None" for one is not
+possible while the other has none.
 
 Decided while building v0.1.6, and open to change:
 

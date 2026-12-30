@@ -383,7 +383,7 @@ impl Viewer {
         }));
         // Above the one for recognising text.
         let above = if self.recognition.is_some() { 64.0 } else { 0.0 };
-        Some(self.progress_card(text, export.done as f32 / export.count.max(1) as f32, cancel, above, t))
+        Some(self.progress_card(text, export.done as f32 / export.count.max(1) as f32, cancel, above, t, cx))
     }
 
     pub(super) fn imaging_panel(&self, t: Theme, cx: &mut Context<Self>) -> Option<Div> {

@@ -12,6 +12,7 @@ RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+simd128" cargo build --profile "$pr
     "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/$profile/pdfrond.wasm"
 # How large the app is, for the bar that shows while it loads.
 sed "s/@SIZE@/$(($(wc -c < "$out/pdfrond_bg.wasm")))/" crates/app/index.html > "$out/index.html"
+cp crates/app/assets/app/pdfrond.svg "$out/"
 mkdir -p "$out/ocr"
 cp crates/app/assets/ocr/*.onnx crates/app/assets/ocr/README.md crates/app/assets/ocr/LICENSE-APACHE "$out/ocr/"
 mkdir -p "$out/spelling"

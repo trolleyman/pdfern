@@ -1451,7 +1451,7 @@ pub(crate) fn draw_outline(out: &mut String, path: &Option<Arc<tiny_skia::Path>>
 }
 
 impl Document {
-    fn numbers<const N: usize>(&self, dict: &Dict, key: &str) -> Option<[f32; N]> {
+    pub(crate) fn numbers<const N: usize>(&self, dict: &Dict, key: &str) -> Option<[f32; N]> {
         let v: Vec<f32> = self.file.numbers(dict.raw(key)).into_iter().map(|v| v as f32).collect();
         v.try_into().ok()
     }
@@ -3000,8 +3000,8 @@ mod tests {
             [r.rgba[i], r.rgba[i + 1], r.rgba[i + 2], r.rgba[i + 3]]
         };
         let red = [RED[0], RED[1], RED[2], 255];
-        assert_eq!([at(Show::Only(a), 50), at(Show::Only(a), 100), at(Show::Only(a), 10)], [red, [0; 4], [0; 4]]);
-        assert_eq!([at(Show::Without(a), 50), at(Show::Without(a), 100)], [[255; 4], red]);
+        assert_eq!([50, 100, 10].map(|y| at(Show::Only(vec![a]), y)), [red, [0; 4], [0; 4]]);
+        assert_eq!([50, 100].map(|y| at(Show::Without(vec![a]), y)), [[255; 4], red]);
     }
 
     #[test]

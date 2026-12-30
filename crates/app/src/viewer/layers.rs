@@ -1,5 +1,5 @@
 //! The layers of the document, in the sidebar. Showing and hiding them is about the view and what is printed, not about the file.
-use super::comments::{Side, small};
+use super::comments::small;
 use super::*;
 use pdfrond_pdf::Layer;
 
@@ -43,9 +43,6 @@ impl Viewer {
 
     fn list_layers(&mut self) {
         self.layers.list = self.document.as_ref().map(|d| d.layers()).unwrap_or_default();
-        if self.layers.list.is_empty() && self.side == Side::Layers {
-            self.side = Side::Pages;
-        }
     }
 
     fn toggle_layer(&mut self, at: usize, cx: &mut Context<Self>) {
@@ -95,6 +92,9 @@ impl Viewer {
     }
 
     pub(super) fn draw_layers(&self, t: Theme, cx: &mut Context<Self>) -> AnyElement {
+        if self.layers.list.is_empty() {
+            return div().p(px(14.0)).text_color(t.faint).child("No layers").into_any_element();
+        }
         let row = |(i, layer): (usize, &Layer)| {
             let row = div()
                 .id(("layer", i))

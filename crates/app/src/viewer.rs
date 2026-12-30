@@ -38,6 +38,7 @@ mod running;
 mod signature;
 mod tab;
 mod spelling;
+mod steps;
 mod split;
 mod stamps;
 mod word;
@@ -52,7 +53,7 @@ use crate::field::{Cut, Field, FieldEvent, Placed};
 use crate::frame;
 use crate::touch::{self, Hold};
 use crate::platform::{self, Chosen};
-use crate::settings::{Acceleration, Appearance, History, HomeEnd, PageMarks, SIDEBAR_WIDTH, SIDEBAR_WIDTHS, THUMB_COLUMNS, Settings, Sidebar, Smooth, Spelling, Zoom};
+use crate::settings::{Acceleration, Appearance, History, HomeEnd, PageMarks, SIDEBAR_WIDTH, SIDEBAR_WIDTHS, THUMB_COLUMNS, Settings, Sidebar, Smooth, Spelling, ToolsSide, Zoom};
 use crate::style::{Look, Theme, bind, boxed, icon_button, icon_button_for, options, text_button, text_cursor, tip};
 use gpui::{prelude::FluentBuilder, *};
 use pdfrond_pdf::{Bookmark, Document, Link, PageText, Target};
@@ -72,7 +73,7 @@ actions!(
     [
         Open, Print, Find, FindNext, FindPrevious, FindReplace, CopyText, SelectAll, ZoomIn, ZoomOut, ActualSize, FitWidth, FitPage, OneColumn, TwoColumns, ThreeColumns, FourColumns, NewDocument, NewWindow, Quit, ToggleSidebar,
         LineUp, LineDown, ScrollLeft, ScrollRight, PageUp, PageDown, FirstPage, LastPage, Dismiss, Close, Back, Forward, Home, End, ToPage, DeleteAnnotations, Flatten, FindAction, ShowSettings,
-        Highlight, Underline, TextBox, Markup, PastePicture, Remove, Save, SaveAs, SaveClean, SaveWord, SaveImages, SplitFile, AddAttachment, SetPassword, Compress, Undo, Redo, RotateRight, RotateLeft, Confirm,
+        Highlight, Underline, TextBox, Markup, PastePicture, Remove, Save, SaveAs, SaveClean, SaveWord, SaveImages, SplitFile, AddAttachment, SetPassword, Compress, Undo, Redo, UndoTyping, RedoTyping, RotateRight, RotateLeft, Confirm,
         ShowAbout, ShowLicences, ShowPrivacy, ShowSource, ShowDocument, RemovePersonal, Recognize, Redact, AddSignature, AddStamp, SignWithCertificate, AddPageNumbers, EditHeaderFooter, EditWatermark, CropPages, AddLink,
         Bold, Italic, EditText, Hide, HideOthers, ShowAll, Minimize, ZoomWindow, FullScreen, NewTab, NextTab, PreviousTab, ReopenTab, CloseWindow, AddTextBox
     ]
@@ -104,6 +105,7 @@ pub fn keys(cx: &App) -> Vec<KeyBinding> {
         "escape" Dismiss, "alt-left" Back, "alt-right" Forward, "secondary-z" Undo, "secondary-shift-z" Redo, "secondary-y" Redo, "enter" Confirm,
         "secondary-u" Underline, "secondary-shift-k" AddLink, "t" TextBox, "delete" Remove, "backspace" Remove,
     ]);
+    keys.extend(bind![Some("Field"), "secondary-z" UndoTyping, "secondary-shift-z" RedoTyping, "secondary-y" RedoTyping]);
     // A browser asks before it shows the clipboard, unless it does the pasting itself. See `platform::on_paste`.
     #[cfg(not(target_family = "wasm"))]
     keys.extend(bind![Some("Pages"), "secondary-v" PastePicture]);
@@ -1584,7 +1586,7 @@ impl Viewer {
             let (Job::Page(page) | Job::Thumb(page) | Job::Detail(page) | Job::Text(page)) = job;
             let edit = self.edit_of(page);
             let show = match (job, self.left_out(page)) {
-                (Job::Page(_) | Job::Detail(_), Some(id)) => pdfrond_pdf::Show::Without(id),
+                (Job::Page(_) | Job::Detail(_), Some(ids)) => pdfrond_pdf::Show::Without(ids),
                 _ => pdfrond_pdf::Show::All,
             };
             let task = cx.background_executor().spawn(async move {
@@ -1735,6 +1737,9 @@ impl Viewer {
             let grip = if (top..top + height).contains(&y) { y - top } else { height / 2.0 };
             self.drag = Some(Drag::Scrollbar(grip));
             self.drag_scrollbar(y - grip);
+            return;
+        }
+        if self.drop_at(e.position, window, cx) {
             return;
         }
         self.focus.focus(window, cx);
@@ -2641,7 +2646,7 @@ impl Viewer {
         let above = self.float.as_ref().filter(|_| self.floats_on(page)).and_then(|f| f.draw_above(zoom, pixels));
         let mut markup = self.draw_markup(page, t);
         markup.extend(self.draw_arranging(page, t));
-        markup.extend(self.draw_typing_over(page));
+        markup.extend(self.draw_typing_over(page, t));
         markup.extend(self.draw_group(page, t));
         markup.extend(self.draw_making(page, t));
         markup.extend(self.draw_redactions(page));
@@ -3212,8 +3217,8 @@ impl Viewer {
         };
         let now = Settings::of(cx).clone();
         let spelling = change.clone();
-        let (appearance, zoom, sidebar, page_marks, history, home_end, smooth, acceleration) =
-            (change.clone(), change.clone(), change.clone(), change.clone(), change.clone(), change.clone(), change.clone(), change);
+        let (appearance, zoom, sidebar, tools_side, page_marks, history, home_end, smooth, acceleration) =
+            (change.clone(), change.clone(), change.clone(), change.clone(), change.clone(), change.clone(), change.clone(), change.clone(), change);
         let panel = div()
             .id("settings-panel")
             .w(px(440.0))
@@ -3242,6 +3247,7 @@ impl Viewer {
             .child(row("Appearance", options(Appearance::ALL, now.appearance, t, move |v, _, cx| appearance(cx, &|s| s.appearance = v))))
             .child(row("Zoom on opening", options(Zoom::ALL, now.zoom, t, move |v, _, cx| zoom(cx, &|s| s.zoom = v))))
             .child(row("Sidebar at start", options(Sidebar::ALL, now.sidebar, t, move |v, _, cx| sidebar(cx, &|s| s.sidebar = v))))
+            .child(row("Toolbar position", options(ToolsSide::ALL, now.tools_side, t, move |v, _, cx| tools_side(cx, &|s| s.tools_side = v))))
             // In the order of the rows around it, though it is hidden at first.
             .child(row("Bookmarks on pages", options(&[(PageMarks::Shown, "Shown"), (PageMarks::Hidden, "Hidden")], now.page_marks, t, move |v, _, cx| page_marks(cx, &|s| s.page_marks = v))))
             .child(row("Back/forward buttons", options(History::ALL, now.history, t, move |v, _, cx| history(cx, &|s| s.history = v))))
@@ -3273,9 +3279,11 @@ impl Viewer {
 
     /// Dims the pages behind a panel. Below the toolbar, so that the window can still be moved and closed.
     /// How far above the bottom right corner messages are, and how wide they can be: beside the tools if there is room, and else above.
-    fn corner_place(&self) -> (f32, f32) {
+    fn corner_place(&self, cx: &App) -> (f32, f32) {
+        let beside = Settings::of(cx).tools_side != ToolsSide::Bottom;
         // What belongs to a tool can be wider than the bar with all of them.
         let bars = match self.markup.tool {
+            None if beside => 0.0,
             None => TOOLS.min(self.view.0),
             Some(_) if self.has_field_bar() => 620.0,
             Some(_) => TOOLS.min(self.view.0),
@@ -3284,7 +3292,7 @@ impl Viewer {
         match () {
             _ if !self.markup.open => (20.0, 560.0),
             _ if room >= 240.0 => (20.0, room.min(560.0)),
-            _ if self.markup.tool.is_none() => (68.0, 560.0),
+            _ if self.markup.tool.is_none() => (if beside { 20.0 } else { 68.0 }, 560.0),
             _ if self.has_field_bar() => (212.0, 560.0),
             _ => (118.0, 560.0),
         }
@@ -3591,7 +3599,8 @@ impl Render for Viewer {
         };
         // In the middle of the pages, like the tools.
         let beside = self.sidebar_width();
-        let (up, widest) = self.corner_place();
+        let (up, widest) = self.corner_place(cx);
+        let clear = if self.markup.open && Settings::of(cx).tools_side == ToolsSide::Right { 58.0 } else { 0.0 };
         // Above what tells how far work in the background is.
         let up = up + 64.0 * [self.recognition.is_some(), self.exporting.is_some()].iter().filter(|b| **b).count() as f32;
         let message = self.move_toast(window).map(|(m, there)| {
@@ -3602,7 +3611,7 @@ impl Render for Viewer {
                 .left(px(beside))
                 .right_0()
                 .pl_2()
-                .pr(px(if self.is_small() { 8.0 } else { 20.0 }))
+                .pr(px(if self.is_small() { 8.0 } else { 20.0 } + clear))
                 .flex()
                 .justify_end()
                 .child(
@@ -3691,6 +3700,8 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save(false, None, window, cx)))
             .on_action(cx.listener(|this, _: &SaveAs, window, cx| this.save(true, None, window, cx)))
             .on_action(cx.listener(|this, _: &Undo, _, cx| this.undo(cx)))
+            .on_action(cx.listener(|this, _: &UndoTyping, _, cx| if this.is_typing_on_page() { this.undo(cx) }))
+            .on_action(cx.listener(|this, _: &RedoTyping, _, cx| if this.is_typing_on_page() { this.redo(cx) }))
             .on_action(cx.listener(|this, _: &Redo, _, cx| this.redo(cx)))
             .on_action(cx.listener(|this, _: &Markup, _, cx| this.toggle_markup(cx)))
             .on_action(cx.listener(|this, _: &Highlight, _, cx| this.pick(Some(markup::Tool::Mark(pdfrond_pdf::Mark::Highlight)), cx)))

@@ -1,7 +1,7 @@
 //! Several things that are chosen at once: with a rectangle, or one by one with Shift.
 use super::markup::{Spot, Tool, line_box};
 use super::*;
-use pdfrond_pdf::{Annotation, Change, Kind, Rework, Rgb};
+use pdfrond_pdf::{Annotation, Change, Kind, Rework, Rgb, Shape};
 
 #[derive(Default)]
 pub(super) struct Group {
@@ -54,13 +54,40 @@ impl Group {
     }
 }
 
-/// The marks that belong to a text, all of whose parts are on it.
+/// Whether most of a mark is on something. The rest can be on what is beside it.
+fn is_mostly(a: &Annotation, on: impl Fn(Spot) -> bool) -> bool {
+    let parts = a.parts.iter().filter(|p| on(((p[0] + p[2]) / 2.0, (p[1] + p[3]) / 2.0))).count();
+    matches!(a.kind, Kind::Mark(_)) && !a.locked && parts * 2 > a.parts.len()
+}
+
+/// The marks on a text box or picture that was added. They come after it, as it was there first.
+pub(super) fn marks_over(all: &[Annotation], a: &Annotation) -> Vec<usize> {
+    if !matches!(a.kind, Kind::Text | Kind::Picture | Kind::Other) {
+        return vec![];
+    }
+    all.iter().filter(|m| m.id > a.id && is_mostly(m, |p| a.shape.contains(p))).map(|m| m.id).collect()
+}
+
+/// Takes marks along as what they are on goes from one shape to another.
+pub(super) fn carry_marks(document: Document, page: usize, marks: &[usize], from: &Shape, to: &Shape) -> Result<Document, pdfrond_pdf::Error> {
+    if marks.is_empty() || from == to {
+        return Ok(document);
+    }
+    if (from.angle, from.size) == (to.angle, to.size) {
+        return move_marks(document, page, marks, (to.center.0 - from.center.0, to.center.1 - from.center.1));
+    }
+    document.turn_marks(page, marks, from, to)
+}
+
+/// Where the text of a box was drawn, once that has another shape: its lines keep their size, and start at the top left.
+pub(super) fn text_place(from: &Shape, to: &Shape) -> Shape {
+    let center = to.to_page(((from.size.0 - to.size.0) / 2.0, (from.size.1 - to.size.1) / 2.0));
+    Shape { center, size: from.size, ..*to }
+}
+
+/// The marks that belong to a text, most of whose parts are on it.
 pub(super) fn marks_on(document: &Document, page: usize, rects: &[[f32; 4]]) -> Vec<usize> {
-    let on = |part: &[f32; 4]| {
-        let middle = ((part[0] + part[2]) / 2.0, (part[1] + part[3]) / 2.0);
-        rects.iter().any(|r| inside(*r, middle))
-    };
-    let belongs = |a: &Annotation| matches!(a.kind, Kind::Mark(_)) && !a.locked && !a.parts.is_empty() && a.parts.iter().all(on);
+    let belongs = |a: &Annotation| is_mostly(a, |p| rects.iter().any(|r| inside(*r, p)));
     document.annotations(page).into_iter().filter(belongs).map(|a| a.id).collect()
 }
 
@@ -153,6 +180,11 @@ impl Viewer {
     fn moved_group(&mut self, base: &Document, by: Spot) -> Result<Document, pdfrond_pdf::Error> {
         let mut new: Option<Document> = None;
         let mut along = self.group.marks.clone();
+        for (page, id) in self.group.marks.clone() {
+            let all = base.annotations(page);
+            let over = all.iter().find(|a| a.id == id).map(|a| marks_over(&all, a)).unwrap_or_default();
+            along.extend(over.into_iter().map(|id| (page, id)));
+        }
         for part in self.group.items.clone() {
             let Some(items) = self.items(part.page) else { continue };
             let marks = marks_on(base, part.page, &part.rects);

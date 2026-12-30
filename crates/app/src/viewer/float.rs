@@ -30,6 +30,8 @@ pub(super) struct Float {
     /// Whether an edge of the page cuts it off.
     cut: bool,
     shown: Annotation,
+    /// The marks on it, which come along.
+    along: Vec<usize>,
     version: Arc<Document>,
     /// What lies above it on the page, and the part that this covers. Otherwise it would hide that while it floats.
     above: Option<(Arc<RenderImage>, [u32; 4])>,
@@ -95,9 +97,10 @@ pub(super) fn area_of(rect: [f32; 4], page: (f32, f32), scale: f32) -> ([u32; 4]
 }
 
 impl Viewer {
-    /// The one that a page has to leave out.
-    pub(super) fn left_out(&self, page: usize) -> Option<usize> {
-        self.float.as_ref().filter(|f| f.page == page)?.id
+    /// What a page has to leave out.
+    pub(super) fn left_out(&self, page: usize) -> Option<Vec<usize>> {
+        let float = self.float.as_ref().filter(|f| f.page == page)?;
+        Some(float.id.into_iter().chain(float.along.iter().copied()).collect())
     }
 
     pub(super) fn floats_on(&self, page: usize) -> bool {
@@ -166,7 +169,14 @@ impl Viewer {
                 return;
             }
         }
-        let (area, cut) = area_of(now.rect, version.page_size(page), scale);
+        let all = version.annotations(page);
+        // Drawn together, as the colour of a mark goes behind the letters below it.
+        let along = if id.is_some() { group::marks_over(&all, &now) } else { vec![] };
+        let changed = !begins && self.float.as_ref().is_some_and(|f| f.along != along);
+        let together = all.iter().filter(|a| along.contains(&a.id)).map(|a| a.rect);
+        let outer = together.fold(now.rect, |a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]);
+        let (area, cut) = area_of(outer, version.page_size(page), scale);
+        let ids: Vec<usize> = [now.id].into_iter().chain(along.iter().copied()).collect();
         let draw = |area: [u32; 4], show: Show| {
             if area[2] == 0 || area[3] == 0 {
                 return None;
@@ -176,23 +186,25 @@ impl Viewer {
             r.rgba.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
             Some(Arc::new(RenderImage::new([image::Frame::new(image::RgbaImage::from_raw(r.width, r.height, r.rgba)?)])))
         };
-        let image = if self.markup.is_blank() { None } else { draw(area, Show::Only(now.id)) };
+        let image = if self.markup.is_blank() { None } else { draw(area, Show::Only(ids.clone())) };
         // The same as before, unless it is for something else or for another zoom.
         let above = match self.float.as_mut().filter(|f| (f.page, f.id, f.scale) == (page, id, scale)) {
-            Some(old) => old.above.take(),
-            None => {
-                let rects = version.annotations(page).into_iter().filter(|a| a.id > now.id).map(|a| a.rect);
+            Some(old) if old.along == along => old.above.take(),
+            _ => {
+                let rects = all.iter().filter(|a| a.id > now.id && !along.contains(&a.id)).map(|a| a.rect);
                 let all = rects.reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]);
                 let area = all.map(|r| area_of(r, version.page_size(page), scale).0);
                 let area = area.filter(|a| (a[2] as f32 * a[3] as f32) < LARGEST);
-                area.and_then(|area| Some((draw(area, Show::Above(now.id))?, area)))
+                area.and_then(|area| Some((draw(area, Show::Above(ids.clone()))?, area)))
             }
         };
-        let new = Float { page, id, image, area, scale, by: (0.0, 0.0), grown: (1.0, 1.0), wanted: None, cut, shown: now, version, above };
+        let new = Float { page, id, image, area, scale, by: (0.0, 0.0), grown: (1.0, 1.0), wanted: None, cut, shown: now, along, version, above };
         let old = self.float.replace(new);
         self.retired.extend(old.into_iter().flat_map(Float::into_images));
         if begins && id.is_some() {
             self.drop_kept_float(page, id);
+            self.redraw_page(page);
+        } else if changed {
             self.redraw_page(page);
         }
     }

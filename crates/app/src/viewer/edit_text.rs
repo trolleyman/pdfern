@@ -1,16 +1,15 @@
 //! Typing in the text that is part of a page, with the tool for that or a double click with the Move tool. A hidden field takes the keys, and the passage lays out the text.
 //! While somebody types, the app draws that part of the page itself, so that the letters and the cursor are always in the same frame.
 use super::markup::{Kept, Spot, Tool, lines};
+use super::steps::{Did, Steps};
 use super::*;
 use crate::field::Placed;
-use pdfrond_pdf::{Items, Kind, Looks, Passage, Restyle, Rgb};
+use pdfrond_pdf::{Items, Kind, Looks, Passage, PassageState, Restyle, Rgb};
 use std::ops::Range;
 use std::time::Duration;
 
 /// Pages that take longer than this are drawn in the background, as elsewhere.
 const SLOW: Duration = Duration::from_millis(80);
-/// Black, red, orange, green, blue, purple and white.
-const COLORS: [Rgb; 7] = [[26, 26, 26], [211, 48, 47], [232, 116, 20], [46, 125, 79], [31, 95, 191], [122, 63, 160], [255, 255, 255]];
 
 /// Text of a page that is being typed in.
 pub(super) struct TextEdit {
@@ -31,7 +30,12 @@ pub(super) struct TextEdit {
     /// Where the cursor and what is selected are, as corners in points on the page, and the colour of the letters there.
     cursor: Option<[Spot; 2]>,
     selected: Vec<[Spot; 4]>,
+    /// Words that may be wrong, in the same way.
+    wrong: Vec<[Spot; 4]>,
     ink: Rgb,
+    /// How it was after the last change, with what was selected in the last frame.
+    known: (PassageState, Range<usize>),
+    steps: Steps<(PassageState, Range<usize>)>,
 }
 
 /// Where to go on typing after saving.
@@ -89,6 +93,7 @@ impl Viewer {
             Ok(Some(passage)) => {
                 let field = self.text_field(window, cx);
                 let text = passage.text().to_string();
+                let known = (passage.state(), text.len()..text.len());
                 let edit = TextEdit {
                     page,
                     passage,
@@ -101,7 +106,10 @@ impl Viewer {
                     note: None,
                     cursor: None,
                     selected: vec![],
+                    wrong: vec![],
                     ink: [0; 3],
+                    known,
+                    steps: Steps::default(),
                 };
                 self.typed.now = Some(edit);
                 self.arrange_release();
@@ -240,6 +248,9 @@ impl Viewer {
         match event {
             FieldEvent::Changed => {
                 let (text, cursor) = (field.read(cx).text().to_string(), field.read(cx).selection().end);
+                if edit.passage.text() == text {
+                    return;
+                }
                 edit.passage.retype(&edit.base, &text, cursor);
                 self.show_typed(cx);
             }
@@ -253,6 +264,38 @@ impl Viewer {
 
     /// Shows a version of the document with the text as it is now.
     fn show_typed(&mut self, cx: &mut Context<Self>) {
+        let held = self.is_dragging_color();
+        let Some(edit) = &mut self.typed.now else { return };
+        let state = (edit.passage.state(), self.typed.field.as_ref().map_or(0..0, |(f, _)| f.read(cx).selection()));
+        let did = Did::between(edit.known.0.text(), state.0.text(), held);
+        let before = std::mem::replace(&mut edit.known, state);
+        edit.steps.note(before, did, Instant::now());
+        self.show_text(cx);
+    }
+
+    /// Whether there is a step of the typing to go back to, or forward.
+    pub(super) fn can_step_text(&self, redo: bool) -> bool {
+        self.typed.now.as_ref().is_some_and(|t| t.steps.has(redo))
+    }
+
+    pub(super) fn step_text(&mut self, redo: bool, cx: &mut Context<Self>) -> bool {
+        let Some(edit) = &mut self.typed.now else { return false };
+        let Some((state, selection)) = edit.steps.go(redo, edit.known.clone()) else { return false };
+        edit.known = (state.clone(), selection.clone());
+        edit.passage.restore(state);
+        let text = edit.passage.text().to_string();
+        if let Some((field, _)) = &self.typed.field {
+            field.clone().update(cx, |f, cx| {
+                f.set_text(text, cx);
+                f.select(selection, cx);
+            });
+        }
+        self.show_text(cx);
+        true
+    }
+
+    /// Shows a version with the text as it is.
+    fn show_text(&mut self, cx: &mut Context<Self>) {
         let Some(edit) = &mut self.typed.now else { return };
         let made = edit.passage.written(&edit.base);
         let borrowed = !edit.passage.borrowed().is_empty() && !std::mem::replace(&mut edit.told.0, true);
@@ -276,6 +319,9 @@ impl Viewer {
 
     /// Ends the editing, as one step to undo.
     pub(super) fn finish_text(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.typed.now.is_some() {
+            self.close_picker(cx);
+        }
         let Some(mut edit) = self.typed.now.take() else { return false };
         self.drag = None;
         // It was about the typing.
@@ -341,6 +387,17 @@ impl Viewer {
         }
     }
 
+    /// What takes the keys while text of a page is being edited.
+    pub(super) fn typed_field(&self) -> Option<&Entity<Field>> {
+        self.typed.now.as_ref()?;
+        self.typed.field.as_ref().map(|f| &f.0)
+    }
+
+    /// Where the mouse is in that text, from its top left in window pixels, if it is there.
+    pub(super) fn mouse_in_typed(&self) -> Option<Point<Pixels>> {
+        self.mouse_over_text().filter(|m| m.1).map(|m| m.0)
+    }
+
     pub(super) fn focus_text(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some((field, _)) = self.typed.field.as_ref().filter(|_| self.typed.now.is_some()) else { return false };
         field.focus_handle(cx).focus(window, cx);
@@ -360,6 +417,17 @@ impl Viewer {
             self.show_typed(cx);
         }
         true
+    }
+
+    /// The colour of what is selected in it, if text of a page is being edited.
+    pub(super) fn text_color(&mut self, cx: &App) -> Option<Rgb> {
+        let part = self.selection_in_text(cx);
+        let edit = self.typed.now.as_mut()?;
+        Some(edit.passage.looks(&edit.base, part)?.color.unwrap_or_default())
+    }
+
+    pub(super) fn color_text(&mut self, c: Rgb, cx: &mut Context<Self>) -> bool {
+        self.restyle_text(|_| Restyle::Color(c), cx)
     }
 
     /// The keys for bold and italic.
@@ -395,10 +463,11 @@ impl Viewer {
         if to.1 < 0.0 || from.1 > self.view.1 || from.0 > to.0 {
             return None;
         }
-        const WIDE: f32 = 350.0;
+        const WIDE: f32 = 385.0;
         let left = ((from.0 + to.0 - WIDE) / 2.0).min(self.view.0 - SCROLLBAR - 8.0 - WIDE).max(8.0);
         // Above it, where it is not in the way of reading on, or else below.
-        let top = if from.1 > 58.0 { from.1 - 52.0 } else { to.1 + 12.0 };
+        let above = from.1 > 58.0;
+        let top = if above { from.1 - 52.0 } else { to.1 + 12.0 };
         let button = |id: &'static str, label: &'static str, tip: &'static str, on: bool| {
             div()
                 .id(id)
@@ -411,21 +480,9 @@ impl Viewer {
                 .child(label)
                 .tooltip(crate::style::tip(tip.into()))
         };
+        let colors = self.colors(markup::STRONG, Some(now.color.unwrap_or_default()), true, above, t, cx);
         let step = |by: f32| cx.listener(move |this, _: &ClickEvent, _, cx| this.step_text_size(by, cx));
         let size = format!("{}", (now.size * 10.0).round() / 10.0);
-        let colors = COLORS.into_iter().enumerate().map(|(i, c)| {
-            div()
-                .id(("text-color", i))
-                .size(px(20.0))
-                .rounded_full()
-                .border_2()
-                .border_color(if Some(c) == now.color { t.accent } else { gpui::transparent_black() })
-                .p(px(2.0))
-                .child(div().size_full().rounded_full().bg(markup::color(c)).when(c == [255; 3], |d| d.border_1().border_color(t.line)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.restyle_text(|_| Restyle::Color(c), cx);
-                }))
-        });
         let line = || div().w(px(1.0)).h(px(18.0)).mx(px(3.0)).bg(t.line);
         let card = div().id("text-card").absolute().left(px(left)).top(px(top)).p(px(4.0)).flex().items_center().gap(px(2.0));
         let card = card.rounded(px(10.0)).bg(t.panel).border_1().border_color(t.line).shadow_lg().occlude();
@@ -459,7 +516,7 @@ impl Viewer {
                     .child(icon_button("plus", "Larger text", Look::Normal, t).on_click(step(1.0))),
             )
             .child(line())
-            .child(div().flex().items_center().gap(px(5.0)).px(px(4.0)).children(colors)),
+            .child(colors),
         )
     }
 
@@ -517,22 +574,39 @@ impl Viewer {
         let selection = self.selection_in_text(cx);
         let Some((field, _)) = &self.typed.field else { return };
         let (cursor, selected) = field.read(cx).marks();
+        let (wrong, _) = self.wrong_words(cx);
         let zoom = self.zoom;
         let Some(edit) = &mut self.typed.now else { return };
+        edit.known.1 = selection.clone();
         edit.ink = edit.passage.looks(&edit.base, selection).and_then(|l| l.color).unwrap_or_default();
         let first = edit.passage.rows().first().map_or(0.0, |r| r.top);
         let at = |p: Point<Pixels>| edit.passage.to_page((f32::from(p.x) / zoom, f32::from(p.y) / zoom + first));
-        edit.selected = selected.iter().map(|b| [b.origin, b.top_right(), b.bottom_right(), b.bottom_left()].map(at)).collect();
+        let corners = |b: &Bounds<Pixels>| [b.origin, b.top_right(), b.bottom_right(), b.bottom_left()].map(at);
+        edit.selected = selected.iter().map(corners).collect();
+        edit.wrong = wrong.iter().map(corners).collect();
         edit.cursor = cursor.map(|c| [at(c.origin), at(c.bottom_left())]);
     }
 
     /// The text being edited, with the cursor or what is selected.
-    pub(super) fn draw_typing_over(&self, page: usize) -> Vec<AnyElement> {
+    pub(super) fn draw_typing_over(&self, page: usize, t: Theme) -> Vec<AnyElement> {
         let Some(edit) = self.typed.now.as_ref().filter(|t| t.page == page) else { return vec![] };
         let zoom = self.zoom;
         let at = move |p: Spot| (p.0 * zoom, p.1 * zoom);
         let picture = edit.picture.as_ref();
         let mut out: Vec<AnyElement> = picture.map(|(image, area, scale)| self.draw_part(image, *area, *scale)).into_iter().collect();
+        // What belongs to the text, so that it is clear where it is and that it is being changed.
+        let rows = edit.passage.rows();
+        let sides = rows.iter().flat_map(|r| r.places.iter().map(|p| p.1)).fold((f32::MAX, f32::MIN), |s, x| (s.0.min(x), s.1.max(x)));
+        if let (Some(first), Some(last)) = (rows.first(), rows.last()) {
+            let more = 5.0 / zoom;
+            let (l, top, r, b) = (sides.0 - more, first.top - more, sides.1 + more, last.top + last.height + more);
+            let frame = [(l, top), (r, top), (r, b), (l, b), (l, top)].map(|p| at(edit.passage.to_page(p)));
+            out.push(lines(move |to| vec![frame.map(to).to_vec()], 1.0, t.accent));
+        }
+        if !edit.wrong.is_empty() {
+            let waves: Vec<Vec<Spot>> = edit.wrong.iter().map(|c| super::spelling::wave_between(c.map(at))).collect();
+            out.push(lines(move |to| waves.iter().map(|w| w.iter().map(|p| to(*p)).collect()).collect(), 1.0, super::spelling::WAVE.into()));
+        }
         out.push(markup::areas(edit.selected.iter().map(|s| s.map(at)).collect(), rgba(0x2a7fff50).into()));
         out.extend(edit.cursor.map(|c| lines(move |to| vec![c.map(|p| to(at(p))).to_vec()], 1.5, markup::color(edit.ink))));
         out

@@ -36,6 +36,8 @@ fn noun(kind: ItemKind) -> &'static str {
 pub(super) struct Arrange {
     /// What is on pages, for the version of the document that changes start from.
     items: HashMap<usize, Option<Arc<Items>>>,
+    /// The text inside of the forms of those pages.
+    inner: HashMap<usize, Arc<Vec<pdfrond_pdf::Item>>>,
     chosen: Option<Chosen>,
     action: Option<Action>,
     /// Where it is while it is being dragged.
@@ -48,6 +50,7 @@ impl Arrange {
     /// The pages changed, so everything is looked up again.
     pub(super) fn forget(&mut self) {
         self.items.clear();
+        self.inner.clear();
     }
 
     pub(super) fn leave(&mut self) {
@@ -99,7 +102,14 @@ impl Viewer {
     }
 
     pub(super) fn items(&mut self, page: usize) -> Option<Arc<Items>> {
-        let document = self.base()?;
+        let mut document = self.base()?;
+        if !self.arrange.items.contains_key(&page) && !self.is_changing()
+            && let Some(apart) = document.fill_sign_apart(page)
+        {
+            // It looks the same, so it is no change that somebody made.
+            document = Arc::new(apart);
+            self.take_same(document.clone());
+        }
         self.arrange.items.entry(page).or_insert_with(|| document.items(page).ok().map(Arc::new)).clone()
     }
 
@@ -170,21 +180,51 @@ impl Viewer {
             _ => "move",
         };
         let what = format!("{verb} {}", noun(chosen.kind));
-        let moved = base.rework(chosen.page, &items, &chosen.steps, &change).and_then(|new| match change {
-            // Its highlights and the like would mark the wrong words otherwise.
-            Rework::Move(x, y) if chosen.kind == ItemKind::Text => {
-                group::move_marks(new, chosen.page, &group::marks_on(&base, chosen.page, &[chosen.rect]), (x, y))
-            }
-            Rework::Shape(from, to) if chosen.kind == ItemKind::Text => {
-                let marks = group::marks_on(&base, chosen.page, &[chosen.rect]);
-                if marks.is_empty() { Ok(new) } else { new.turn_marks(chosen.page, &marks, &from, &to) }
-            }
-            _ => Ok(new),
-        });
+        // Its highlights and the like would mark the wrong words otherwise.
+        let marks = self.marks_with(&base, &chosen);
+        let moved = base.rework(chosen.page, &items, &chosen.steps, &change).and_then(|made| group::carry_marks(made, chosen.page, &marks, &old, &new));
         match moved {
             Ok(new) => self.preview(new, what, cx),
             Err(e) => self.say(format!("Could not move this: {}", e.0), cx),
         }
+    }
+
+    /// The marks on something of the page. What a form draws is one picture with it, and may well be text.
+    fn marks_with(&mut self, base: &Document, chosen: &Chosen) -> Vec<usize> {
+        if chosen.kind == ItemKind::Shape {
+            return vec![];
+        }
+        let mut marks = group::marks_on(base, chosen.page, &[chosen.rect]);
+        if chosen.kind == ItemKind::Picture && !marks.is_empty() {
+            // Those on text that is only in front of it stay with that.
+            let items = self.items(chosen.page);
+            let texts: Vec<_> = items.iter().flat_map(|i| &i.list).filter(|i| i.kind == ItemKind::Text).map(|i| i.rect).collect();
+            let others = group::marks_on(base, chosen.page, &texts);
+            marks.retain(|m| !others.contains(m));
+        }
+        marks
+    }
+
+    /// Whether what is chosen is at a point.
+    pub(super) fn arrange_holds(&self, page: usize, at: Spot) -> bool {
+        self.arrange.chosen.as_ref().is_some_and(|c| c.page == page && holds(c.rect, at))
+    }
+
+    /// Chooses what is part of the page at a point.
+    pub(super) fn arrange_choose(&mut self, page: usize, at: Spot) {
+        self.arrange.chosen = self.item_at(page, at);
+    }
+
+    /// The text inside of the forms of a page.
+    fn texts_in_forms(&mut self, page: usize) -> Arc<Vec<pdfrond_pdf::Item>> {
+        if let Some(known) = self.arrange.inner.get(&page) {
+            return known.clone();
+        }
+        let found = match (self.base(), self.items(page)) {
+            (Some(document), Some(items)) => document.texts_in_forms(page, &items),
+            _ => vec![],
+        };
+        self.arrange.inner.entry(page).or_insert(Arc::new(found)).clone()
     }
 
     /// Takes what is dragged to another page if the mouse is on one. Whether it is on another page now.
@@ -204,8 +244,8 @@ impl Viewer {
         let by = (center.0 - old.0, center.1 - old.1);
         let (Some(base), Some(items), Some(there)) = (self.base(), self.items(chosen.page), self.items(page)) else { return true };
         let what = format!("move {}", noun(chosen.kind));
+        let mut marks = self.marks_with(&base, chosen);
         let moved = base.transfer_items(chosen.page, &items, &chosen.steps, page, &there, by).and_then(|new| {
-            let mut marks = if chosen.kind == ItemKind::Text { group::marks_on(&base, chosen.page, &[chosen.rect]) } else { vec![] };
             // From the last one, as those after one that goes get other numbers.
             marks.sort_by(|a, b| b.cmp(a));
             let all = base.annotations(chosen.page);
@@ -257,8 +297,8 @@ impl Viewer {
         let Some(chosen) = self.arrange.chosen.take() else { return false };
         let (Some(base), Some(items)) = (self.base(), self.items(chosen.page)) else { return true };
         let what = format!("delete {}", noun(chosen.kind));
+        let marks = self.marks_with(&base, &chosen);
         let removed = base.rework(chosen.page, &items, &chosen.steps, &Rework::Remove).and_then(|new| {
-            let marks = if chosen.kind == ItemKind::Text { group::marks_on(&base, chosen.page, &[chosen.rect]) } else { vec![] };
             if marks.is_empty() { Ok(new) } else { new.remove_several(chosen.page, &marks) }
         });
         match removed {
@@ -297,7 +337,8 @@ impl Viewer {
     /// Which way the text at a point of a page runs, if there is some.
     pub(super) fn text_angle_at(&mut self, page: usize, at: Spot) -> Option<f32> {
         let items = self.items(page)?;
-        items.list.iter().find(|i| i.kind == ItemKind::Text && i.is_at(at, 1.0)).map(|i| i.angle)
+        let own = items.list.iter().find(|i| i.kind == ItemKind::Text && i.is_at(at, 1.0)).map(|i| i.angle);
+        own.or_else(|| self.texts_in_forms(page).iter().find(|i| i.is_at(at, 1.0)).map(|i| i.angle))
     }
 
     pub(super) fn arrange_cursor(&mut self) -> CursorStyle {
@@ -320,8 +361,17 @@ impl Viewer {
         let mut out = vec![];
         if self.arrange.action.is_none() {
             let (on, x, y) = self.point_on_page(self.mouse);
-            let hover = if on == page { self.item_at(page, (x, y)) } else { None };
-            let hover = hover.filter(|h| self.is_arranging() || h.kind == ItemKind::Text);
+            // A press on a mark is for that.
+            let marked = self.is_arranging() && self.mark_at(page, (x, y));
+            let hover = if on == page && !marked { self.item_at(page, (x, y)) } else { None };
+            let hover = hover.and_then(|h| {
+                if self.is_arranging() || h.kind == ItemKind::Text {
+                    return Some(h);
+                }
+                let inner = self.texts_in_forms(page);
+                let text = inner.iter().find(|i| i.is_at((x, y), 1.0))?;
+                Some(Chosen { page, kind: ItemKind::Text, rect: text.rect, shape: text.shape, steps: vec![] })
+            });
             if let Some(hover) = hover.filter(|h| self.arrange.chosen.as_ref().is_none_or(|c| middle(c.rect) != middle(h.rect))) {
                 let zoom = self.zoom;
                 let corners = hover.shape.corners().map(|p| (p.0 * zoom, p.1 * zoom));

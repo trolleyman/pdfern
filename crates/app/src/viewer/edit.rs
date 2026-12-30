@@ -93,16 +93,18 @@ impl Viewer {
     }
 
     pub(super) fn can_undo(&self) -> bool {
-        !self.versions.undo.is_empty()
+        self.can_step(false) || !self.versions.undo.is_empty()
     }
 
     pub(super) fn can_redo(&self) -> bool {
-        !self.versions.redo.is_empty()
+        self.can_step(true) || !self.versions.redo.is_empty()
     }
 
     /// What undoing takes back, and what redoing does again. Empty if there is nothing or it has no name.
     pub(super) fn steps(&self) -> [SharedString; 2] {
-        [&self.versions.undo, &self.versions.redo].map(|v| v.last().map(|s| s.1.clone()).unwrap_or_default())
+        [(&self.versions.undo, false), (&self.versions.redo, true)].map(|(steps, redo)| {
+            if self.can_step(redo) { "typing".into() } else { steps.last().map(|s| s.1.clone()).unwrap_or_default() }
+        })
     }
 
     pub(super) fn undo_count(&self) -> usize {
@@ -135,6 +137,14 @@ impl Viewer {
         let old = self.show_version(new.into(), false, cx);
         self.versions.undo.extend(before.or(old).map(|d| (d, what.into())));
         self.versions.redo.clear();
+    }
+
+    /// Uses another version in place of the one that is shown, which looks and reads the same.
+    pub(super) fn take_same(&mut self, new: Arc<Document>) {
+        let Some(old) = self.document.replace(new.clone()) else { return };
+        if self.versions.saved.as_ref().is_some_and(|s| Arc::ptr_eq(s, &old)) {
+            self.versions.saved = Some(new);
+        }
     }
 
     /// Shows a change that is still going on.
@@ -213,6 +223,9 @@ impl Viewer {
         if self.signing.is_some() {
             return self.undo_stroke(cx);
         }
+        if self.step_typing(false, cx) {
+            return;
+        }
         if self.leave_beside(cx) {
             return;
         }
@@ -224,7 +237,7 @@ impl Viewer {
     }
 
     pub(super) fn redo(&mut self, cx: &mut Context<Self>) {
-        if self.signing.is_some() {
+        if self.signing.is_some() || self.step_typing(true, cx) {
             return;
         }
         self.finish_markup(cx);

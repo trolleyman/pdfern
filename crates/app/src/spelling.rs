@@ -296,7 +296,15 @@ mod hunspell {
     use std::ops::Range;
     use unicode_segmentation::UnicodeSegmentation;
 
-    /// The words that may be wrong. If most of them are, the text is in another language, and none are. Addresses, numbers and abbreviations in capitals are not looked at.
+    /// Small words that nearly every text has in one of the languages that are written the most with Latin letters.
+    const SMALL: [&str; 72] = [
+        "der", "die", "das", "und", "ist", "nicht", "ein", "eine", "mit", "auf", "le", "la", "les", "et", "des", "une", "est", "que", "qui", "dans",
+        "pour", "el", "los", "las", "del", "por", "con", "para", "una", "es", "il", "di", "che", "non", "per", "sono", "della", "gli", "het", "een",
+        "van", "dit", "niet", "zijn", "voor", "dat", "os", "em", "um", "uma", "não", "com", "och", "att", "det", "som", "är", "på", "af", "og",
+        "ikke", "til", "jest", "nie", "się", "że", "ve", "bir", "bu", "ja", "ei", "on",
+    ];
+
+    /// The words that may be wrong. A text in another language has none. Addresses, numbers and abbreviations in capitals are not looked at.
     pub fn check(dictionary: &Dictionary, text: &str) -> Vec<Range<usize>> {
         let mut found = vec![];
         let (mut at, mut words) = (0, 0);
@@ -315,7 +323,11 @@ mod hunspell {
                 }
             }
         }
-        if found.len() > 4 && found.len() * 2 > words { vec![] } else { found }
+        let wrong = || found.iter().map(|r| &text[r.clone()]);
+        let foreign = wrong().map(str::to_lowercase).filter(|w| SMALL.contains(&w.as_str())).collect::<std::collections::HashSet<_>>().len();
+        // Many mistakes alone do not make another language, but nearly nothing else does.
+        let is_other = found.len() > 4 && found.len() * 2 > words && foreign > 1 || found.len() > 20 && found.len() * 10 > words * 9;
+        if is_other { vec![] } else { found }
     }
 }
 
@@ -530,6 +542,8 @@ mod tests {
             dictionary.suggest("mistaek", &mut guesses);
             assert_eq!(guesses.first().map(String::as_str), Some("mistake"));
             assert!(hunspell::check(&dictionary, "Dit is een zin in een andere taal dan het Engels").is_empty());
+            // Many mistakes are still mistakes.
+            assert_eq!(hunspell::check(&dictionary, "awdwwddw Smething consttution awdawd dwaawd thingssss").len(), 6);
         }
     }
 

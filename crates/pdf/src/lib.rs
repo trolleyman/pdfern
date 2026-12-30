@@ -12,6 +12,7 @@ mod crypt;
 mod details;
 mod document;
 mod fields;
+mod fill_sign;
 mod edit_text;
 mod erase;
 mod filter;
@@ -50,7 +51,7 @@ pub use crop::Margins;
 pub use content::{Item, ItemKind, Items, Rework};
 pub use details::{Details, Origin};
 pub use fields::{FieldChange, FieldKind, FieldSetup};
-pub use edit_text::{Looks, Passage, PassageRow, Restyle};
+pub use edit_text::{Looks, Passage, PassageRow, PassageState, Restyle};
 pub use replace::{Replaced, count_of};
 pub use attachments::{Attachment, AttachmentId};
 pub use clip::Part;
@@ -115,14 +116,14 @@ pub struct TextChar {
 }
 
 /// What to render of a page. The numbers are the ids of annotations.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub enum Show {
     All,
-    Without(usize),
+    Without(Vec<usize>),
     /// Nothing else, not even paper.
-    Only(usize),
-    /// Only what lies above this one, and no paper either.
-    Above(usize),
+    Only(Vec<usize>),
+    /// Only what lies above the first of these and is none of them, and no paper either.
+    Above(Vec<usize>),
 }
 
 /// One version of a document. Changing it makes a new version, which shares most of its memory with this one.
@@ -261,11 +262,12 @@ impl Document {
         let transform = page_transform(page, scale).post_translate(-(area[0] as f32), -(area[1] as f32));
         let mut run = interpret::Interpreter::new(&self.file, &self.cache, size, transform);
         run.canvas = Some(canvas);
+        let paper = !matches!(show, Show::Only(_) | Show::Above(_));
         run.show = show;
         run.page(page);
         let warnings = run.warnings.into_iter().collect();
         let mut rgba = run.canvas.map(Pixmap::take).unwrap_or_default();
-        if let Show::Only(_) | Show::Above(_) = show {
+        if !paper {
             for p in rgba.chunks_exact_mut(4).filter(|p| !matches!(p[3], 0 | 255)) {
                 let alpha = p[3] as u32;
                 p[..3].iter_mut().for_each(|v| *v = (*v as u32 * 255 / alpha).min(255) as u8);

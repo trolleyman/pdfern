@@ -88,9 +88,6 @@ impl Viewer {
                     return;
                 }
                 this.attached.list = list;
-                if this.attached.list.is_empty() && this.side == Side::Attachments {
-                    this.side = Side::Pages;
-                }
                 cx.notify();
             });
         })
@@ -234,6 +231,9 @@ impl Viewer {
     }
 
     pub(super) fn draw_attachments(&self, t: Theme, cx: &mut Context<Self>) -> AnyElement {
+        if self.attached.list.is_empty() {
+            return div().p(px(14.0)).text_color(t.faint).child("No attachments").into_any_element();
+        }
         let menu = self.popup.as_ref().map(|p| p.subject);
         let row = |(i, a): (usize, &Attachment)| {
             let about = match (a.size.map(compress::written), a.page()) {

@@ -42,6 +42,10 @@ choice!(
     Tools, "tools", Shown "shown" "Shown", Hidden "hidden" "Hidden"
 );
 choice!(
+    /// Where those are.
+    ToolsSide, "tools-side", Bottom "bottom" "Bottom", Left "left" "Left", Right "right" "Right"
+);
+choice!(
     /// What the Home and End keys do. With Ctrl they always go to the ends of the document.
     HomeEnd, "home-end", Document "document" "Document", Page "page" "Page", Off "off" "Nothing"
 );
@@ -67,6 +71,7 @@ pub struct Settings {
     pub sidebar: Sidebar,
     pub acceleration: Acceleration,
     pub tools: Tools,
+    pub tools_side: ToolsSide,
     pub smooth: Smooth,
     pub history: History,
     pub home_end: HomeEnd,
@@ -122,6 +127,7 @@ impl Settings {
             sidebar: Sidebar::read(text),
             acceleration: Acceleration::read(text),
             tools: Tools::read(text),
+            tools_side: ToolsSide::read(text),
             smooth: Smooth::read(text),
             history: History::read(text),
             home_end: HomeEnd::read(text),
@@ -144,6 +150,7 @@ impl Settings {
             + &self.sidebar.line()
             + &self.acceleration.line()
             + &self.tools.line()
+            + &self.tools_side.line()
             + &self.smooth.line()
             + &self.history.line()
             + &self.home_end.line()
@@ -375,7 +382,7 @@ mod tests {
     fn reads_back_what_it_writes() {
         // Without a drive, a path on Windows is not a whole one.
         let path = |p: &str| PathBuf::from(if cfg!(windows) { format!("C:{p}") } else { p.into() });
-        let settings = Settings { appearance: Appearance::Dark, zoom: Zoom::Width, sidebar: Sidebar::Hidden, acceleration: Acceleration::Off, tools: Tools::Hidden, smooth: Smooth::Off, history: History::Hidden, home_end: HomeEnd::Off, spelling: Spelling::Off, page_marks: PageMarks::Shown, columns: 3, thumb_columns: 4, sidebar_width: 312.0, folder: Some(path("/a folder/=b ")), recent: vec![path("/b=c.pdf"), path("/a.pdf ")], author: "Ada = Ben".into(), colors: vec![([30, 139, 216], 60), ([0, 0, 1], 100)] };
+        let settings = Settings { appearance: Appearance::Dark, zoom: Zoom::Width, sidebar: Sidebar::Hidden, acceleration: Acceleration::Off, tools: Tools::Hidden, tools_side: ToolsSide::Left, smooth: Smooth::Off, history: History::Hidden, home_end: HomeEnd::Off, spelling: Spelling::Off, page_marks: PageMarks::Shown, columns: 3, thumb_columns: 4, sidebar_width: 312.0, folder: Some(path("/a folder/=b ")), recent: vec![path("/b=c.pdf"), path("/a.pdf ")], author: "Ada = Ben".into(), colors: vec![([30, 139, 216], 60), ([0, 0, 1], 100)] };
         assert_eq!(Settings::read(&settings.text()), settings);
     }
 
@@ -383,7 +390,7 @@ mod tests {
     fn uses_defaults_for_what_it_does_not_know() {
         let settings = Settings::read("appearance=purple\nnonsense\nzoom=actual\nsidebar-width=1e9\ncolumns=0\nthumbnail-columns=99");
         let expected =
-            Settings { appearance: Appearance::System, zoom: Zoom::Actual, sidebar: Sidebar::Shown, acceleration: Acceleration::On, tools: Tools::Shown, smooth: Smooth::On, history: History::Shown, home_end: HomeEnd::Document, spelling: Spelling::On, page_marks: PageMarks::Hidden, columns: 1, thumb_columns: 1, sidebar_width: SIDEBAR_WIDTH, folder: None, recent: vec![], author: String::new(), colors: vec![] };
+            Settings { appearance: Appearance::System, zoom: Zoom::Actual, sidebar: Sidebar::Shown, acceleration: Acceleration::On, tools: Tools::Shown, tools_side: ToolsSide::Bottom, smooth: Smooth::On, history: History::Shown, home_end: HomeEnd::Document, spelling: Spelling::On, page_marks: PageMarks::Hidden, columns: 1, thumb_columns: 1, sidebar_width: SIDEBAR_WIDTH, folder: None, recent: vec![], author: String::new(), colors: vec![] };
         assert_eq!(settings, expected);
     }
 }

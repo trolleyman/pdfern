@@ -528,10 +528,10 @@ impl<'a> Interpreter<'a> {
     fn annotations(&mut self, page: &Page) {
         let annotations = self.file.get(&page.dict, "Annots");
         for (id, a) in annotations.array().unwrap_or_default().iter().enumerate() {
-            match self.show {
-                crate::Show::Without(hidden) if hidden == id => continue,
-                crate::Show::Only(shown) if shown != id => continue,
-                crate::Show::Above(below) if id <= below => continue,
+            match &self.show {
+                crate::Show::Without(hidden) if hidden.contains(&id) => continue,
+                crate::Show::Only(shown) if !shown.contains(&id) => continue,
+                crate::Show::Above(below) if below.first().is_some_and(|b| id <= *b) || below.contains(&id) => continue,
                 _ => {}
             }
             let a = self.file.resolve(a);
