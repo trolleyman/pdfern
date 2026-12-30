@@ -2991,9 +2991,6 @@ impl Viewer {
                                 if this.search.open { this.close_search(window, cx) } else { this.find(window, cx) }
                             })),
                     )
-                    .when(wide, |d| d.child(
-                        icon_button("print", "Print (Ctrl+P)", look(false), t).on_click(cx.listener(|this, _, _, cx| this.print(cx))),
-                    ))
                     .when(!small, |d| d.child(between()).child(
                         icon_button("settings", "Settings (Ctrl+,)", if self.settings_open { Look::On } else { Look::Normal }, t)
                             .on_click(cx.listener(|this, _, window, cx| this.toggle_settings(window, cx))),

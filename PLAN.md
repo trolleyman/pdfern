@@ -2,7 +2,7 @@
 
 What is done, what comes next, and why things are the way they are. For what PDFrond is, see [README.md](README.md).
 
-**Status (30 December 2026): v0.1.5. Steps 1 to 9 are finished on Linux, and most of them were tried on macOS.** What comes next is in the list below.
+**Status (30 December 2026): v0.1.6. Steps 1 to 9 are finished on Linux, and most of them were tried on macOS.** What comes next is in the list below.
 
 ## Next
 
@@ -13,8 +13,8 @@ It has to be safe to rely on:
 
 - [ ] Windows: printing is written, and GitHub starts the app there with each change. Needs somebody with Windows to try both.
 - [ ] Signing the installers: SignPath for Windows and an Apple developer account, both of which need the owner of the project. For
-  [SignPath](https://signpath.org/terms), the privacy statement is `PRIVACY.md`, which the app shows too, at `/pdfrond/#privacy` on the web
-  once there is a release after v0.1.5. Still missing: a section "Code signing policy" in the README and on the releases, with who reviews
+  [SignPath](https://signpath.org/terms), the privacy statement is `PRIVACY.md`, which the app shows too, at `/pdfrond/#privacy` on the web.
+  Still missing: a section "Code signing policy" in the README and on the releases, with who reviews
   and approves.
 
 To be tried by a person: moving a tab to another window, the title bar of Windows, spelling on Windows and Linux, text recognition with
@@ -35,37 +35,20 @@ To be tried by hand:
 - [ ] "Open with" for Markdown files on Windows and macOS. The app is only offered there, and does not become what opens them, so they are
   not in `file-associations` in `crates/app/Cargo.toml`. On Windows, uninstalling leaves the entry in the registry.
 
-Known limits of what came with v0.1.5:
+Known limits:
 
 - Layers: what a file says about showing a layer only on screen or only in print is ignored. Printing shows what the screen does.
 - Markdown has no colours for code and no formulas. Pictures from the web are not fetched, and show as a link.
 - Text can be turned with the Move tool, but not made larger or smaller.
-
-### After v0.1.5: menus, panels and the sidebar
-
-Asked for on 30 December 2026, and built that day as proposed. For the next release, together with the privacy statement:
-
-- [x] Tools at the bottom in groups, and a "..." with links, redacting, signing with a certificate, and what has no room
-- [x] A tool that shows, changes and adds links
-- [x] The page, zoom and fit on the right of the toolbar
-- [x] A list after the button for fitting, for one to four pages in a row
-- [x] A menu "Document", and "Save as" instead of "Export as"
-- [x] Document details that can be copied, and without buttons for other things
-- [x] A cursor that blinks, one eye for both passwords, and panels that keep their height
-- [x] Messages about saved files stay longer and show them in their folder
-- [x] A colour of its own for each tool. Opacity only for custom colours, of which the last eight are kept.
-- [x] Styles for lines, and for both ends of arrows. A click with the tool for shapes chooses one that is there.
-- [x] Sidebar tabs that look like tabs, with a "..." for the rest. Highlights without words are no comments.
-- [x] Bookmarks make room while one is dragged, show which are links, say why they are grey, and go with their pages
-- [x] Less room between pages when zoomed out, and sharp pictures while they are made larger
 
 Not built yet, as Callum is not sure about it:
 
 - [ ] Bookmarks as marks at the edge of the page, at the height that they lead to and with letters that show their level. Proposed: a setting,
   off at first, with small labels in the room left of the page. They would be on the page itself where there is no room, so then only a line.
 
-Decided while building it, and open to change:
+Decided while building v0.1.6, and open to change:
 
+- Printing is in the menu and on Ctrl+P, and not in the toolbar. Undo and redo stay on the right, away from back and forward.
 - A press on a drawing with the tool for drawing goes on drawing, rather than choosing it. Otherwise writing over a stroke would not work.
 - What a tool uses is only remembered until the tab is closed. Only the custom colours are kept.
 - While a line is dragged out, it shows without its ends and dashes.
