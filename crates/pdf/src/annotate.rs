@@ -291,8 +291,19 @@ pub enum New<'a> {
     /// The same, but what is below shows through as with a highlight.
     Marker { strokes: &'a [Vec<(f32, f32)>], width: f32, color: Rgb },
     Picture { shape: Shape, picture: &'a Picture },
+    /// `scale` is how large it is compared to `Document::stamp_size`. From then on it is like a picture.
+    Stamp { stamp: RubberStamp<'a>, center: (f32, f32), scale: f32 },
     /// Without a line if that has no width.
     Figure { figure: Figure, shape: Shape, width: f32, color: Rgb, fill: Option<Rgb>, round: f32 },
+}
+
+/// A word in a frame, such as "Approved", with who and when below it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct RubberStamp<'a> {
+    pub name: &'a str,
+    /// Can be empty.
+    pub details: &'a str,
+    pub color: Rgb,
 }
 
 pub enum Change<'a> {
@@ -1635,6 +1646,19 @@ impl Document {
                 edit.boxed(&mut a, image, [0.0, 0.0, 1.0, 1.0], &shape);
                 a
             }
+            New::Stamp { stamp, center, scale } => {
+                let (form, (w, h)) = edit.stamp(&stamp);
+                let half = (w * scale / 2.0, h * scale / 2.0);
+                let shape = Shape::new([center.0 - half.0, center.1 - half.1, center.0 + half.0, center.1 + half.1]);
+                if !shape.is_valid() {
+                    return Err(invalid());
+                }
+                let mut a = edit.base("Stamp", stamp.color);
+                // What other programs call it.
+                a.0.insert("Name".into(), name(&stamp.name.split(' ').map(capital).collect::<String>()));
+                edit.boxed(&mut a, form, [0.0, 0.0, w, h], &shape);
+                a
+            }
         };
         let id = edit.put(None, annotation);
         Ok((edit.done(), id))
@@ -2092,8 +2116,81 @@ impl Document {
 }
 
 impl Edit<'_> {
+    /// A form with a stamp, and its size.
+    fn stamp(&mut self, stamp: &RubberStamp) -> (Object, (f32, f32)) {
+        let (rows, (w, h)) = self.document.stamp_rows(stamp);
+        let [r, g, b] = fraction(stamp.color);
+        let line = STAMP_LINE;
+        let frame = round_box([line / 2.0, line / 2.0, w - line / 2.0, h - line / 2.0], 6.0);
+        let mut content = format!("{r:.3} {g:.3} {b:.3} RG {r:.3} {g:.3} {b:.3} rg {line} w {frame}S\n");
+        for (i, (runs, size, base)) in rows.iter().enumerate() {
+            let mut x = (w - runs.iter().map(Run::width).sum::<f32>()) / 2.0;
+            for run in runs {
+                match run {
+                    Run::Text(bytes, ..) => {
+                        let _ = write!(content, "BT /F{i} {size:.3} Tf {x:.3} {base:.3} Td <");
+                        bytes.iter().for_each(|b| {
+                            let _ = write!(content, "{b:02X}");
+                        });
+                        content.push_str("> Tj ET\n");
+                    }
+                    Run::Outline(path, ..) => draw_outline(&mut content, path, size / 1000.0, x, *base),
+                }
+                x += run.width();
+            }
+        }
+        let fonts = [("F0", STAMP_FACE), ("F1", Face::default())].map(|(n, f)| (n, self.add(Object::Dict(standard_font(f).into()))));
+        let resources = dict([("Font", Object::Dict(dict(fonts).into()))]);
+        let form = dict([
+            ("Type", name("XObject")),
+            ("Subtype", name("Form")),
+            ("BBox", numbers([0.0, 0.0, w, h])),
+            ("Resources", Object::Dict(resources.into())),
+        ]);
+        (self.add(compressed(form, content.as_bytes())), (w, h))
+    }
+
     fn add_picture(&mut self, picture: &Picture) -> Object {
         picture_object(picture, &mut |object| self.add(object))
+    }
+}
+
+const STAMP_LINE: f32 = 2.0;
+const STAMP_FACE: Face = Face { family: Family::Sans, bold: true, italic: false, color: None };
+
+fn capital(word: &str) -> String {
+    let mut chars = word.chars();
+    chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
+}
+
+/// A path around a box with round corners.
+fn round_box([l, b, r, t]: [f32; 4], round: f32) -> String {
+    let k = round * 0.4477;
+    let mut out = format!("{:.3} {b:.3} m {:.3} {b:.3} l ", l + round, r - round);
+    let _ = write!(out, "{:.3} {b:.3} {r:.3} {:.3} {r:.3} {:.3} c {r:.3} {:.3} l ", r - k, b + k, b + round, t - round);
+    let _ = write!(out, "{r:.3} {:.3} {:.3} {t:.3} {:.3} {t:.3} c {:.3} {t:.3} l ", t - k, r - k, r - round, l + round);
+    let _ = write!(out, "{:.3} {t:.3} {l:.3} {:.3} {l:.3} {:.3} c {l:.3} {:.3} l ", l + k, t - k, t - round, b + round);
+    let _ = write!(out, "{l:.3} {:.3} {:.3} {b:.3} {:.3} {b:.3} c h ", b + k, l + k, l + round);
+    out
+}
+
+impl Document {
+    /// How large a stamp is, in points.
+    pub fn stamp_size(&self, stamp: &RubberStamp) -> (f32, f32) {
+        self.stamp_rows(stamp).1
+    }
+
+    /// The lines of a stamp with their size and height above its bottom, and how large it is.
+    fn stamp_rows(&self, stamp: &RubberStamp) -> (Vec<(Vec<Run>, f32, f32)>, (f32, f32)) {
+        let row = |face: Face, text: &str, size: f32| lay_out(self, &standard_font(face), text, size, f32::MAX).into_iter().flatten().collect::<Vec<Run>>();
+        let title = row(STAMP_FACE, &stamp.name.to_uppercase(), 24.0);
+        let (rows, high) = if stamp.details.is_empty() {
+            (vec![(title, 24.0, 10.4)], 38.0)
+        } else {
+            (vec![(title, 24.0, 21.0), (row(Face::default(), stamp.details, 9.0), 9.0, 8.5)], 48.0)
+        };
+        let wide = rows.iter().map(|r| r.0.iter().map(Run::width).sum::<f32>()).fold(0.0, f32::max);
+        (rows, (wide + 24.0, high))
     }
 }
 
@@ -2529,6 +2626,26 @@ mod tests {
         assert!(a.rgba == b.rgba && a.rgba != page.render(0, 1.0).unwrap().rgba);
         let without = with.remove_annotation(0, id).unwrap();
         assert!(without.save().len() < 5_000);
+    }
+
+    #[test]
+    fn stamps_are_like_pictures() {
+        for rotate in [0, 90] {
+            let page = blank(rotate);
+            let stamp = RubberStamp { name: "Not approved", details: "Zoë Łuc, 1 May 2026", color: RED };
+            let (w, h) = page.stamp_size(&stamp);
+            let scale = 180.0 / w;
+            let (page, id) = page.annotate(0, New::Stamp { stamp, center: (100.0, 60.0), scale }).unwrap();
+            let page = Document::open(page.save()).unwrap();
+            let a = page.annotations(0).remove(id);
+            assert_eq!(a.kind, Kind::Picture);
+            assert!((a.shape.size.0 - 180.0).abs() < 0.1 && (a.shape.size.1 - h * scale).abs() < 0.1, "{:?}", a.shape);
+            // The middle of its left edge.
+            let [r, g, _] = pixel(&page, 10.5, 60.0);
+            assert!(r > 200 && g < 120, "{r} {g}");
+            let turned = page.change_annotation(0, id, Change::Shape(Shape { angle: 30.0, ..a.shape })).unwrap();
+            assert!((turned.annotations(0)[id].shape.angle - 30.0).abs() < 0.1);
+        }
     }
 
     #[test]

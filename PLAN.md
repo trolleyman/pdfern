@@ -41,10 +41,11 @@ Agreed on 30 December 2026, in this order:
 - [x] Attachments: "Add attachment..." in the menu, and a tab in the sidebar once the file has one. Open, save, rename and delete. PDFs open
   in a tab of PDFrond, and programs and scripts can only be saved.
 - [x] Find and replace, from the menu and not the toolbar
-- [ ] Stamps: "Approved", "Paid", "Draft" and the like with name and date, and own pictures
+- [x] Stamps: "Approved", "Paid", "Draft" and the like with name and date, and own pictures
 - [ ] Layers: a tab in the sidebar, only if the file has some. Showing and hiding them changes the view and what is printed, not the file.
 - [ ] An eraser for drawings
 - [ ] Markdown files: open them, "Open with" from the system, and add them as pages. No export to Markdown yet.
+- [ ] Publish v0.1.5 once layers, the eraser and Markdown are in. On hold since 30 December 2026.
 
 Small things, asked for on 30 December 2026:
 

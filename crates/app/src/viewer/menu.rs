@@ -109,6 +109,7 @@ pub(super) fn menus(single: bool) -> Menus {
         if cfg!(target_os = "macos") { e("text", "Add text box", Document, AddTextBox) } else { e("text", "Add text box", Document, TextBox) },
         e("link", "Link...", Document, AddLink),
         e("sign", "Add signature...", Document, AddSignature),
+        e("stamp", "Stamps...", Document, AddStamp),
         e("certificate", "Sign with certificate...", Document, SignWithCertificate),
         None,
         e("rotate", "Rotate page right", Document, RotateRight),

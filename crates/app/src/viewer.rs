@@ -37,6 +37,7 @@ mod signature;
 mod tab;
 mod spelling;
 mod split;
+mod stamps;
 mod word;
 
 use crate::bench::Bench;
@@ -70,7 +71,7 @@ actions!(
         Open, Print, Find, FindNext, FindPrevious, FindReplace, CopyText, SelectAll, ZoomIn, ZoomOut, ActualSize, FitWidth, FitPage, OneColumn, TwoColumns, ThreeColumns, FourColumns, NewDocument, NewWindow, Quit, ToggleSidebar,
         LineUp, LineDown, ScrollLeft, ScrollRight, PageUp, PageDown, FirstPage, LastPage, Dismiss, Close, Back, Forward, Home, End, ToPage, DeleteAnnotations, Flatten, FindAction, ShowSettings,
         Highlight, Underline, TextBox, Markup, PastePicture, Remove, Save, SaveAs, SaveClean, SaveWord, SaveImages, SplitFile, AddAttachment, SetPassword, Compress, Undo, Redo, RotateRight, RotateLeft, Confirm,
-        ShowAbout, ShowLicences, ShowSource, ShowDocument, Recognize, Redact, AddSignature, SignWithCertificate, AddPageNumbers, EditHeaderFooter, EditWatermark, CropPages, AddLink,
+        ShowAbout, ShowLicences, ShowSource, ShowDocument, Recognize, Redact, AddSignature, AddStamp, SignWithCertificate, AddPageNumbers, EditHeaderFooter, EditWatermark, CropPages, AddLink,
         Bold, Italic, Hide, HideOthers, ShowAll, Minimize, ZoomWindow, FullScreen, NewTab, NextTab, PreviousTab, ReopenTab, CloseWindow, AddTextBox
     ]
 );
@@ -431,6 +432,7 @@ pub struct Viewer {
     locking: Option<password::Locking>,
     /// The panel that saves a compressed copy.
     compressing: Option<compress::Compressing>,
+    stamping: Option<stamps::Stamping>,
     splitting: Option<split::Splitting>,
     imaging: Option<images::Imaging>,
     finder: Option<finder::Finder>,
@@ -622,6 +624,7 @@ impl Viewer {
             detailing: None,
             locking: None,
             compressing: None,
+            stamping: None,
             splitting: None,
             imaging: None,
             finder: None,
@@ -890,6 +893,7 @@ impl Viewer {
         self.resizing = None;
         self.locking = None;
         self.compressing = None;
+        self.stamping = None;
         self.splitting = None;
         self.imaging = None;
         self.finder = None;
@@ -1934,7 +1938,7 @@ impl Viewer {
         if self.over_thumbs() {
             return self.pinch_thumbs(larger.max(0.01).ln() * 4.0, cx);
         }
-        let covered = self.settings_open || self.signing.is_some() || self.about.is_some() || self.resizing.is_some() || self.locking.is_some() || self.linking.is_open() || self.compressing.is_some() || self.splitting.is_some() || self.imaging.is_some() || self.password.is_some() || self.is_small() && self.sidebar_over;
+        let covered = self.settings_open || self.signing.is_some() || self.about.is_some() || self.resizing.is_some() || self.locking.is_some() || self.linking.is_open() || self.compressing.is_some() || self.stamping.is_some() || self.splitting.is_some() || self.imaging.is_some() || self.password.is_some() || self.is_small() && self.sidebar_over;
         if self.document.is_none() || covered || x < 0.0 || y < 0.0 {
             return;
         }
@@ -3529,6 +3533,7 @@ impl Render for Viewer {
         let locking = self.locking_panel(t, cx);
         let linking = self.linking_panel(t, cx);
         let compressing = self.compressing_panel(t, cx);
+        let stamping = self.stamps_panel(t, cx);
         let splitting = self.splitting_panel(t, cx);
         let imaging = self.imaging_panel(t, cx);
         let finder = self.draw_finder(t, cx);
@@ -3657,6 +3662,7 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &SetPassword, window, cx| this.open_locking(window, cx)))
             .on_action(cx.listener(|this, _: &AddAttachment, window, cx| this.add_attachment(window, cx)))
             .on_action(cx.listener(|this, _: &SplitFile, window, cx| this.open_splitting(window, cx)))
+            .on_action(cx.listener(|this, _: &AddStamp, window, cx| this.open_stamps(window, cx)))
             .on_action(cx.listener(|this, _: &Compress, _, cx| this.open_compressing(cx)))
             .on_action(cx.listener(|this, _: &AddPageNumbers, window, cx| this.open_header_footer(true, window, cx)))
             .on_action(cx.listener(|this, _: &EditHeaderFooter, window, cx| this.open_header_footer(false, window, cx)))
@@ -3702,7 +3708,7 @@ impl Render for Viewer {
                 if this.close_page_menu() {
                     return cx.notify();
                 }
-                if this.close_finder(window, cx) || this.close_page_size(window, cx) || this.close_locking(window, cx) || this.close_linking(window, cx) || this.close_compressing(window, cx) || this.close_splitting(window, cx) || this.close_imaging(window, cx) || this.close_beside(window, cx) || this.put_pages_back(cx) || this.leave_markup(window, cx) {
+                if this.close_finder(window, cx) || this.close_page_size(window, cx) || this.close_locking(window, cx) || this.close_linking(window, cx) || this.close_compressing(window, cx) || this.close_stamps(cx) || this.close_splitting(window, cx) || this.close_imaging(window, cx) || this.close_beside(window, cx) || this.put_pages_back(cx) || this.leave_markup(window, cx) {
                     return;
                 }
                 this.selection = None;
@@ -3759,6 +3765,7 @@ impl Render for Viewer {
             .children(locking)
             .children(linking)
             .children(compressing)
+            .children(stamping)
             .children(splitting)
             .children(imaging)
             .children(finder)

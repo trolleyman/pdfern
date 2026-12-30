@@ -49,7 +49,7 @@ impl Signature {
         matches!(self, Signature::Drawn(strokes) if strokes.is_empty())
     }
 
-    fn picture(png: Vec<u8>) -> Signature {
+    pub(super) fn picture(png: Vec<u8>) -> Signature {
         let image = Arc::new(Image::from_bytes(ImageFormat::Png, png.clone()));
         Signature::Picture(png, image)
     }
@@ -116,7 +116,7 @@ impl Signature {
         }
     }
 
-    fn data(&self) -> Vec<u8> {
+    pub(super) fn data(&self) -> Vec<u8> {
         match self {
             Signature::Picture(png, _) => png.clone(),
             Signature::Drawn(strokes) => {
@@ -529,12 +529,12 @@ impl Viewer {
 }
 
 /// White like a page, also in dark mode.
-fn card(id: impl Into<ElementId>, t: Theme) -> Stateful<Div> {
+pub(super) fn card(id: impl Into<ElementId>, t: Theme) -> Stateful<Div> {
     let card = div().id(id).relative().w(px(CARD.0)).h(px(CARD.1)).rounded(px(6.0)).overflow_hidden();
     card.bg(white()).border_1().border_color(t.line)
 }
 
-fn small_button(id: impl Into<ElementId>, label: &'static str, t: Theme) -> Stateful<Div> {
+pub(super) fn small_button(id: impl Into<ElementId>, label: &'static str, t: Theme) -> Stateful<Div> {
     let button = div().id(id).px_2().py(px(2.0)).rounded(px(5.0)).text_size(px(12.0)).child(label);
     button.bg(t.field).border_1().border_color(t.line).hover(|s| s.bg(t.hover))
 }

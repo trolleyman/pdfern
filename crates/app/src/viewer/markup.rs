@@ -598,6 +598,7 @@ impl Viewer {
             New::Drawing { .. } => "add drawing".into(),
             New::Marker { .. } => "add highlight".into(),
             New::Picture { .. } => "add picture".into(),
+            New::Stamp { .. } => "add stamp".into(),
             New::Figure { figure, .. } => format!("add {}", noun(Kind::Figure(*figure))),
         };
         let added = self.document.as_ref()?.annotate(page, new).and_then(|new| see_through(new, page, opacity));

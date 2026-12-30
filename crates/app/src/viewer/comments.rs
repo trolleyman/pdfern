@@ -131,7 +131,7 @@ pub(super) fn today() -> (String, String) {
 }
 
 /// The name that goes with what the user writes.
-fn own_name(cx: &App) -> String {
+pub(super) fn own_name(cx: &App) -> String {
     let chosen = Settings::of(cx).author.trim();
     if chosen.is_empty() { author::system_name() } else { chosen.to_string() }
 }
