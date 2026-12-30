@@ -2,6 +2,7 @@
 
 mod annotate;
 mod cff;
+mod clip;
 mod collect;
 mod color;
 mod content;
@@ -46,6 +47,7 @@ pub use content::{Item, ItemKind, Items, Rework};
 pub use details::{Details, Origin};
 pub use fields::{FieldChange, FieldKind, FieldSetup};
 pub use edit_text::{Looks, Passage, PassageRow, Restyle};
+pub use clip::Part;
 pub use flatten::Flattened;
 pub use forms::{Fill, FormField, Input, Typed, TypedRow};
 pub use font::{Script, SystemFont, Wanted, plain_name, set_named_fonts, set_system_fonts};
@@ -288,6 +290,17 @@ impl Document {
     /// The text of a page arranged for selecting and searching.
     pub fn page_text(&self, index: usize) -> PageText {
         PageText::new(self.text(index).unwrap_or_default())
+    }
+
+    /// The text within some areas of the displayed page, with the spaces and lines that it has there.
+    pub fn text_within(&self, index: usize, areas: &[[f32; 4]]) -> String {
+        let mut all = self.text(index).unwrap_or_default();
+        all.retain(|c| {
+            let (x, y) = (c.x + c.width / 2.0, c.y + c.height / 2.0);
+            areas.iter().any(|a| (a[0]..=a[2]).contains(&x) && (a[1]..=a[3]).contains(&y))
+        });
+        let text = PageText::new(all);
+        text.slice(0..text.len()).trim().to_string()
     }
 
     pub fn text(&self, index: usize) -> Result<Vec<TextChar>, Error> {

@@ -58,8 +58,10 @@ Small things, asked for on 30 December 2026:
 - [x] The progress of exporting images and recognising text is in the bottom right corner
 - [x] Crash on a Mac with a Touch Bar when a window closes, such as when its only tab moves to another one. Fixed in
   `vendor/accesskit_macos`, still to be tried by hand.
-- [ ] Copy copies whatever is selected, also several things on a page, and paste adds them as what they are
+- [x] Copy copies whatever is selected, also several things on a page, and paste adds them as what they are
 - [x] Cmd+K (Ctrl+K elsewhere) searches everything in the menu and does it. Adding a link moves to Cmd+Shift+K.
+- [x] The button for the sidebar is left of back and forward, and not lit up. Cmd+B toggles it, except for bold in a text box.
+- [x] A blue line at the edge of the sidebar while the mouse is over it, as it can be dragged
 - [ ] A tab that is dragged out of its window or into another one is shown on its way, rather than only moving once it is let go
 
 With four or more tabs, the sidebar always shows icons.

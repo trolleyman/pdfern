@@ -43,7 +43,7 @@ pub use recent::OpenRecent;
 pub use tab::Moved;
 pub use tab::TabEvent;
 use comments::{Scrolled, Side};
-use crate::field::{Field, FieldEvent, Placed};
+use crate::field::{Cut, Field, FieldEvent, Placed};
 use crate::frame;
 use crate::touch::{self, Hold};
 use crate::platform::{self, Chosen};
@@ -81,7 +81,7 @@ pub fn keys(cx: &App) -> Vec<KeyBinding> {
         None, "secondary-o" Open, "secondary-p" Print, "secondary-f" Find, "secondary-g" FindNext,
         "secondary-shift-g" FindPrevious, "f3" FindNext, "shift-f3" FindPrevious, "secondary-=" ZoomIn,
         "secondary-+" ZoomIn, "secondary--" ZoomOut, "secondary-0" ActualSize, "secondary-1" ActualSize,
-        "secondary-2" FitWidth, "secondary-3" FitPage, "f4" ToggleSidebar, "f6" Markup, "secondary-," ShowSettings,
+        "secondary-2" FitWidth, "secondary-3" FitPage, "secondary-b" ToggleSidebar, "f4" ToggleSidebar, "f6" Markup, "secondary-," ShowSettings,
         "secondary-s" Save, "secondary-shift-s" SaveAs, "secondary-]" RotateRight, "secondary-[" RotateLeft,
         "secondary-alt-g" ToPage, "secondary-k" FindAction, "secondary-b" Bold, "secondary-i" Italic,
     ];
@@ -93,7 +93,7 @@ pub fn keys(cx: &App) -> Vec<KeyBinding> {
     #[cfg(target_os = "macos")]
     keys.extend(bind![None, "cmd-shift-]" NextTab, "cmd-shift-[" PreviousTab]);
     keys.extend(bind![
-        Some("Pages"), "secondary-c" CopyText, "secondary-a" SelectAll, "up" LineUp, "down" LineDown,
+        Some("Pages"), "secondary-c" CopyText, "secondary-x" Cut, "secondary-a" SelectAll, "up" LineUp, "down" LineDown,
         "left" ScrollLeft, "right" ScrollRight, "pageup" PageUp, "pagedown" PageDown, "shift-space" PageUp,
         "space" PageDown, "home" Home, "end" End, "secondary-home" FirstPage, "secondary-end" LastPage,
         "escape" Dismiss, "alt-left" Back, "alt-right" Forward, "secondary-z" Undo, "secondary-shift-z" Redo, "secondary-y" Redo, "enter" Confirm,
@@ -1936,7 +1936,7 @@ impl Viewer {
     }
 
     fn copy(&mut self, _: &CopyText, _: &mut Window, cx: &mut Context<Self>) {
-        if self.copy_field(cx) || self.copy_pages(cx) || self.arrange_copy(cx) {
+        if self.copy_field(cx) || self.copy_pages(cx) || self.copy_things(cx) {
             return;
         }
         let (Some((a, b)), Some(document)) = (self.selected(), self.document.clone()) else { return };
@@ -2006,6 +2006,17 @@ impl Viewer {
             .h_full()
             .w(px(EDGE))
             .cursor(CursorStyle::ResizeLeftRight)
+            .group("sidebar-edge")
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(px(EDGE / 2.0 - 1.0))
+                    .h_full()
+                    .w(px(1.0))
+                    .group_hover("sidebar-edge", |s| s.bg(rgb(0x3b82f6)))
+                    .when(matches!(self.drag, Some(Drag::SidebarEdge(_))), |d| d.bg(rgb(0x3b82f6))),
+            )
             .occlude()
             .child(touch::handle(Hold::Touch, |_, _| true))
             .on_mouse_down(
@@ -2630,6 +2641,10 @@ impl Viewer {
                     .min_w_0()
                     // macOS has them in its menu bar.
                     .when(!cfg!(target_os = "macos"), |d| d.child(self.menu_button(t, cx)))
+                    .child(
+                        icon_button("sidebar", if self.shows_sidebar() { "Hide sidebar (Ctrl+B)" } else { "Show sidebar (Ctrl+B)" }, Look::Normal, t)
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+                    )
                     .when(wide && Settings::of(cx).history == History::Shown, |d| d
                         .child(
                             icon_button("left", "Back (Alt+Left)", able(!self.history.is_empty()), t)
@@ -2639,10 +2654,6 @@ impl Viewer {
                             icon_button("right", "Forward (Alt+Right)", able(!self.future.is_empty()), t)
                                 .on_click(cx.listener(|this, _, _, cx| this.back(true, cx))),
                         ))
-                    .child(
-                        icon_button("sidebar", "Sidebar (F4)", look(self.shows_sidebar()), t)
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
-                    )
                     .when(!small, |d| d.child(
                         icon_button("open", "Open (Ctrl+O)", Look::Normal, t)
                             .on_click(cx.listener(|this, _, window, cx| this.choose(window, cx))),
@@ -3314,8 +3325,15 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &TextBox, _, cx| this.pick(Some(markup::Tool::Text), cx)))
             .on_action(cx.listener(|this, _: &AddTextBox, _, cx| this.pick(Some(markup::Tool::Text), cx)))
             .on_action(cx.listener(|this, _: &Underline, _, cx| this.pick(Some(markup::Tool::Mark(pdfrond_pdf::Mark::Underline)), cx)))
-            .on_action(cx.listener(|this, _: &Bold, _, cx| this.toggle_face(None, true, cx)))
-            .on_action(cx.listener(|this, _: &Italic, _, cx| this.toggle_face(None, false, cx)))
+            .on_action(cx.listener(|this, _: &Bold, _, cx| {
+                // Without text for it, the same keys are for the sidebar.
+                if !this.toggle_face(None, true, cx) {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Italic, _, cx| {
+                this.toggle_face(None, false, cx);
+            }))
             .on_action(cx.listener(|this, _: &PastePicture, _, cx| this.paste(cx)))
             .on_action(cx.listener(|this, _: &Remove, _, cx| this.remove_chosen(cx)))
             .on_action(cx.listener(|this, _: &RotateRight, _, cx| this.rotate(1, cx)))
@@ -3339,6 +3357,7 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &FindNext, _, cx| this.next_hit(true, cx)))
             .on_action(cx.listener(|this, _: &FindPrevious, _, cx| this.next_hit(false, cx)))
             .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(|this, _: &Cut, _, cx| this.cut_things(cx)))
             .on_action(cx.listener(|_, _: &Minimize, window, _| window.minimize_window()))
             .on_action(cx.listener(|_, _: &ZoomWindow, window, _| window.zoom_window()))
             .on_action(cx.listener(|_, _: &FullScreen, window, _| window.toggle_fullscreen()))

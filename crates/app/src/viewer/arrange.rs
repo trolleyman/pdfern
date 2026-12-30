@@ -12,7 +12,6 @@ struct Chosen {
     shape: Shape,
     /// The operators that draw it.
     steps: Vec<usize>,
-    text: String,
 }
 
 enum Action {
@@ -66,12 +65,12 @@ fn as_annotation(c: &Chosen, shape: Shape) -> Annotation {
     let corners = shape.corners();
     let edge = |f: fn(f32, f32) -> f32, get: fn(&Spot) -> f32| corners.iter().map(get).reduce(f).unwrap_or(0.0);
     Annotation {
+        text: String::new(),
         id: 0,
         kind: if c.kind == ItemKind::Text { Kind::Other } else { Kind::Picture },
         rect: [edge(f32::min, |p| p.0), edge(f32::min, |p| p.1), edge(f32::max, |p| p.0), edge(f32::max, |p| p.1)],
         parts: vec![],
         shape,
-        text: String::new(),
         author: String::new(),
         color: [0; 3],
         text_size: 0.0,
@@ -106,7 +105,7 @@ impl Viewer {
         let under = items.list.iter().filter(|i| is_at(i));
         let item = under.min_by(|a, b| area(a.rect).total_cmp(&area(b.rect)))?;
         let steps = item.lines.iter().flat_map(|l| l.1.iter().copied()).collect();
-        Some(Chosen { page, kind: item.kind, rect: item.rect, shape: item.shape, steps, text: item.text.clone() })
+        Some(Chosen { page, kind: item.kind, rect: item.rect, shape: item.shape, steps })
     }
 
     pub(super) fn arrange_down(&mut self, page: usize, at: Spot, clicks: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -233,10 +232,11 @@ impl Viewer {
         cx.notify();
     }
 
-    /// Copies the text that is chosen. Whether there was some.
-    pub(super) fn arrange_copy(&self, cx: &mut App) -> bool {
-        let text = self.arrange.chosen.as_ref().filter(|c| self.is_arranging() && !c.text.is_empty()).map(|c| c.text.clone());
-        text.map(|text| cx.write_to_clipboard(ClipboardItem::new_string(text))).is_some()
+    /// What is chosen, for copying it: its page, its operators, the areas of its text and its own.
+    pub(super) fn arrange_chosen(&self) -> Option<(usize, Vec<usize>, Vec<[f32; 4]>, [f32; 4])> {
+        let chosen = self.arrange.chosen.as_ref().filter(|_| self.is_arranging())?;
+        let text = if chosen.kind == ItemKind::Text { vec![chosen.rect] } else { vec![] };
+        Some((chosen.page, chosen.steps.clone(), text, chosen.rect))
     }
 
     /// The Delete key. Whether it was meant for this.

@@ -1351,8 +1351,12 @@ impl Viewer {
         if let Some(document) = copied {
             return self.paste_pages(&document, cx);
         }
+        if self.paste_things(text.as_ref(), cx) {
+            return;
+        }
         if files.is_empty() {
-            return self.say("Nothing to paste. Copy an image, a file or pages first.", cx);
+            let Some(text) = text.filter(|t| !t.trim().is_empty()) else { return self.say("Nothing to paste", cx) };
+            return self.paste_text(text.trim_end().replace("\r\n", "\n"), cx);
         }
         if self.has_picked() {
             return self.insert_all(files, self.after_picked(), cx);
@@ -1374,6 +1378,16 @@ impl Viewer {
             });
         })
         .detach();
+    }
+
+    /// Adds a text box with text from the clipboard.
+    fn paste_text(&mut self, text: String, cx: &mut Context<Self>) {
+        let (size, color) = (self.markup.text_size, self.markup.strong);
+        let long = text.lines().map(|l| l.chars().count()).max().unwrap_or(0) > 60;
+        let (page, (x, y), fit) = self.spot_for(if long { 360.0 } else { 120.0 }, size * 2.0);
+        let half = if long { 180.0 } else { 60.0 } * fit;
+        let shape = Shape::new([x - half, y - size, x + half, y + size]);
+        self.add_chosen(page, New::Text { shape, text: &text, faces: &[], size, color, grows: !long }, cx);
     }
 
     pub(super) fn insert_picture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2544,18 +2558,19 @@ impl Viewer {
     }
 
     /// Makes text bold, or else italic, or takes that away. For what is chosen, if there is something and nothing is said about it.
-    pub(super) fn toggle_face(&mut self, chosen: Option<bool>, bold: bool, cx: &mut Context<Self>) {
+    pub(super) fn toggle_face(&mut self, chosen: Option<bool>, bold: bool, cx: &mut Context<Self>) -> bool {
         if self.toggle_text_face(bold, cx) {
-            return;
+            return true;
         }
         let text = self.markup.draft.is_some() || self.chosen().is_some_and(|(_, a)| a.kind == Kind::Text);
         if chosen.is_none() && !text && self.markup.tool != Some(Tool::Text) {
-            return;
+            return false;
         }
         let chosen = chosen.unwrap_or(text);
         let now = self.face_now(chosen, cx);
         let on = !if bold { now.bold } else { now.italic };
         self.change_face(chosen, move |f| if bold { Face { bold: on, ..f } } else { Face { italic: on, ..f } }, cx);
+        true
     }
 
     /// Buttons for the font, and for bold and italic.
@@ -2587,12 +2602,16 @@ impl Viewer {
             .child(
                 button("bold", "B", "Bold (Ctrl+B)", now.bold)
                     .font_weight(FontWeight::BOLD)
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_face(Some(chosen), true, cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_face(Some(chosen), true, cx);
+                    })),
             )
             .child(
                 button("italic", "I", "Italic (Ctrl+I)", now.italic)
                     .italic()
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_face(Some(chosen), false, cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_face(Some(chosen), false, cx);
+                    })),
             )
     }
 

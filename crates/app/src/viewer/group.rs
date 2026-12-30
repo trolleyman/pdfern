@@ -306,7 +306,100 @@ impl Viewer {
     }
 }
 
+/// Things of a page that were copied last, for all windows.
+struct CopiedThings {
+    /// What the clipboard has as long as nothing else was copied.
+    text: String,
+    /// They are on its only page.
+    document: Arc<Document>,
+    /// Where they are from, as they would hide what they are a copy of there.
+    from: (gpui::EntityId, usize),
+    /// How often they were pasted there.
+    times: usize,
+}
+
+impl Global for CopiedThings {}
+
 impl Viewer {
+    /// Copies what is chosen on a page, whatever it is. Whether there was something.
+    pub(super) fn copy_things(&mut self, cx: &mut Context<Self>) -> bool {
+        let part = self.arrange_chosen().or_else(|| {
+            let part = self.group.items.first().cloned()?;
+            let area = part.rects.iter().copied().reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])?;
+            Some((part.page, part.steps, part.rects, area))
+        });
+        let mut marks = self.group.marks.clone();
+        if marks.is_empty() && part.is_none() {
+            marks.extend(self.markup.chosen_place());
+        }
+        // They are all from one page, or from the first one.
+        let Some(page) = part.as_ref().map(|p| p.0).or(marks.iter().map(|m| m.0).min()) else { return false };
+        // A text box that is being changed is copied as it is now.
+        self.complete_markup(cx);
+        let Some(document) = self.document.clone() else { return false };
+        let mut ids: Vec<usize> = marks.iter().filter(|m| m.0 == page).map(|m| m.1).collect();
+        let mut text: Vec<String> = self.annotations(page).iter().filter(|a| ids.contains(&a.id) && !a.text.is_empty()).map(|a| a.text.clone()).collect();
+        let items = part.as_ref().and_then(|p| self.items(p.0));
+        let part = match (&part, &items) {
+            (Some((_, steps, rects, area)), Some(items)) => {
+                ids.extend(marks_on(&document, page, rects));
+                let is_in = |i: &&pdfrond_pdf::Item| !i.text.is_empty() && i.lines.iter().any(|l| l.1.iter().any(|s| steps.contains(s)));
+                let areas: Vec<[f32; 4]> = items.list.iter().filter(is_in).map(|i| i.rect).collect();
+                let own = document.text_within(page, &areas);
+                text.splice(0..0, (!own.is_empty()).then_some(own));
+                Some(pdfrond_pdf::Part { items, steps, rect: *area })
+            }
+            _ => None,
+        };
+        ids.sort();
+        ids.dedup();
+        match document.copied(page, &ids, part) {
+            Ok(copied) => {
+                let count = copied.annotations(0).len();
+                let text = if text.is_empty() { format!("{count} {} of {}", if count == 1 { "item" } else { "items" }, self.name) } else { text.join("\n") };
+                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                cx.set_global(CopiedThings { text, document: copied.into(), from: (cx.entity_id(), page), times: 0 });
+            }
+            Err(e) => self.say(format!("Could not copy this: {}", e.0), cx),
+        }
+        true
+    }
+
+    /// Copies what is chosen and deletes it.
+    pub(super) fn cut_things(&mut self, cx: &mut Context<Self>) {
+        if self.copy_field(cx) || self.copy_things(cx) {
+            self.remove_chosen(cx);
+        }
+    }
+
+    /// Adds the things that were copied, if the clipboard still says so, and chooses them. Whether it did.
+    pub(super) fn paste_things(&mut self, text: Option<&String>, cx: &mut Context<Self>) -> bool {
+        let page = self.current_page();
+        let here = (cx.entity_id(), page);
+        if cx.try_global::<CopiedThings>().is_none_or(|c| Some(&c.text) != text) {
+            return false;
+        }
+        let copied = cx.global_mut::<CopiedThings>();
+        let shift = if copied.from == here { copied.times += 1; copied.times as f32 * 12.0 } else { 0.0 };
+        let things = copied.document.clone();
+        self.finish_markup(cx);
+        let Some(document) = self.document.clone() else { return false };
+        match document.paste(&things, page, (shift, shift)) {
+            Ok((new, ids)) => {
+                self.edit(new, "paste", cx);
+                if self.markup.tool() != Some(Tool::Select) {
+                    self.pick(None, cx);
+                }
+                self.group.clear();
+                self.group.marks = ids.into_iter().map(|id| (page, id)).collect();
+                self.group_of_one();
+                cx.notify();
+            }
+            Err(e) => self.say(format!("Could not paste this: {}", e.0), cx),
+        }
+        true
+    }
+
     /// The bar for several things: how many there are, their colour, and deleting them.
     pub(super) fn group_card(&mut self, t: Theme, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         if self.group.is_empty() || self.group.moved.is_some() {
