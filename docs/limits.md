@@ -6,8 +6,8 @@
   system can not be used, and the app can not lock files in this way.
 - XFA forms, an older kind, can not be filled in.
 - Of layers, what a file says about showing one only on screen or only in print is ignored. Printing shows what the screen does.
-- Very large JPEG 2000 pictures are less sharp than they could be when zoomed in far, and take 2 GB of memory (`issue19517` of pdf.js, with 212
-  million pixels). The decoder can only read all of a picture, not a part of it.
+- Of very large JPEG 2000 pictures only the part in view is decoded, which takes up to 740 MB for the largest test file (`issue19517` of pdf.js,
+  with 212 million pixels). Those that are stored in an unusual way are decoded as a whole, are less sharp when zoomed in far, and can take 2 GB.
 - Selecting text that runs from right to left or from top to bottom does not work well, and right to left it can not be edited as part of a page.
 - Redaction can not make some fonts anew, mostly those that forms are filled in with. The app says when that happens.
 - A certificate signature is checked for changes since. Whether the certificate can be trusted is not checked, and the app says so.

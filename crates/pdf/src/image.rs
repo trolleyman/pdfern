@@ -1,7 +1,7 @@
 //! Decoding image XObjects into premultiplied RGBA.
 use crate::color::{Space, bits_at};
 use crate::document::File;
-use crate::object::{Dict, Object, Stream};
+use crate::object::{Data, Dict, Object, Stream};
 use tiny_skia::{IntSize, Pixmap};
 
 /// Interleaved samples as stored, before colour conversion.
@@ -29,6 +29,76 @@ struct Early<'a> {
     factor: &'a dyn Fn(usize, usize) -> usize,
     /// The samples of each pixel, if averages of them make sense.
     channels: Option<usize>,
+    /// Also if the image is not huge.
+    always: bool,
+}
+
+/// The part of a huge JPEG 2000 image that has some of its pixels, and the image without what is packed around it. Only decoding that part
+/// takes less time and memory, and it can keep all of its pixels. None for other images.
+pub fn seen_part(file: &File, stream: &Stream, wanted: impl FnOnce(f32, f32) -> Option<[usize; 4]>) -> Option<([usize; 4], Vec<u8>)> {
+    let dict = &stream.dict;
+    if !file.filters(stream).last().is_some_and(|f| f.0 == "JPXDecode") {
+        return None;
+    }
+    let size = |key: &str| file.get(dict, key).int().and_then(|v| usize::try_from(v).ok()).unwrap_or(0);
+    let (width, height) = (size("Width"), size("Height"));
+    if width.checked_mul(height)? <= HUGE || !file.get(dict, "Mask").is_null() {
+        return None;
+    }
+    let wanted = wanted(width as f32, height as f32)?;
+    let (data, _) = file.decode_until_image(stream);
+    if crate::jpx::size(&data) != Some((width, height)) {
+        return None;
+    }
+    Some((crate::jpx::place(&data, wanted)?, data))
+}
+
+/// An image with only that part, together with its mask.
+pub fn cut(file: &File, stream: &Stream, place: [usize; 4], data: &[u8]) -> Option<Stream> {
+    let (wide, high) = (place[2] - place[0], place[3] - place[1]);
+    let mut dict = stream.dict.clone();
+    let name = |n: &str| Object::Name(n.into());
+    let sized = |dict: &mut Dict| {
+        dict.0.insert("Width".into(), Object::Int(wide as i64));
+        dict.0.insert("Height".into(), Object::Int(high as i64));
+        dict.0.remove("DecodeParms");
+    };
+    if let Some(mask) = file.get(&stream.dict, "SMask").stream() {
+        let size = |key: &str| file.get(&mask.dict, key).int();
+        let same = ["Width", "Height"].iter().all(|key| size(key) == file.get(&stream.dict, key).int());
+        if !same || size("BitsPerComponent") != Some(8) {
+            return None;
+        }
+        let row = size("Width")? as usize;
+        let mut kept = Vec::with_capacity(wide * high);
+        let mut at = 0;
+        // Going through all of it, but only one part at a time.
+        let whole = file.decode_to(mask, &mut |mut part: &[u8]| {
+            while !part.is_empty() {
+                let (x, y) = (at % row, at / row);
+                let (now, rest) = part.split_at(part.len().min(row - x));
+                if (place[1]..place[3]).contains(&y) {
+                    let from = place[0].clamp(x, x + now.len()) - x;
+                    let to = place[2].clamp(x, x + now.len()) - x;
+                    kept.extend(&now[from..to]);
+                }
+                at += now.len();
+                part = rest;
+            }
+            at < place[3] * row
+        });
+        if !whole && kept.len() < wide * high {
+            return None;
+        }
+        kept.resize(wide * high, 0);
+        let mut about = mask.dict.clone();
+        about.0.remove("Filter");
+        sized(&mut about);
+        dict.0.insert("SMask".into(), Object::Stream(Stream { dict: about, data: Data::Owned(kept.into()) }.into()));
+    }
+    sized(&mut dict);
+    dict.0.insert("Filter".into(), name("JPXDecode"));
+    Some(Stream { dict, data: Data::Owned(crate::jpx::cut(data, place)?.into()) })
 }
 
 fn either(file: &File, dict: &Dict, long: &str, short: &str) -> Object {
@@ -62,7 +132,7 @@ pub(crate) fn jpx_space(data: &[u8]) -> Option<Space> {
 
 /// All samples of an image, as they are stored.
 pub(crate) fn whole(file: &File, stream: &Stream) -> Option<Samples> {
-    samples(file, stream, Early { factor: &|_, _| 1, channels: None }, &mut |_| {}).filter(|s| s.width > 0 && s.height > 0)
+    samples(file, stream, Early { factor: &|_, _| 1, channels: None, always: false }, &mut |_| {}).filter(|s| s.width > 0 && s.height > 0)
 }
 
 fn samples(file: &File, stream: &Stream, early: Early, warn: &mut dyn FnMut(&str)) -> Option<Samples> {
@@ -73,7 +143,7 @@ fn samples(file: &File, stream: &Stream, early: Early, warn: &mut dyn FnMut(&str
     let bits = if mask { 1 } else { size("BitsPerComponent", "BPC").clamp(0, 16) };
     let bits = if bits == 0 { 8 } else { bits };
     let pixels = width.checked_mul(height)?;
-    let by = if pixels > HUGE && early.channels.is_some() {
+    let by = if (pixels > HUGE || early.always) && early.channels.is_some() {
         // A damaged file can name any size, so this can not go through all of them.
         let (mut low, mut least) = (0, pixels);
         while least - low > 1 {
@@ -131,7 +201,8 @@ fn samples(file: &File, stream: &Stream, early: Early, warn: &mut dyn FnMut(&str
             let mut settings = hayro_jpeg2000::DecodeSettings::default();
             if by > 1 {
                 // It is stored as ever finer steps, of which the last ones can be left out.
-                settings.target_resolution = Some((width.div_ceil(by) as u32, height.div_ceil(by) as u32));
+                // Rounded down, as it goes by how often this fits into the size.
+                settings.target_resolution = Some(((width / by).max(1) as u32, (height / by).max(1) as u32));
             }
             let image = hayro_jpeg2000::Image::new(&data, &settings).ok()?;
             let (w, h, colors) = (image.width() as usize, image.height() as usize, image.color_space().num_channels() as usize);
@@ -332,7 +403,7 @@ pub(crate) fn gray(
     factor: &dyn Fn(usize, usize) -> usize,
     warn: &mut dyn FnMut(&str),
 ) -> Option<(Vec<u8>, usize, usize)> {
-    let s = samples(file, stream, Early { factor, channels: Some(1) }, warn).filter(|s| s.width > 0 && s.height > 0)?;
+    let s = samples(file, stream, Early { factor, channels: Some(1), always: false }, warn).filter(|s| s.width > 0 && s.height > 0)?;
     let decode = file.numbers(&either(file, &stream.dict, "Decode", "D"));
     let (d0, d1) = if let [a, b, ..] = decode[..] { (a, b) } else { (0.0, 1.0) };
     let max = ((1u32 << s.bits) - 1) as f64;
@@ -377,6 +448,7 @@ pub fn decode(
     resources: &Dict,
     color: [f32; 3],
     target: (f32, f32),
+    is_part: bool,
     warn: &mut dyn FnMut(&str),
 ) -> Option<Pixmap> {
     let factor = |w: usize, h: usize| {
@@ -403,7 +475,7 @@ pub fn decode(
     // The numbers of a palette have no averages, and those of a mask made from colours have to be exact.
     let averages = !matches!(given, Some(Space::Indexed { .. }) | None) && file.get(dict, "Mask").array().is_none();
     let channels = given.as_ref().filter(|_| averages).map(Space::components);
-    let mut s = samples(file, stream, Early { factor: &factor, channels }, warn).filter(|s| s.width > 0 && s.height > 0)?;
+    let mut s = samples(file, stream, Early { factor: &factor, channels, always: is_part }, warn).filter(|s| s.width > 0 && s.height > 0)?;
     let (w, h) = (s.width, s.height);
     let mut space = match given {
         Some(g) if s.components == 0 || g.components() == s.components => g,

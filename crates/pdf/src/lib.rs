@@ -22,6 +22,7 @@ mod font;
 mod forms;
 mod image;
 mod interpret;
+mod jpx;
 mod layer;
 pub mod layout;
 mod links;

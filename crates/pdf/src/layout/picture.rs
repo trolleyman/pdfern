@@ -121,7 +121,7 @@ impl Document {
             return found.clone();
         }
         let decoded = || {
-            let map = image::decode(&self.file, image.object.stream()?, &image.resources, image.color, target, &mut |_| {})?;
+            let map = image::decode(&self.file, image.object.stream()?, &image.resources, image.color, target, false, &mut |_| {})?;
             let (width, height) = (map.width(), map.height());
             let mut rgba = map.take();
             for p in rgba.chunks_exact_mut(4).filter(|p| !matches!(p[3], 0 | 255)) {

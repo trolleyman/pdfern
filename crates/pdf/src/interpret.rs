@@ -20,7 +20,7 @@ const IMAGE_CACHE: usize = 64 << 20;
 #[derive(Default)]
 pub struct Cache {
     fonts: RwLock<HashMap<u32, Arc<Font>>>,
-    images: RwLock<(usize, HashMap<(u32, u32, u32), Arc<Pixmap>>)>,
+    images: RwLock<(usize, HashMap<(u32, u32, u32, [usize; 4]), Arc<Pixmap>>)>,
     /// The layers that are hidden at the start.
     hidden: OnceLock<Arc<HashSet<u32>>>,
     glyphs: RwLock<HashMap<GlyphKey, Option<Arc<GlyphBitmap>>>>,
@@ -908,11 +908,40 @@ impl<'a> Interpreter<'a> {
             return self.pattern_stencil(stream, resources, area);
         }
         let color = if let Ink::Solid(c) = self.state.fill { c } else { [0.0; 3] };
-        let key = id.filter(|_| !stencil).map(|n| (n, target.0 as u32, target.1 as u32));
+        // Of a huge image, only what can be seen of it.
+        let seen = intersect(area, self.state.clip.rect);
+        let part = image::seen_part(self.file, stream, |wide, high| {
+            let r = bounds(ctm.invert()?, seen);
+            let across = |v: f32| (v.clamp(0.0, 1.0) * wide) as usize;
+            let down = |v: f32| ((1.0 - v).clamp(0.0, 1.0) * high) as usize;
+            (seen[0] < seen[2] && seen[1] < seen[3]).then(|| [across(r[0]), down(r[3]), across(r[2]) + 1, down(r[1]) + 1])
+        });
+        let whole = target;
+        let (mut target, mut inner) = (target, Transform::identity());
+        let size = |key: &str| self.file.get(&stream.dict, key).num().unwrap_or(1.0).max(1.0) as f32;
+        let place = part.as_ref().map(|p| p.0);
+        if let Some([l, t, r, b]) = place.map(|p| p.map(|v| v as f32)) {
+            let (wide, high) = ((r - l) / size("Width"), (b - t) / size("Height"));
+            target = (target.0 * wide, target.1 * high);
+            inner = Transform::from_row(wide, 0.0, 0.0, high, l / size("Width"), 1.0 - b / size("Height"));
+        }
+        let key = id.filter(|_| !stencil).map(|n| (n, whole.0 as u32, whole.1 as u32, place.unwrap_or_default()));
         let cached = key.and_then(|k| self.cache.images.read().unwrap().1.get(&k).cloned());
         let map = cached.or_else(|| {
             let mut warnings = Vec::new();
-            let map = image::decode(self.file, stream, resources, color, target, &mut |s| warnings.push(s.to_string()));
+            let mut decode = |stream: &Stream, target, is_part| {
+                image::decode(self.file, stream, resources, color, target, is_part, &mut |s| warnings.push(s.to_string()))
+            };
+            let cut = part.as_ref().and_then(|(place, data)| image::cut(self.file, stream, *place, data));
+            let map = match (cut.and_then(|cut| decode(&cut, target, true)), place) {
+                (Some(map), _) => Some(map),
+                (None, None) => decode(stream, target, false),
+                // It is stored in some other way after all.
+                (None, Some(_)) => {
+                    (target, inner) = (whole, Transform::identity());
+                    decode(stream, target, false)
+                }
+            };
             warnings.iter().for_each(|s| self.warn(s));
             if map.is_none() {
                 self.warn("undecodable image");
@@ -937,7 +966,7 @@ impl<'a> Interpreter<'a> {
             transfer.pixels(Arc::make_mut(&mut map));
         }
         let (w, h) = (map.width() as f32, map.height() as f32);
-        let place = ctm.pre_concat(Transform::from_row(1.0 / w, 0.0, 0.0, -1.0 / h, 0.0, 1.0));
+        let place = ctm.pre_concat(inner).pre_concat(Transform::from_row(1.0 / w, 0.0, 0.0, -1.0 / h, 0.0, 1.0));
         // Enlarged low resolution images look sharp in other viewers, not blurred.
         let quality = if target.0 > w * 3.0 && target.1 > h * 3.0 { FilterQuality::Nearest } else { FilterQuality::Bilinear };
         let shader = Pattern::new((*map).as_ref(), SpreadMode::Pad, quality, self.state.fill_alpha, place);
@@ -957,7 +986,7 @@ impl<'a> Interpreter<'a> {
     fn pattern_stencil(&mut self, stream: &Stream, resources: &Dict, area: [f32; 4]) {
         let ctm = self.state.ctm;
         let target = (ctm.sx.hypot(ctm.ky), ctm.kx.hypot(ctm.sy));
-        let Some(map) = image::decode(self.file, stream, resources, [0.0; 3], target, &mut |_| {}) else { return };
+        let Some(map) = image::decode(self.file, stream, resources, [0.0; 3], target, false, &mut |_| {}) else { return };
         let Some(mut layer) = Pixmap::new(self.size.0, self.size.1) else { return };
         let (w, h) = (map.width() as f32, map.height() as f32);
         let place = ctm.pre_concat(Transform::from_row(1.0 / w, 0.0, 0.0, -1.0 / h, 0.0, 1.0));

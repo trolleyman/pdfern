@@ -40,8 +40,7 @@ In progress, asked for on 30 December 2026 after trying v0.1.6:
 - [x] Splitting a drawing into its strokes, and joining several into one
 - [x] Smooth scrolling with a mouse wheel on the web in Linux
 - [x] Files that are locked with a certificate
-- [ ] Less memory for very large JPEG 2000 pictures. Begun: cutting the part in view out of the compressed data, so that only that is decoded, which
-  also makes it sharp when zoomed in. The cutting works, but its pixels are not the same as those of the whole yet, and nothing uses it.
+- [x] Less memory for very large JPEG 2000 pictures, which are also sharp when zoomed in
 - [ ] One crate `pdfrond`, with signing and office files as features that are on unless switched off
 
 ## Which bookmark the reader is at

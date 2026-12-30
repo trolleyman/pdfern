@@ -23,7 +23,7 @@ std::fs::write("changed.pdf", changed.save())?;
 | --- | --- |
 | `document`, `object`, `parser`, `filter`, `crypt` | The structure of a file: objects, streams, passwords, and repairing |
 | `save`, `shrink`, `password`, `collect` | Writing: changes at the end, anew, smaller, with a password |
-| `interpret`, `color`, `shading`, `image`, `font`, `optional` | Drawing pages |
+| `interpret`, `color`, `shading`, `image`, `jpx`, `font`, `optional` | Drawing pages |
 | `words`, `layout`, `tables` | Text for selecting and searching, and as paragraphs for Word files |
 | `annotate`, `erase`, `flatten`, `clip` | What is added to a page: marks, text boxes, drawings, shapes, pictures, comments |
 | `content`, `edit_text`, `stand_in`, `replace`, `fill_sign` | Changing what a page itself draws |
