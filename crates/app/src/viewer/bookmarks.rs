@@ -54,11 +54,33 @@ pub(super) struct Marking {
     moved: Option<Instant>,
     /// Headings are being looked for.
     finding: bool,
+    /// The one that was followed last, and how far the pages were scrolled then.
+    followed: Option<(u32, (f32, f32))>,
+    /// The one that the reader was at in the last frame.
+    reader: Option<u32>,
+}
+
+/// The line that a bookmark has to be above for the reader to be at it, as a part of the view.
+const READING: f32 = 1.0 / 3.0;
+
+/// The bookmark that somebody is at who reads at a height of a page: the last one up to there by its place, as the list can have any order.
+/// Of several in the same place it is the innermost.
+fn reader_at(all: &[Bookmark], place: (usize, f32)) -> Option<usize> {
+    let mut found: Option<(usize, (usize, f32, usize))> = None;
+    for (i, b) in all.iter().enumerate() {
+        let Some(Target::Page(page, height)) = b.target else { continue };
+        let own = (page, height.filter(|h| h.is_finite()).unwrap_or(0.0).max(0.0), b.depth);
+        let is_above = (own.0, own.1) <= place;
+        if is_above && found.is_none_or(|(_, last)| own >= last) {
+            found = Some((i, own));
+        }
+    }
+    found.map(|f| f.0)
 }
 
 impl Marking {
     pub(super) fn new(cx: &mut Context<Viewer>) -> Marking {
-        Marking { field: cx.new(|cx| Field::new("Title", cx)), naming: None, held: false, gap: None, room: 0, grab: 0.0, away: HashMap::new(), moved: None, finding: false }
+        Marking { field: cx.new(|cx| Field::new("Title", cx)), naming: None, held: false, gap: None, room: 0, grab: 0.0, away: HashMap::new(), moved: None, finding: false, followed: None, reader: None }
     }
 
     pub(super) fn field(&self) -> &Entity<Field> {
@@ -69,6 +91,7 @@ impl Marking {
     pub(super) fn reset(&mut self) {
         (self.naming, self.held, self.gap, self.finding) = (None, false, None, false);
         self.away.clear();
+        (self.followed, self.reader) = (None, None);
     }
 }
 
@@ -446,11 +469,7 @@ impl Viewer {
         let tops = if self.marking.held { self.tops_when_dropped(id) } else { HashMap::new() };
         if !std::mem::take(&mut self.marking.held) {
             // It was only a click.
-            if let Some(target) = self.bookmarks[at].target.clone() {
-                self.done_with_sidebar();
-                self.follow(&target, cx);
-            }
-            return;
+            return self.follow_bookmark(id, cx);
         }
         let place = gap.map(|g| g.place).filter(|p| *p != place_of(&self.bookmarks, at));
         if let Some((place, document)) = place.zip(self.document.clone()) {
@@ -483,7 +502,55 @@ impl Viewer {
         self.marking.held && (new != offset.y || seconds == 0.0)
     }
 
+    /// Goes to where a bookmark leads.
+    pub(super) fn follow_bookmark(&mut self, id: u32, cx: &mut Context<Self>) {
+        let Some(target) = self.bookmark_at(id).and_then(|at| self.bookmarks[at].target.clone()) else { return };
+        self.done_with_sidebar();
+        self.follow(&target, cx);
+        // The last ones of a document can not get up to where one reads, so this counts until the pages move again.
+        self.marking.followed = matches!(target, Target::Page(..)).then_some((id, self.scroll));
+    }
+
     // What is shown
+
+    /// The row in the list of the bookmark that the reader is at, or of the closest around it that is not folded away.
+    fn reader_row(&self, shown: &[usize]) -> Option<usize> {
+        if self.sizes.is_empty() {
+            return None;
+        }
+        let followed = self.marking.followed.filter(|f| f.1 == self.scroll).and_then(|f| self.bookmark_at(f.0));
+        let at = followed.or_else(|| {
+            let line = self.scroll.1 + self.view.1 * READING;
+            let page = self.page_at(line);
+            reader_at(&self.bookmarks, (page, (line - self.top(page)) / self.zoom))
+        })?;
+        // Everything between that one and this is hidden inside it.
+        shown.partition_point(|i| *i <= at).checked_sub(1)
+    }
+
+    /// Scrolls the list to the row that the reader came to, unless the mouse is over it, as somebody may be looking for something there.
+    fn follow_reader(&mut self) {
+        let shown = self.shown_bookmarks();
+        let row = self.reader_row(&shown);
+        let id = row.map(|row| self.bookmarks[shown[row]].id);
+        if id == self.marking.reader {
+            return;
+        }
+        let list = self.bookmark_scroll.0.borrow().base_handle.clone();
+        let (area, offset) = (list.bounds(), list.offset());
+        let view = f32::from(area.size.height);
+        if view <= 0.0 {
+            // It was not drawn yet.
+            return;
+        }
+        self.marking.reader = id;
+        let Some(row) = row.filter(|_| self.drag.is_none() && !area.contains(&self.mouse)) else { return };
+        let (top, above) = (row as f32 * ROW, -f32::from(offset.y));
+        if top < above || top + ROW > above + view {
+            let most = (shown.len() as f32 * ROW - view).max(0.0);
+            list.set_offset(point(offset.x, px(-(top - (view - ROW) / 2.0).clamp(0.0, most))));
+        }
+    }
 
     /// The places of the bookmarks that are not hidden inside a folded one.
     fn shown_bookmarks(&self) -> Vec<usize> {
@@ -501,6 +568,7 @@ impl Viewer {
 
     pub(super) fn draw_bookmarks(&mut self, t: Theme, cx: &mut Context<Self>) -> AnyElement {
         if !self.bookmarks.is_empty() {
+            self.follow_reader();
             let rows = uniform_list("bookmarks", self.shown_bookmarks().len(), cx.processor(Self::draw_bookmark_rows));
             let list = rows.size_full().track_scroll(&self.bookmark_scroll);
             return div().size_full().relative().overflow_hidden().children(self.draw_room(t)).child(list).children(self.draw_carried(t)).into_any_element();
@@ -547,9 +615,11 @@ impl Viewer {
         let held = !carried.is_empty();
         let into = self.marking.gap.filter(|g| g.line.is_none()).and_then(|g| g.place.inside);
         let menu = self.popup.as_ref().map(|p| p.subject);
+        let reader = self.reader_row(&shown).map(|row| shown[row]);
         let row = |i: &usize| {
             let b = &self.bookmarks[*i];
             let id = b.id;
+            let is_reader = reader == Some(*i);
             let has_more = self.bookmarks.get(i + 1).is_some_and(|next| next.depth > b.depth);
             let unfolded = self.unfolded.contains(&id);
             let fold = div()
@@ -590,6 +660,7 @@ impl Viewer {
                 .relative()
                 .top(px(self.marking.away.get(&id).copied().unwrap_or(0.0)))
                 .when(b.target.is_none(), |d| d.text_color(t.faint))
+                .when(is_reader, |d| d.text_color(t.accent).font_weight(FontWeight::MEDIUM))
                 // It is at the mouse instead.
                 .when(carried.contains(i), |d| d.invisible())
                 .when(!held, |d| match &b.target {
@@ -600,6 +671,7 @@ impl Viewer {
                 .map(|d| match () {
                     _ if into == Some(id) || menu == Some(Subject::Bookmark(id)) => d.bg(t.pressed),
                     _ if held => d,
+                    _ if is_reader => d.bg(t.accent.opacity(0.14)),
                     _ => d.hover(|s| s.bg(t.hover)),
                 })
                 .on_mouse_down(MouseButton::Left, cx.listener(move |this, e, window, cx| this.bookmark_down(id, e, window, cx)))
@@ -629,7 +701,7 @@ impl Viewer {
 
 #[cfg(test)]
 mod tests {
-    use super::{gap_at, left_over, place_of};
+    use super::{gap_at, left_over, place_of, reader_at};
     use pdfrond::{Bookmark, BookmarkPlace, Target};
 
     #[test]
@@ -667,5 +739,29 @@ mod tests {
         assert_eq!(at(0, 1.5, 0), (None, Some(3)), "on one inside itself");
         assert_eq!(gap_at(&all, &[0, 3, 4], 4, 0.9, 1).place, BookmarkPlace { inside: None, before: Some(3) }, "below a folded one");
         assert_eq!([0, 2, 4].map(|i| place_of(&all, i)).map(|p| (p.inside, p.before)), [(None, Some(3)), (Some(0), None), (None, None)]);
+    }
+
+    #[test]
+    fn the_reader_is_at_the_last_place_above() {
+        let one = |id: u32, depth: usize, target: Option<Target>| Bookmark { id, title: String::new(), depth, open: false, target };
+        let page = |page: usize, height: Option<f32>| Some(Target::Page(page, height));
+        // Not in the order of the pages, with one that leads nowhere and one to a website.
+        let all = [
+            one(1, 0, page(5, None)),
+            one(2, 0, page(2, Some(100.0))),
+            one(3, 1, page(2, Some(100.0))),
+            one(4, 1, page(2, Some(400.0))),
+            one(5, 0, None),
+            one(6, 0, Some(Target::Address("https://example.org".into()))),
+            one(7, 0, page(0, Some(300.0))),
+        ];
+        let at = |page: usize, height: f32| reader_at(&all, (page, height)).map(|i| all[i].id);
+        assert_eq!(at(0, 200.0), None);
+        assert_eq!([at(0, 300.0), at(1, 700.0), at(2, 99.0)], [Some(7); 3]);
+        // The innermost of two in the same place.
+        assert_eq!([at(2, 100.0), at(2, 399.0)], [Some(3); 2]);
+        assert_eq!([at(2, 400.0), at(4, 0.0)], [Some(4); 2]);
+        assert_eq!([at(5, 0.0), at(90, 0.0)], [Some(1); 2]);
+        assert_eq!(reader_at(&[], (0, 0.0)), None);
     }
 }

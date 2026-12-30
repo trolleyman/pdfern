@@ -75,16 +75,12 @@ impl Viewer {
                     })
                 });
                 for part in [Some(line), title].into_iter().flatten() {
-                    let target = b.target.clone();
+                    let id = b.id;
                     out.push(part.when(beside || !busy, |d| {
                         d.cursor(CursorStyle::PointingHand)
                             .tooltip(tip(b.title.clone().into()))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(target) = &target {
-                                    this.follow(target, cx);
-                                }
-                            }))
+                            .on_click(cx.listener(move |this, _, _, cx| this.follow_bookmark(id, cx)))
                     }));
                 }
             }

@@ -3,63 +3,6 @@
 What comes next. What PDFrond can do is in [README.md](README.md), and how it is built and why in [docs](docs/README.md).
 Finished things are ticked, and removed with the next release.
 
-## For the release after v0.1.6
-
-Built:
-
-- [x] Bookmarks at the edge of the pages that they lead to, as a setting
-- [x] Highlights and the like move with what they are on, and by themselves with the Move tool
-- [x] Text from "Fill & Sign" of Acrobat can be moved, changed and deleted piece by piece
-- [x] Undo while typing, a frame around text that is edited, and spelling and any colour there
-- [x] Sidebar tabs with icons, the tools at a side, a colour taken from the page, and the icon while the web version loads
-- [x] A bar for shapes with a row for the fill, one for the outline, and one button for the line
-- [x] Brotli streams, and pages with many clips, gradients or groups several times faster
-- [x] Documentation in `docs`
-- [x] The scripts in Python, each run by uv with what it needs, and a test of the web version that checks things
-
-In progress, asked for on 30 December 2026 after trying v0.1.6:
-
-- [x] Buttons in a panel go on in a second row where there is no room, so that none is off its side
-- [x] The bin does not cover the knob for turning, and beside the mouse there is a sign that it turns
-- [x] Drawings: lines go along the edge of the page, the cursor shows where one can be held, and they can be turned
-- [x] The symbol of a comment while it is written, and its bin beside the colours
-- [x] The order of a text box can be changed while typing in it
-- [x] Ends only for arrows, not for lines
-- [x] The wheel over the zoom
-- [x] A picture that was made larger than the page and smaller again is whole while it is dragged
-- [x] Editing text of a page: the address on the first pages of "Free Culture", the knob for turning in the frame, and making the frame wider
-- [x] Underlining and striking out tilted text of a page
-- [x] Headers and footers on the page itself, as in Word: a double click there, text on the left, in the middle and on the right, and page numbers,
-  dates and the name of the file put in. Anything else that can be on a page, too.
-- [x] Select as the first tool and the usual one, and shorter names for the others
-- [x] Other icons and a line in the menu for saving, and "Download" instead in a browser
-- [x] The dot after the title stays where it is while the title is typed
-- [x] Links to a page show which one at the bottom left
-- [x] Undo right after each stroke of a drawing
-- [x] Text that is moved close to other text stays apart from it, and what became one can be split again
-- [x] Splitting a drawing into its strokes, and joining several into one
-- [x] Smooth scrolling with a mouse wheel on the web in Linux
-- [x] Files that are locked with a certificate
-- [x] Less memory for very large JPEG 2000 pictures, which are also sharp when zoomed in
-- [x] One crate `pdfrond`, with signing and office files as features that are on unless switched off
-
-## Which bookmark the reader is at
-
-Planned on 30 December 2026, and not built yet.
-
-- [ ] In the list of bookmarks, the one that the reader is at gets the look of the current page in the list of pages. That is the one whose place is
-  the last at or above a line a third down the view, going by page and height, not by where it is in the list. So the order of the list
-  does not matter.
-- [ ] Of several with the same place, it is the innermost, such as a section that starts at the top of its chapter. One that leads nowhere, or to a
-  website, never counts.
-- [ ] If it is folded away, the closest bookmark around it that shows gets the look instead. Nothing unfolds by itself.
-- [ ] A bookmark that was clicked stays the current one until somebody scrolls. The last sections of a document can't get up to that line.
-- [ ] The list scrolls along to keep it in view, unless the mouse is over the list.
-
-Not in the first version: a fainter look for those that were passed. In a list that is out of order they would be scattered over it, and "passed"
-could mean above this place or really seen. If it is still missed after the rest is there: fainter text for those above this place, only
-where the list is in order.
-
 ## To be tried by a person
 
 What only somebody at a computer can tell is listed under [known limits](docs/limits.md#not-tried-by-a-person). First of all Windows, where printing is
@@ -139,6 +82,7 @@ Nice to have, none of them agreed on. The first three would help the most for th
 - **Highlights and comments as a list** to copy or save as Markdown, with their pages. Good for studying.
 - **Dark pages**: the pages themselves in dark colours, not only the app
 - **Two files side by side** in one window, or the same file at two places, perhaps scrolling together
+- **Bookmarks that were passed** in fainter text, only where the list is in the order of the pages. The one that the reader is at shows already.
 - **Full screen** for reading and for presentations, with the arrow keys
 - **Search in all open tabs**, and searching with patterns
 - **A command line**: `pdfrond merge`, `split`, `compress`, `text` and `to-docx`, and the same for many files at once

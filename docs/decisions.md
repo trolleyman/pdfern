@@ -29,6 +29,8 @@ Only if people ask: Bates numbering, PDF/A, comparing two PDFs, checking whether
   numbers and dates, not text of each page, so that one change goes for all pages.
 - **Text that was moved is marked in the content of the page**, with marked content that other programs ignore. Nothing else could tell later that it
   is not another line of the paragraph beside it.
+- **The bookmark that the reader is at goes by its place, not by the order of the list**: the last one above a line a third down the view. One that was
+  clicked counts until the pages move, as the last ones of a file can't get up to that line. Nothing unfolds by itself for it.
 - **Printing is in the menu and on Ctrl+P**, not in the toolbar.
 - **Undo and redo are on the right**, away from back and forward, as both pairs are arrows.
 - **A press on a drawing with the tool for drawing goes on drawing**, rather than choosing it. Otherwise nobody could write over a stroke.
