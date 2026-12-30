@@ -26,7 +26,7 @@ const LEVELS: [(Level, &str, &str); 3] = [
 const PART: Duration = Duration::from_millis(50);
 
 /// A size as people read it.
-fn written(bytes: usize) -> String {
+pub(super) fn written(bytes: usize) -> String {
     match bytes {
         0..1000 => format!("{bytes} bytes"),
         1000..999_500 => format!("{} KB", (bytes + 500) / 1000),

@@ -68,7 +68,10 @@ fn fitting(start: usize, count: usize, guess: usize, fits: impl Fn(Range<usize>)
 /// The file with some of the pages.
 fn part_of(document: &Document, pages: Range<usize>) -> Result<Vec<u8>, String> {
     let pages: Vec<usize> = pages.collect();
-    document.only_pages(&pages).map(|d| d.save_anew()).map_err(|e| e.0)
+    // Attached files only go with the first part, as each would be as large otherwise.
+    let is_first = pages.first() == Some(&0);
+    let part = document.only_pages(&pages).map(|d| if is_first { d } else { d.without_listed_attachments() });
+    part.map(|d| d.save_anew()).map_err(|e| e.0)
 }
 
 /// Without what file names can not have, and not too long.

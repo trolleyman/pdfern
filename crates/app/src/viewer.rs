@@ -1,6 +1,7 @@
 //! The main window: page view, thumbnails, search, selection and the toolbar.
 mod about;
 mod arrange;
+mod attachments;
 mod beside;
 mod bookmarks;
 mod certificate;
@@ -68,7 +69,7 @@ actions!(
     [
         Open, Print, Find, FindNext, FindPrevious, CopyText, SelectAll, ZoomIn, ZoomOut, ActualSize, FitWidth, FitPage, OneColumn, TwoColumns, ThreeColumns, FourColumns, NewDocument, NewWindow, Quit, ToggleSidebar,
         LineUp, LineDown, ScrollLeft, ScrollRight, PageUp, PageDown, FirstPage, LastPage, Dismiss, Close, Back, Forward, Home, End, ToPage, DeleteAnnotations, Flatten, FindAction, ShowSettings,
-        Highlight, Underline, TextBox, Markup, PastePicture, Remove, Save, SaveAs, SaveClean, SaveWord, SaveImages, SplitFile, SetPassword, Compress, Undo, Redo, RotateRight, RotateLeft, Confirm,
+        Highlight, Underline, TextBox, Markup, PastePicture, Remove, Save, SaveAs, SaveClean, SaveWord, SaveImages, SplitFile, AddAttachment, SetPassword, Compress, Undo, Redo, RotateRight, RotateLeft, Confirm,
         ShowAbout, ShowLicences, ShowSource, ShowDocument, Recognize, Redact, AddSignature, SignWithCertificate, AddPageNumbers, EditHeaderFooter, EditWatermark, CropPages, AddLink,
         Bold, Italic, Hide, HideOthers, ShowAll, Minimize, ZoomWindow, FullScreen, NewTab, NextTab, PreviousTab, ReopenTab, CloseWindow, AddTextBox
     ]
@@ -456,6 +457,7 @@ pub struct Viewer {
     /// The same where it goes over the pages. It never starts like that, as it would cover them.
     sidebar_over: bool,
     slide: Slide,
+    attached: attachments::Attached,
     /// The same for thumbnails and bookmarks, so that switching moves nothing.
     sidebar_size: f32,
     thumb_scroll: ScrollHandle,
@@ -634,6 +636,7 @@ impl Viewer {
             opening: 0,
             sidebar: Settings::of(cx).sidebar == Sidebar::Shown,
             sidebar_over: false,
+            attached: attachments::Attached::new(window, cx),
             slide: Slide { open: 0.0, goal: 0.0, moved: Instant::now(), kind: (u64::MAX, false, false) },
             sidebar_size: Settings::of(cx).sidebar_width,
             settings_open: false,
@@ -2089,6 +2092,7 @@ impl Viewer {
             (_, Side::Pages) => self.thumb_scroll.clone(),
             (_, Side::Bookmarks) => self.bookmark_scroll.0.borrow().base_handle.clone(),
             (_, Side::Comments) => return self.comments.scrolled(),
+            (_, Side::Attachments) => self.attached.scroll(),
         })
     }
 
@@ -2633,11 +2637,13 @@ impl Viewer {
             Side::Pages => self.draw_thumbs(t, cx).into_any_element(),
             Side::Bookmarks => self.draw_bookmarks(t, cx),
             Side::Comments => self.draw_comments(t, cx),
+            Side::Attachments => self.draw_attachments(t, cx),
         };
         let below = match self.side {
             Side::Pages => Some(self.draw_thumb_slider(t, cx)),
             Side::Bookmarks => Some(self.draw_bookmark_bar(t, cx)),
             Side::Comments => Some(self.draw_comment_filter(t, cx)),
+            Side::Attachments => Some(self.draw_attachment_bar(t, cx)),
         };
         div()
             .w(px(self.sidebar_shown_width()))
@@ -3077,9 +3083,9 @@ impl Viewer {
             .child(
                 div()
                     .text_color(t.faint)
-                    .child(if wrong { "Wrong password".to_string() } else { format!("Enter the password for {name}") }),
+                    .child(if wrong { "Incorrect password. Try again.".to_string() } else { format!("{name} is password protected. Enter the password to {}.", if adding.is_some() { "add it" } else { "open it" }) }),
             )
-            .child(boxed(&self.password_field, t))
+            .child(password::password_box("open-password", &self.password_field, t, cx))
             .child(
                 div()
                     .flex()
@@ -3279,6 +3285,7 @@ impl Render for Viewer {
         self.leave_field(window, cx);
         self.leave_title(window, cx);
         self.leave_naming(window, cx);
+        self.follow_attachments(window, cx);
         // The key is not kept longer than it is needed.
         if matches!(self.certifying, Some(certificate::Certifying::Placing { .. })) && !self.is_certifying() {
             self.certifying = None;
@@ -3309,6 +3316,7 @@ impl Render for Viewer {
         self.autoscroll(window);
         if self.password.as_mut().is_some_and(|p| std::mem::take(&mut p.begins)) {
             self.password_field.update(cx, |f, cx| {
+                f.masked = true;
                 f.set_text("", cx);
                 f.take_focus(window, cx);
             });
@@ -3532,6 +3540,7 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &NewDocument, window, cx| this.new_document(window, cx)))
             .on_action(cx.listener(|this, _: &SaveClean, _, cx| this.save_clean(cx)))
             .on_action(cx.listener(|this, _: &SetPassword, window, cx| this.open_locking(window, cx)))
+            .on_action(cx.listener(|this, _: &AddAttachment, window, cx| this.add_attachment(window, cx)))
             .on_action(cx.listener(|this, _: &SplitFile, window, cx| this.open_splitting(window, cx)))
             .on_action(cx.listener(|this, _: &Compress, _, cx| this.open_compressing(cx)))
             .on_action(cx.listener(|this, _: &AddPageNumbers, window, cx| this.open_header_footer(true, window, cx)))

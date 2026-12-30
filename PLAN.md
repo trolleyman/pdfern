@@ -38,7 +38,7 @@ Agreed on 30 December 2026, in this order:
 - [x] Split into several files: "Split..." in the menu asks for every few pages, bookmarks of the first level, or the largest size of a file,
   and says how many files that makes. Then it asks for a folder, and saves "Report 1.pdf" and so on there. On the web they come as one zip.
   The open document stays as it is.
-- [ ] Attachments: "Add attachment..." in the menu, and a tab in the sidebar once the file has one. Open, save, rename and delete. PDFs open
+- [x] Attachments: "Add attachment..." in the menu, and a tab in the sidebar once the file has one. Open, save, rename and delete. PDFs open
   in a tab of PDFrond, and programs and scripts can only be saved.
 - [ ] Find and replace, from the menu and not the toolbar
 - [ ] Stamps: "Approved", "Paid", "Draft" and the like with name and date, and own pictures
@@ -66,6 +66,7 @@ Small things, asked for on 30 December 2026:
 - [x] Messages slide in, and fade away by themselves after some seconds, but not while the mouse is over them
 - [x] The sidebar slides in and out
 - [x] What is in a tab stays in place when it comes to the front
+- [x] Plainer words in the password dialogs, and an eye in the field that shows or hides the password
 - [ ] A tab that is dragged out of its window follows the mouse as a small picture (macOS and Windows), and other bars make room
   for it. Written, still to be tried by hand.
 

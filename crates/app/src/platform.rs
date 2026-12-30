@@ -21,6 +21,7 @@ pub enum Files {
     Pictures,
     /// With a private key, for signing.
     Certificates,
+    Any,
 }
 
 /// The kinds of pictures that can be read.
@@ -109,6 +110,7 @@ mod desktop {
                     FileFilter::new("All files").glob("*"),
                 ],
                 Files::Pictures => vec![pictures("Pictures"), FileFilter::new("All files").glob("*")],
+                Files::Any => vec![FileFilter::new("All files").glob("*")],
                 Files::Certificates => vec![
                     FileFilter::new("Certificates").glob("*.[pP]12").glob("*.[pP][fF][xX]"),
                     FileFilter::new("All files").glob("*"),
@@ -145,6 +147,7 @@ mod desktop {
             Files::Documents => PICTURES.into_iter().chain(OFFICE).chain(["pdf"]).collect(),
             Files::Pictures => PICTURES.to_vec(),
             Files::Certificates => vec!["p12", "pfx"],
+            Files::Any => vec![],
         };
         let paths = crate::macos::choose(&types, several);
         cx.background_executor().spawn(async move { paths.await.unwrap_or_default().iter().map(|p| read(p)).collect() })
@@ -581,6 +584,7 @@ mod web {
             Files::Pictures => pictures,
             Files::Documents => format!("application/pdf,.pdf,{},{pictures}", OFFICE.map(|o| format!(".{o}")).join(",")),
             Files::Certificates => ".p12,.pfx".into(),
+            Files::Any => String::new(),
         };
         let promise = choose_files(&accept, several);
         cx.foreground_executor().spawn(async move {

@@ -139,7 +139,7 @@ pub fn string(text: &str) -> Retained<AnyObject> {
 /// Shows the file chooser for files with these endings. GPUI's own shows all of them.
 pub fn choose(types: &[&'static str], several: bool) -> oneshot::Receiver<Vec<PathBuf>> {
     let (send, receive) = oneshot::channel();
-    let types = types.to_vec();
+    let (types, none) = (types.to_vec(), types.is_empty());
     dispatch2::DispatchQueue::main().exec_async(move || {
         // SAFETY: on the main thread. The panel can be missing, and so can the address.
         unsafe {
@@ -149,7 +149,10 @@ pub fn choose(types: &[&'static str], several: bool) -> oneshot::Receiver<Vec<Pa
             for name in types {
                 let _: () = msg_send![&*all, addObject: &*string(name)];
             }
-            let _: () = msg_send![&*panel, setAllowedFileTypes: &*all];
+            // Without any, all can be chosen.
+            if !none {
+                let _: () = msg_send![&*panel, setAllowedFileTypes: &*all];
+            }
             let _: () = msg_send![&*panel, setAllowsMultipleSelection: several];
             let send = Cell::new(Some(send));
             let shown = panel.clone();

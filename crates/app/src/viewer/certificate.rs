@@ -339,7 +339,7 @@ impl Viewer {
             )
             .when(file.is_some(), |d| {
                 d.child(label(if *wrong { "Wrong password" } else { "Certificate password" }))
-                    .child(boxed(&self.certificate_field, t))
+                    .child(password::password_box("certificate-password", &self.certificate_field, t, cx))
                     .child(label("Appearance"))
                     .child(Self::signature_choices(saved, *look, t, cx))
             })

@@ -8,6 +8,8 @@ pub(super) enum Subject {
     Bookmark(u32),
     /// With its page and id, and whether it leads to an address.
     Link(usize, usize, bool),
+    /// By its place in the list.
+    Attachment(usize),
 }
 
 /// An open menu, at this window position.
@@ -64,6 +66,13 @@ impl Viewer {
                 ],
                 row("delete", "Delete", Box::new(move |this, _, cx| this.delete_bookmark(id, cx))),
             ),
+            Subject::Attachment(at) => {
+                let open = self.can_open_attachment(at).then(|| row("open", "Open", Box::new(move |this, window, cx| this.open_attachment(at, window, cx))));
+                let mut rows: Vec<_> = open.into_iter().collect();
+                rows.push(row("save-as", "Save as...", Box::new(move |this, window, cx| this.save_attachment(at, window, cx))));
+                rows.push(row("pen", "Rename", Box::new(move |this, window, cx| this.name_attachment(at, window, cx))));
+                (rows, row("delete", "Delete", Box::new(move |this, _, cx| this.delete_attachment(at, cx))))
+            }
             Subject::Link(page, id, has_address) => {
                 let mut rows = vec![row("link", "Edit link...", Box::new(move |this, window, cx| this.edit_link(page, id, window, cx)))];
                 if has_address {

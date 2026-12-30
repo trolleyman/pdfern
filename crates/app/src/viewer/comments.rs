@@ -21,6 +21,7 @@ pub(super) enum Side {
     Pages,
     Bookmarks,
     Comments,
+    Attachments,
 }
 
 /// A comment, and the text on the page that it is about.
@@ -752,7 +753,9 @@ impl Viewer {
     /// What the sidebar can show.
     pub(super) fn draw_tabs(&self, t: Theme, cx: &mut Context<Self>) -> Div {
         let comments = self.comments.has_any() || self.side == Side::Comments;
-        let tight = comments && self.sidebar_shown_width() < ROOM;
+        let attachments = !self.attached.list.is_empty();
+        // All four never fit with their names.
+        let tight = comments && attachments || (comments || attachments) && self.sidebar_shown_width() < ROOM;
         let side = self.side;
         let tab = |to: Side, icon: &'static str, name: &'static str| {
             div()
@@ -783,6 +786,7 @@ impl Viewer {
             .child(tab(Side::Pages, "page", "Pages"))
             .child(tab(Side::Bookmarks, "bookmark", "Bookmarks"))
             .when(comments, |d| d.child(tab(Side::Comments, "comment", "Comments")))
+            .when(attachments, |d| d.child(tab(Side::Attachments, "attachment", "Attachments")))
     }
 
     // Beside what is chosen

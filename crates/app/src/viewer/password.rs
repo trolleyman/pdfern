@@ -5,8 +5,6 @@ use super::*;
 pub(super) struct Locking {
     first: Entity<Field>,
     second: Entity<Field>,
-    /// Whether what is typed can be read.
-    shown: bool,
     /// The file has a password already.
     has_one: bool,
     problem: Option<SharedString>,
@@ -16,11 +14,42 @@ pub(super) struct Locking {
 /// What is wrong with a password typed twice, if anything.
 fn problem(first: &str, second: &str) -> Option<&'static str> {
     match (first, second) {
-        ("", _) => Some("Enter a password."),
-        (_, "") => Some("Confirm the password."),
-        (a, b) if a != b => Some("Passwords do not match."),
+        ("", _) => Some("Enter a password"),
+        (_, "") => Some("Confirm the password"),
+        (a, b) if a != b => Some("The passwords don't match"),
         _ => None,
     }
+}
+
+/// A field for a password, with an eye in it that shows or hides what is typed.
+pub(super) fn password_box(id: &'static str, field: &Entity<Field>, t: Theme, cx: &mut Context<Viewer>) -> Div {
+    let hidden = field.read(cx).masked;
+    let own = field.clone();
+    let eye = div()
+        .id(id)
+        .flex_none()
+        .size(px(22.0))
+        .rounded(px(4.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .hover(|s| s.bg(t.hover))
+        .tooltip(tip(if hidden { "Show password" } else { "Hide password" }.into()))
+        .child(svg().path(if hidden { "eye" } else { "eye-off" }).size(px(17.0)).text_color(t.faint))
+        // The field keeps the focus.
+        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+            window.prevent_default();
+            cx.stop_propagation();
+        })
+        .on_click(cx.listener(move |_, _, _, cx| {
+            own.update(cx, |f, cx| {
+                f.masked = !f.masked;
+                cx.notify();
+            });
+            cx.notify();
+        }));
+    let row = div().pl_2().pr(px(3.0)).py(px(3.0)).flex().items_center().gap_1().rounded(px(5.0)).bg(t.field).border_1().border_color(t.line);
+    row.child(div().flex_1().min_w_0().child(field.clone())).child(eye)
 }
 
 impl Viewer {
@@ -37,7 +66,7 @@ impl Viewer {
         });
         let subscriptions = [&first, &second].map(|f| cx.subscribe_in(f, window, Self::locking_event));
         first.update(cx, |f, cx| f.take_focus(window, cx));
-        self.locking = Some(Locking { first, second, shown: false, has_one, problem: None, _subscriptions: subscriptions });
+        self.locking = Some(Locking { first, second, has_one, problem: None, _subscriptions: subscriptions });
         cx.notify();
     }
 
@@ -78,11 +107,11 @@ impl Viewer {
         let (first, second) = (panel.first.read(cx).text(), panel.second.read(cx).text());
         let locked = match problem(first, second) {
             Some(problem) => Err(problem.into()),
-            None => document.with_password(first).map_err(|e| format!("Could not set the password: {}.", e.0).into()),
+            None => document.with_password(first).map_err(|e| format!("Could not set the password: {}", e.0).into()),
         };
         match locked {
             Ok(new) => {
-                let text = if panel.has_one { "The new password will be applied when you save." } else { "The password will be applied when you save." };
+                let text = if panel.has_one { "Save the file to change its password" } else { "Save the file to protect it with the password" };
                 self.close_locking(window, cx);
                 self.edit(new, "set password", cx);
                 self.say(text, cx);
@@ -99,7 +128,7 @@ impl Viewer {
         if let Some(document) = &self.document {
             let new = document.without_password();
             self.edit(new, "remove password", cx);
-            self.say("The password will be removed when you save.", cx);
+            self.say("Save the file to remove its password", cx);
         }
     }
 
@@ -107,10 +136,9 @@ impl Viewer {
     pub(super) fn say_password(&mut self, new: &Document, old: &Document, cx: &mut Context<Self>) {
         if !new.same_password(old) {
             let text = match (new.changes_password(), new.has_password()) {
-                (true, true) => "The new password will be applied when you save.",
-                (true, false) => "The password will be removed when you save.",
-                (false, true) => "The password will not be changed.",
-                (false, false) => "No password will be set.",
+                (true, true) => "Save the file to use the new password",
+                (true, false) => "Save the file to remove its password",
+                (false, _) => "Password change undone",
             };
             self.say(text, cx);
         }
@@ -119,38 +147,23 @@ impl Viewer {
     pub(super) fn locking_panel(&self, t: Theme, cx: &mut Context<Self>) -> Option<Div> {
         let panel = self.locking.as_ref()?;
         let faint = |text: &'static str| div().text_color(t.faint).child(text);
-        let about = if panel.has_one { "This file is password protected." } else { "A password will be required to open this file." };
-        let show = text_button("password-show", if panel.shown { "Hide" } else { "Show" }, false, t).w(px(72.0)).px_0().text_center();
-        let show = show.on_click(cx.listener(|this, _, _, cx| {
-            if let Some(panel) = &mut this.locking {
-                panel.shown = !panel.shown;
-                for field in [&panel.first, &panel.second] {
-                    field.update(cx, |f, cx| {
-                        f.masked = !panel.shown;
-                        cx.notify();
-                    });
-                }
-                cx.notify();
-            }
-        }));
-        let row = || div().flex().items_center().gap_2();
+        let about = if panel.has_one { "This PDF is password protected." } else { "Anyone opening this PDF will need to enter the password." };
         let signed = self.document.as_ref().is_some_and(|d| !d.changes_password()) && !self.signed.is_empty();
         let has_one = panel.has_one;
         // Preview on macOS refuses the right password if it has an accent, though the system below it does not.
         let unusual = !panel.first.read(cx).text().is_ascii();
         let panel = Self::panel(t)
             .w(px(420.0))
-            .child(Self::panel_title("Password"))
+            .child(Self::panel_title(if has_one { "Change password" } else { "Set password" }))
             .child(faint(about))
-            .child(row().child(boxed(&panel.first, t).flex_1().min_w_0()).child(show))
-            // As wide as the one above.
-            .child(row().child(boxed(&panel.second, t).flex_1().min_w_0()).child(div().w(px(72.0)).flex_none()))
+            .child(password_box("first-password", &panel.first, t, cx))
+            .child(password_box("second-password", &panel.second, t, cx))
             .when(unusual, |d| {
-                d.child(faint("Some programs, such as Preview, only accept unaccented letters, digits and punctuation in passwords."))
+                d.child(faint("Some apps, such as Preview, don't accept accented letters in passwords."))
             })
             .children(panel.problem.clone().map(|p| div().child(p)))
-            .child(faint("A forgotten password can't be recovered, and the file can't be opened without it."))
-            .when(signed, |d| d.child("This file is signed. Changing the password will invalidate the signature."))
+            .child(faint("If you forget the password, it can't be recovered."))
+            .when(signed, |d| d.child("This PDF is signed. Changing the password will invalidate the signature."))
             .child(
                 div()
                     .pt_1()
@@ -166,7 +179,7 @@ impl Viewer {
                         this.close_locking(window, cx);
                     })))
                     .child(
-                        text_button("password-use", if has_one { "Change" } else { "Set password" }, true, t)
+                        text_button("password-use", if has_one { "Change password" } else { "Set password" }, true, t)
                             .on_click(cx.listener(|this, _, window, cx| this.use_password(window, cx))),
                     ),
             );

@@ -48,6 +48,7 @@ pub(super) fn menus(single: bool) -> Menus {
         e("save-as", "Export as Word document...", Document, SaveWord),
         e("picture", if single { "Export as image..." } else { "Export as images..." }, Document, SaveImages),
         None,
+        e("attachment", "Add attachment...", Document, super::AddAttachment),
         e("info", "Document details", Document, ShowDocument),
         e("lock", "Password...", Document, SetPassword),
         e("split", "Split...", Document, SplitFile),
