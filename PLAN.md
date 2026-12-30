@@ -38,6 +38,50 @@ Known limits of what came with v0.1.5:
 - Markdown has no colours for code and no formulas. Pictures from the web are not fetched, and show as a link.
 - Text can be turned with the Move tool, but not made larger or smaller.
 
+### After v0.1.5: menus, panels and the sidebar
+
+Asked for on 30 December 2026. **How each is solved is only proposed, and Callum has to agree before it is built.**
+
+Toolbars:
+
+- [ ] The tools at the bottom are in clearer groups, as the one in the middle is too long. Proposed, with a line between each: select, edit
+  text, move | highlight, underline, strikethrough, comment | text box, draw, erase, shapes | picture, signature, stamp | form field
+- [ ] At the top, the page, zoom and fit are on the right with the other buttons, with a line between fit and undo
+
+File menu, where document details are in an odd place, the group from attachments to print has no clear sense, and some names do not say what
+they do ("Add attachment..." but only "Password..."):
+
+- [ ] "Export as" is "Save as": "Save as Word document...", "Save as images..."
+- [ ] Proposed: File keeps new and open, the ways to save, print, and quit. A new menu "Document" has details, "Add attachment...", "Set password..."
+  ("Change password..." if there is one), "Split into files...", "Compress...", "Recognise text" and "Remove personal information..."
+
+Document details:
+
+- [ ] No buttons for recognising text and for removing personal information, which are in the menu instead. See whether the room on the right of
+  "Close" is right then, as it looks too wide.
+- [ ] The values, such as the file, folder and dates, can be selected and copied
+- [ ] Say how keywords are separated. The app keeps them as they are typed, and most programs use commas, so proposed is a hint in the field.
+- [ ] "Scans: 1 page" is not clear. It counts pages that are only a picture of text. Proposed: "Without text: 1 page (scanned)", and only if
+  there are some.
+
+Password:
+
+- [ ] The cursor blinks. No text field in the app does that yet, so it is for all of them.
+- [ ] One eye, in the first field, which shows or hides both
+- [ ] "The passwords don't match" moves nothing. Proposed: it takes the place of the explanation at the top, above the fields.
+
+Splitting and messages:
+
+- [ ] The split panel keeps its height when changing between pages, bookmarks and file size
+- [ ] Messages about saved files stay longer, and a click shows the files in their folder. Proposed: "Show in folder" as a button in the message.
+
+Sidebar:
+
+- [ ] Highlights without any words are not listed or counted as comments. Proposed: only what has a text or an answer is.
+- [ ] The tabs look more like tabs, connected to what is below them. Proposed: Pages and Bookmarks always show, and a "..." has the others, such as
+  comments, attachments and layers. The one that is open shows beside them.
+- [ ] Moving a bookmark is animated, so that it is plain what goes where. Proposed: as with pages, the others make room, and it glides there.
+
 With more than three tabs, the sidebar always shows icons.
 
 Only if people ask: Bates numbering, PDF/A, comparing two PDFs, and checking whether a certificate can be trusted.
