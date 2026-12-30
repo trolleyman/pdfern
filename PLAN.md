@@ -87,6 +87,8 @@ Pages:
 
 - [ ] The room between pages is the same at every zoom, so it looks large when zoomed out. Proposed: below 100% it shrinks with the pages, down to
   a few pixels.
+- [ ] A small picture that is made larger is very blurred while the mouse is held, also past its frame. `update_float` in `viewer/float.rs`
+  stretches what was drawn before, and only draws again after. Proposed: draw it again on the way once it has grown by half.
 
 Sidebar:
 
