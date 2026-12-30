@@ -64,7 +64,7 @@ Run the tests with `cargo test`, and the desktop tests with `scripts/test-deskto
 
 ## Privacy
 
-PDFrond collects no data, and files never leave the computer. See the [privacy statement](PRIVACY.md).
+PDFrond does not collect any data. See the [privacy statement](PRIVACY.md).
 
 ## Licence
 

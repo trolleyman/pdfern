@@ -310,7 +310,7 @@ mod tests {
 
     #[test]
     fn privacy_can_be_read() {
-        assert!(PRIVACY[0].0.starts_with("PDFrond collects no data."));
+        assert!(PRIVACY[0].0.starts_with("PDFrond does not collect any data"));
         let links: Vec<_> = PRIVACY.iter().filter_map(|l| l.1).collect();
         assert!(links.len() == 2 && links.iter().all(|l| l.starts_with("https://") && !l.contains(['(', ')'])));
         assert!(PRIVACY.iter().all(|l| !l.0.contains("](")));
