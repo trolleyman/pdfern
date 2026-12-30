@@ -1,4 +1,6 @@
 //! Marking up pages: the tools, and choosing, moving, resizing, turning and cropping what is on a page.
+mod shape_bar;
+
 use super::steps::{Did, Steps};
 use super::*;
 use std::time::Duration;
@@ -323,9 +325,8 @@ pub(super) struct Typing {
 /// The lists that buttons in the bars open.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum List {
-    Dash,
-    Start,
-    End,
+    /// How a line looks.
+    Line,
     /// Tools without a button of their own.
     More,
 }
@@ -410,6 +411,8 @@ pub(super) struct Markup {
     /// For figures: the last one, its line and corners, and what is inside.
     figure: Figure,
     edge: f32,
+    /// The last thickness that was not none.
+    last_edge: f32,
     round: f32,
     dash: Dash,
     /// Of an arrow.
@@ -476,6 +479,7 @@ impl Markup {
             eraser: 12.0,
             figure: Figure::Box,
             edge: 2.0,
+            last_edge: 2.0,
             round: 0.0,
             dash: Dash::Solid,
             ends: [End::None, End::Arrow],
@@ -571,6 +575,11 @@ impl Markup {
     /// Whether it is a text box that says nothing yet.
     pub(super) fn is_typing_form(&self) -> bool {
         self.form.is_some()
+    }
+
+    /// Whether the colours that were used last are for the inside of a figure.
+    pub(super) fn for_inside(&self) -> bool {
+        self.for_inside
     }
 
     pub(super) fn is_blank(&self) -> bool {
@@ -2705,11 +2714,6 @@ impl Viewer {
         figure && self.markup.for_inside
     }
 
-    /// Not if there is nothing inside of a figure, and the colours are for that.
-    fn has_color(&mut self, chosen: bool) -> bool {
-        !self.colors_inside(chosen) || if chosen { self.chosen().is_some_and(|(_, a)| a.fill.is_some()) } else { self.markup.inside.is_some() }
-    }
-
     /// Fills a figure, or takes its filling away.
     fn set_inside(&mut self, chosen: bool, c: Option<Rgb>, trying: bool, cx: &mut Context<Self>) {
         cx.notify();
@@ -2738,6 +2742,9 @@ impl Viewer {
             // What is already drawn keeps its colour.
             self.finish_strokes(cx);
             let tool = self.painting(false);
+            if matches!(tool, Tool::Figure(_)) && self.markup.edge == 0.0 {
+                self.markup.edge = self.markup.last_edge;
+            }
             return self.remember_paint(tool, c, opacity);
         }
         if let Some(draft) = &mut self.markup.draft {
@@ -2756,9 +2763,18 @@ impl Viewer {
         let Some((page, a)) = self.chosen() else { return };
         // The next one gets it too.
         self.remember_paint(self.markup.tool_for(a.kind), c, opacity);
-        let faded = |new: Result<Document, pdfrond_pdf::Error>| match new {
-            Ok(new) if (a.opacity - opacity).abs() > 0.004 => new.change_annotation(page, a.id, Change::Opacity(opacity)),
-            other => other,
+        // A colour for an outline that is not there brings it back.
+        let gone = matches!(a.kind, Kind::Figure(_)) && a.width == 0.0;
+        let edge = self.markup.last_edge;
+        if gone {
+            self.markup.edge = edge;
+        }
+        let faded = |new: Result<Document, pdfrond_pdf::Error>| {
+            let new = if gone { new?.change_annotation(page, a.id, Change::Width(edge)) } else { new };
+            match new {
+                Ok(new) if (a.opacity - opacity).abs() > 0.004 => new.change_annotation(page, a.id, Change::Opacity(opacity)),
+                other => other,
+            }
         };
         if a.faces.iter().any(|f| f.1.color.is_some())
             && let Some(base) = self.base()
@@ -2767,7 +2783,7 @@ impl Viewer {
             let plain = base.change_annotation(page, a.id, Change::Styled(&a.text, &faces));
             return self.show_change(faded(plain.and_then(|p| p.change_annotation(page, a.id, Change::Color(c)))), trying, cx);
         }
-        if trying || a.color != c || (a.opacity - opacity).abs() > 0.004 {
+        if trying || gone || a.color != c || (a.opacity - opacity).abs() > 0.004 {
             let changed = self.base().map(|b| faded(b.change_annotation(page, a.id, Change::Color(c))));
             changed.into_iter().for_each(|new| self.show_change(new, trying, cx));
         }
@@ -2977,18 +2993,6 @@ impl Viewer {
     // Figures
 
     /// Stands for no filling, first among the colours.
-    fn no_color(&mut self, chosen: bool, t: Theme, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        if !self.colors_inside(chosen) {
-            return None;
-        }
-        let inside = if chosen { self.chosen().and_then(|(_, a)| a.fill) } else { self.markup.inside };
-        let strike = lines(|at| vec![vec![at((2.5, 11.5)), at((11.5, 2.5))]], 1.5, rgb(0xd3302f).into());
-        let circle = div().size_full().rounded_full().bg(white()).border_1().border_color(t.line).relative().child(strike);
-        let ring = if inside.is_none() { t.accent } else { gpui::transparent_black() };
-        let none = div().id("no-color").size(px(20.0)).ml(px(4.0)).rounded_full().border_2().border_color(ring).p(px(2.0)).child(circle);
-        Some(none.tooltip(crate::style::tip("No fill".into())).on_click(cx.listener(move |this, _, _, cx| this.set_inside(chosen, None, false, cx))))
-    }
-
     /// The figures to choose from, which stay there as long as the tool is in use.
     fn figures(&self, now: Figure, t: Theme, cx: &mut Context<Self>) -> Div {
         let one = |icon: &'static str, tip: &'static str, which: Figure| {
@@ -3006,129 +3010,6 @@ impl Viewer {
             .child(one("triangle", "Triangle", Figure::Triangle))
             .child(one("line", "Line", Figure::Line))
             .child(one("arrow", "Arrow", Figure::Arrow))
-    }
-
-    /// What its colours are for.
-    fn figure_control(&mut self, t: Theme, cx: &mut Context<Self>) -> Div {
-        let button = |id: &'static str, label: &'static str, on: bool| {
-            let look = div().id(id).h(px(30.0)).px(px(8.0)).flex().items_center().rounded(px(6.0));
-            look.map(|d| if on { d.bg(t.pressed) } else { d.hover(|s| s.bg(t.hover)) }).child(label)
-        };
-        let line = || div().w(px(1.0)).h(px(18.0)).mx(px(3.0)).bg(t.line);
-        let part = |id, label, inside: bool| {
-            button(id, label, self.markup.for_inside == inside).on_click(cx.listener(move |this, _, _, cx| {
-                this.close_picker(cx);
-                this.markup.for_inside = inside;
-                cx.notify();
-            }))
-        };
-        let (edge, inside) = (part("edge", "Outline", false), part("inside", "Fill", true));
-        div().flex().items_center().gap(px(2.0)).child(edge).child(inside).child(line())
-    }
-
-    /// How round the corners of a box are, apart from what comes before.
-    fn round_control(&mut self, chosen: bool, space: (bool, f32), t: Theme, cx: &mut Context<Self>) -> Div {
-        let round = self.size_control(Measure::Round, chosen, space, t, cx);
-        div().flex().items_center().child(between(t)).child(div().px(px(5.0)).text_color(t.faint).child("Corners")).child(round)
-    }
-
-    /// How the lines of a figure are, and for one from one point to another, its ends.
-    fn line_control(&mut self, figure: Figure, chosen: bool, up: bool, t: Theme, cx: &mut Context<Self>) -> Div {
-        let a = self.chosen().filter(|_| chosen).map(|c| c.1);
-        let own = if figure == Figure::Arrow { self.markup.ends } else { [End::None; 2] };
-        let (dash, ends) = a.map_or((self.markup.dash, own), |a| (a.dash, a.ends));
-        let icon = |dash: Dash| match dash {
-            Dash::Solid => ("line-solid", "Solid"),
-            Dash::Dashed => ("line-dashed", "Dashed"),
-            Dash::Dotted => ("line-dotted", "Dotted"),
-        };
-        let mut row = div().flex().items_center().gap(px(2.0));
-        if figure.is_line() {
-            row = row.child(self.end_control(0, ends, chosen, up, t, cx));
-        }
-        let rows = Dash::ALL.map(|d| {
-            let (path, name) = icon(d);
-            (path, name, d == dash, Box::new(move |this: &mut Viewer, cx: &mut Context<Viewer>| this.use_dash(chosen, d, cx)) as Box<dyn Fn(&mut Viewer, &mut Context<Viewer>)>)
-        });
-        row = row.child(self.list_control(List::Dash, icon(dash).0, "Line style", false, rows.into(), up, t, cx));
-        if figure.is_line() {
-            row = row.child(self.end_control(1, ends, chosen, up, t, cx));
-        }
-        row
-    }
-
-    fn end_control(&mut self, which: usize, ends: [End; 2], chosen: bool, up: bool, t: Theme, cx: &mut Context<Self>) -> Div {
-        let icon = |end: End| match end {
-            End::None => ("end-none", "None"),
-            End::Arrow => ("end-arrow", "Arrow"),
-            End::Open => ("end-open", "Open arrow"),
-            End::Circle => ("end-circle", "Circle"),
-            End::Square => ("end-square", "Square"),
-            End::Bar => ("end-bar", "Bar"),
-        };
-        let rows = End::ALL.map(|end| {
-            let (path, name) = icon(end);
-            let mut new = ends;
-            new[which] = end;
-            (path, name, end == ends[which], Box::new(move |this: &mut Viewer, cx: &mut Context<Viewer>| this.use_ends(chosen, new, cx)) as Box<dyn Fn(&mut Viewer, &mut Context<Viewer>)>)
-        });
-        let (list, tip) = [(List::Start, "Start of the line"), (List::End, "End of the line")][which];
-        self.list_control(list, icon(ends[which]).0, tip, which == 0, rows.into(), up, t, cx)
-    }
-
-    /// A button that shows what is chosen, and opens a list with the others. `back` is whether its icons point the other way.
-    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-    fn list_control(
-        &mut self,
-        list: List,
-        icon: &'static str,
-        tip: &'static str,
-        back: bool,
-        rows: Vec<(&'static str, &'static str, bool, Box<dyn Fn(&mut Viewer, &mut Context<Viewer>)>)>,
-        up: bool,
-        t: Theme,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let open = self.markup.list == Some(list);
-        let picture = move |path: &'static str| {
-            let picture = svg().path(path).size(px(20.0)).flex_none().text_color(t.text);
-            if back { picture.with_transformation(Transformation::rotate(percentage(0.5))) } else { picture }
-        };
-        let button = div()
-            .id(("list-button", list as usize))
-            .h(px(30.0))
-            .pl(px(5.0))
-            .pr(px(2.0))
-            .flex()
-            .items_center()
-            .rounded(px(6.0))
-            .map(|d| if open { d.bg(t.pressed) } else { d.hover(|s| s.bg(t.hover)) })
-            .child(picture(icon))
-            .child(svg().path("down").size(px(12.0)).text_color(t.faint))
-            .when(!open, |d| d.tooltip(crate::style::tip(tip.into())))
-            .on_hover(cx.listener(|this, over: &bool, _, _| this.markup.over_list = *over))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.close_picker(cx);
-                this.markup.list = (this.markup.list != Some(list)).then_some(list);
-                cx.notify();
-            }));
-        let panel = open.then(|| {
-            let rows = rows.into_iter().enumerate().map(|(i, (path, name, on, act))| {
-                let row = div().id(("list-row", i)).px_2().py(px(4.0)).flex().items_center().gap_2().rounded(px(5.0));
-                row.map(|d| if on { d.bg(t.pressed) } else { d.hover(|s| s.bg(t.hover)) })
-                    .child(picture(path))
-                    .child(div().whitespace_nowrap().child(name))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.markup.list = None;
-                        act(this, cx);
-                        cx.notify();
-                    }))
-            });
-            let rows: Vec<_> = rows.collect();
-            let place = div().absolute().left_0().map(|d| if up { d.bottom(px(34.0)) } else { d.top(px(34.0)) });
-            place.child(deferred(self.list_panel_of(t, cx).children(rows)))
-        });
-        div().relative().child(button).children(panel)
     }
 
     /// Closes with a press anywhere else.
@@ -3193,6 +3074,7 @@ impl Viewer {
 
     fn use_size(&mut self, what: Measure, chosen: bool, size: f32, cx: &mut Context<Self>) {
         let (least, most) = what.limits();
+        let least = if what == Measure::Edge { self.least_edge(chosen) } else { least };
         let size = size.clamp(least, most);
         cx.notify();
         if what == Measure::Field {
@@ -3206,7 +3088,12 @@ impl Viewer {
             Measure::Pen if !chosen => self.markup.pen = size,
             Measure::Marker if !chosen => self.markup.marker = size,
             Measure::Eraser => self.markup.eraser = size,
-            Measure::Edge => self.markup.edge = size,
+            Measure::Edge => {
+                self.markup.edge = size;
+                if size > 0.0 {
+                    self.markup.last_edge = size;
+                }
+            }
             Measure::Round => self.markup.round = size,
             Measure::Pen | Measure::Marker | Measure::Field => {}
         }
@@ -3247,6 +3134,7 @@ impl Viewer {
 
     fn close_sizes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.markup.sizes = None;
+        self.markup.list.take_if(|l| *l == List::Line);
         self.refocus(window, cx);
         cx.notify();
     }
@@ -3386,6 +3274,8 @@ impl Viewer {
 
     /// A row of colours to choose from, the last of which can be any.
     pub(super) fn colors(&mut self, all: Palette, now: Option<Rgb>, chosen: bool, up: bool, t: Theme, cx: &mut Context<Self>) -> Div {
+        // A figure has a row for its inside and one for its line, and a press says which it is for.
+        let inside = self.markup.for_inside;
         // How opaque something is goes for all of it, so inside of a figure only the colour counts.
         let opacity = if self.colors_inside(chosen) { 1.0 } else { self.opacity_now(chosen) };
         let own = now.filter(|c| is_custom(&all, *c, opacity)).map(|c| (c, opacity));
@@ -3405,8 +3295,15 @@ impl Viewer {
                     .child(svg().path("plus").size(px(10.0)).text_color(t.text)).into_any_element()
             })
             .tooltip(|_, cx| cx.new(|_| crate::style::Tip("Custom colour".into())).into())
-            .on_click(cx.listener(move |this, _, window, cx| this.toggle_picker(chosen, custom, window, cx)));
-        let any = div().relative().child(any).children(self.color_picker(chosen, up, t, cx));
+            .on_click(cx.listener(move |this, _, window, cx| {
+                // In the other row it is another one.
+                if this.markup.for_inside != inside {
+                    this.close_picker(cx);
+                }
+                this.markup.for_inside = inside;
+                this.toggle_picker(chosen, custom, window, cx);
+            }));
+        let any = div().relative().child(any).children(self.color_picker(chosen, up, t, cx).filter(|_| self.picks_inside() == inside));
         let row = div().flex().items_center().gap(px(5.0)).px(px(4.0));
         row.children(all.into_iter().enumerate().map(|(i, c)| {
             div()
@@ -3420,6 +3317,7 @@ impl Viewer {
                 .child(div().size_full().rounded_full().bg(color(c)).when(c == [255; 3], |d| d.border_1().border_color(t.line)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.close_picker(cx);
+                    this.markup.for_inside = inside;
                     this.use_color(chosen, c, 1.0, cx);
                 }))
         }))
@@ -3449,25 +3347,19 @@ impl Viewer {
                 let (all, now) = (Markup::palette(tool), self.color_now(chosen).unwrap_or(self.markup.paint(tool).color));
                 let size = match tool {
                     Tool::Text => Some(Measure::Text),
-                    Tool::Draw => Some(Measure::Pen),
-                    Tool::Figure(_) => Some(Measure::Edge),
                     Tool::Mark(Mark::Highlight) => Some(Measure::Marker),
                     _ => None,
                 };
                 let size = size.map(|what| self.size_control(what, chosen, (true, room), t, cx));
+                let pen = (tool == Tool::Draw).then(|| self.line_button(Measure::Pen, chosen, t, cx));
                 // On two rows, as one would be too wide for many windows.
                 let faces = (tool == Tool::Text).then(|| self.face_control(chosen, t, cx));
                 let figure = if let Tool::Figure(figure) = tool { Some(figure) } else { None };
                 // What is chosen can be another one than what the tool makes.
                 let own = self.chosen().filter(|_| chosen).and_then(|(_, a)| if let Kind::Figure(f) = a.kind { Some(f) } else { None });
                 let figure = own.or(figure);
-                let line = figure.map(|f| self.line_control(f, chosen, true, t, cx));
-                let parts = figure.filter(|f| !f.is_line()).map(|_| self.figure_control(t, cx));
-                let round = figure.filter(|f| *f == Figure::Box).map(|_| self.round_control(chosen, (true, room), t, cx));
-                let (none, shown) = (self.no_color(chosen, t, cx), self.has_color(chosen));
                 // These are always there, so that choosing something moves nothing.
                 let more = matches!(tool, Tool::Text | Tool::Figure(_)).then(|| {
-                    let line = div().w(px(1.0)).h(px(18.0)).mx(px(3.0)).bg(t.line);
                     let stack = if chosen && self.markup.draft.is_none() {
                         self.stack_control(true, t, cx)
                     } else {
@@ -3479,10 +3371,14 @@ impl Viewer {
                             this.delete_chosen(window, cx);
                         }
                     }));
-                    div().flex().items_center().gap(px(2.0)).child(line).child(stack).child(delete)
+                    div().flex().flex_none().items_center().gap(px(2.0)).child(between(t)).child(stack).child(delete)
                 });
-                let row = div().flex().flex_wrap().items_center().gap(px(2.0)).children(parts).children(none);
-                let row = row.child(self.colors(all, Some(now).filter(|_| shown), chosen, true, t, cx)).when(size.is_some(), |d| d.child(between(t))).children(size).children(line).children(round).children(more);
+                let row = if let Some(figure) = figure {
+                    self.figure_rows(figure, chosen, (true, room), more.unwrap_or_else(div), t, cx)
+                } else {
+                    let row = div().flex().flex_wrap().items_center().gap(px(2.0)).child(self.colors(all, Some(now), chosen, true, t, cx));
+                    row.when(size.is_some() || pen.is_some(), |d| d.child(between(t))).children(size).children(pen).children(more)
+                };
                 Some(bar(t).flex_col().items_start().max_w(px(self.view.0 - 16.0)).children(faces).child(row))
             }
             Some(Tool::Erase) => Some(bar(t).child(self.size_control(Measure::Eraser, false, (true, room), t, cx))),
@@ -3656,13 +3552,12 @@ impl Viewer {
         let measure = match kind {
             _ if bare => None,
             Some(Kind::Text) if !locked => Some(Measure::Text),
-            Some(Kind::Drawing) if !locked => Some(Measure::Pen),
-            Some(Kind::Figure(_)) if !locked => Some(Measure::Edge),
             _ => None,
         };
         let is_cropped = kind == Some(Kind::Picture) && !bare;
         let figure = if let Some(Kind::Figure(figure)) = kind { Some(figure).filter(|_| !locked && !bare) } else { None };
         let has_faces = kind == Some(Kind::Text) && !locked && !bare;
+        let is_drawn = kind == Some(Kind::Drawing) && !locked && !bare;
         let more = a.as_ref().filter(|_| comment).map_or(0.0, |a| self.more_height(page, a.id));
         let at = if comment {
             const WIDTH: f32 = 278.0;
@@ -3674,22 +3569,20 @@ impl Viewer {
             let wide = 74.0
                 + if palette.is_some() { 230.0 } else { 0.0 }
                 + if measure.is_some() { 100.0 } else { 0.0 }
-                + figure.map_or(0.0, |f| if f.is_line() { 135.0 } else { 50.0 })
-                + if matches!(measure, Some(Measure::Pen | Measure::Edge)) { DOT + 6.0 } else { 0.0 }
-                + if figure.is_some() && self.markup.for_inside { 27.0 } else { 0.0 }
-                + if figure.is_some_and(|f| !f.is_line()) { 96.0 } else { 0.0 }
-                + if figure == Some(Figure::Box) { 172.0 } else { 0.0 }
+                + if figure.is_some() || is_drawn { 78.0 } else { 0.0 }
+                + if figure.is_some_and(|f| !f.is_line()) { 90.0 } else { 0.0 }
+                + if figure == Some(Figure::Box) { 110.0 } else { 0.0 }
                 + if is_cropped { 32.0 } else { 0.0 }
                 + if button.is_some() { 32.0 } else { 0.0 };
             let left = ((from.0 + to.0 - wide) / 2.0).min(self.view.0 - SCROLLBAR - 8.0 - wide).max(8.0);
             let lowest = self.view.1 - if self.markup.open { 64.0 } else { 0.0 };
-            let high = 42.0 + if has_faces { FACES } else { 0.0 } + if line.is_some() { 28.0 } else { 0.0 };
+            let high = 42.0 + if has_faces { FACES } else { 0.0 } + if line.is_some() { 28.0 } else { 0.0 } + if figure.is_some_and(|f| !f.is_line()) { 32.0 } else { 0.0 };
             (left, if to.1 + 12.0 + high < lowest { to.1 + 12.0 } else { (from.1 - high - 48.0).max(8.0) })
         };
         // Under the mouse it stays where it is, also when what it is for gets larger.
         let id = a.as_ref().filter(|_| self.markup.editing != Some(Editing::NewText(page))).map_or(usize::MAX, |a| a.id);
         let place = CardPlace { of: (page, id), at, scroll: self.scroll, zoom: self.zoom };
-        let held = self.markup.over_card || self.markup.sizes.is_some_and(|s| s.1) || self.is_picking(true);
+        let held = self.markup.over_card || self.markup.sizes.is_some_and(|s| s.1) || self.is_picking(true) || self.markup.list == Some(List::Line);
         let at = match &self.markup.card {
             Some(old) if held && !comment && (old.of, old.scroll, old.zoom) == (place.of, place.scroll, place.zoom) => old.at,
             _ => {
@@ -3701,42 +3594,37 @@ impl Viewer {
         let row_at = at.1 + if comment { 120.0 } else { 0.0 };
         let up = row_at > self.view.1 - row_at - 42.0;
         let room = if up { row_at } else { self.view.1 - row_at - 42.0 } - 16.0;
-        let (now, shown) = (self.color_now(true), self.has_color(true));
-        let colors = palette.zip(a.as_ref()).filter(|_| !locked).map(|(all, a)| self.colors(all, now.or(Some(a.color)).filter(|_| shown), true, up, t, cx));
+        let now = if figure.is_none() { self.color_now(true) } else { None };
+        let colors = palette.zip(a.as_ref()).filter(|_| !locked && figure.is_none()).map(|(all, a)| self.colors(all, now.or(Some(a.color)), true, up, t, cx));
+        let pen = is_drawn.then(|| self.line_button(Measure::Pen, true, t, cx));
         let size = measure.map(|what| self.size_control(what, true, (up, room), t, cx));
         let stack = (!locked && !comment && self.markup.draft.is_none()).then(|| self.stack_control(up, t, cx));
-        let none = figure.and_then(|_| self.no_color(true, t, cx));
-        let parts = figure.filter(|f| !f.is_line()).map(|_| self.figure_control(t, cx));
-        let round = figure.filter(|f| *f == Figure::Box).map(|_| self.round_control(true, (up, room), t, cx));
-        let line_style = figure.map(|f| self.line_control(f, true, up, t, cx));
-        let row = div().flex().flex_wrap().items_center().gap(px(2.0)).when(!locked, |d| {
-            d.children(parts)
-                .children(none)
-                .children(colors)
-                .when(size.is_some() && figure.is_some(), |d| d.child(between(t)))
-                .children(size)
-                .children(line_style)
-                .children(round)
-                .when(is_cropped, |d| {
-                    let look = if self.markup.cropping { Look::On } else { Look::Normal };
-                    d.child(small("crop", "Crop", look, t).on_click(cx.listener(|this, _, _, cx| {
-                        this.markup.cropping = !this.markup.cropping;
-                        cx.notify();
-                    })))
-                })
-                .child(div().flex_1())
-                .when_some(a.clone().zip(button), |d, (a, _)| {
-                    d.child(small("comment", "Comment", Look::Normal, t).on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_comment(page, &a, window, cx);
-                    })))
-                })
-                .children(stack)
-                .when(a.is_some(), |d| {
-                    d.child(small("delete", "Delete (Del)", Look::Normal, t).on_click(cx.listener(|this, _, window, cx| {
-                        this.delete_chosen(window, cx);
-                    })))
-                })
+        let crop = is_cropped.then(|| {
+            let look = if self.markup.cropping { Look::On } else { Look::Normal };
+            small("crop", "Crop", look, t).on_click(cx.listener(|this, _, _, cx| {
+                this.markup.cropping = !this.markup.cropping;
+                cx.notify();
+            }))
         });
+        let tail = div().flex().flex_none().items_center().gap(px(2.0));
+        let tail = tail
+            .when_some(a.clone().zip(button), |d, (a, _)| {
+                d.child(small("comment", "Comment", Look::Normal, t).on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_comment(page, &a, window, cx);
+                })))
+            })
+            .children(stack)
+            .when(a.is_some(), |d| {
+                d.child(small("delete", "Delete (Del)", Look::Normal, t).on_click(cx.listener(|this, _, window, cx| {
+                    this.delete_chosen(window, cx);
+                })))
+            });
+        let row = if let Some(figure) = figure {
+            self.figure_rows(figure, true, (up, room), tail, t, cx)
+        } else {
+            let row = div().flex().flex_wrap().items_center().gap(px(2.0));
+            row.when(!locked, |d| d.children(colors).children(size).children(pen).children(crop).child(div().flex_1()).child(tail))
+        };
         let faces = has_faces.then(|| self.face_control(true, t, cx));
 
         let fixed = a.as_ref().filter(|a| a.fixed_text || a.kind == Kind::Text).map(|a| a.text.clone());

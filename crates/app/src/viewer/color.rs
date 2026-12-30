@@ -12,6 +12,8 @@ const STRIP: f32 = 14.0;
 pub(super) struct Picker {
     /// For what is chosen on the page, or else for what is made next.
     chosen: bool,
+    /// For the inside of a figure rather than its line.
+    inside: bool,
     /// From 0 to 1. The square shows the last two.
     hue: f32,
     strength: f32,
@@ -109,7 +111,7 @@ impl Viewer {
             let (hue, strength, light) = from_rgb(now);
             let (square, strip, opacity_strip) = Default::default();
             self.markup.picker =
-                Some(Picker { chosen, hue, strength, light, opacity, held: None, changed: false, before: now, opacity_before: opacity, square, strip, opacity_strip });
+                Some(Picker { chosen, inside: self.markup.for_inside(), hue, strength, light, opacity, held: None, changed: false, before: now, opacity_before: opacity, square, strip, opacity_strip });
             self.color_field.update(cx, |f, cx| f.set_text(number(now), cx));
         }
         cx.notify();
@@ -221,6 +223,11 @@ impl Viewer {
 
     pub(super) fn is_dragging_color(&self) -> bool {
         self.markup.picker.as_ref().is_some_and(|p| p.held.is_some())
+    }
+
+    /// Whether the open picker is for the inside of a figure.
+    pub(super) fn picks_inside(&self) -> bool {
+        self.markup.picker.as_ref().is_some_and(|p| p.inside)
     }
 
     pub(super) fn is_picking(&self, chosen: bool) -> bool {
