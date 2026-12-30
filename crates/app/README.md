@@ -14,4 +14,4 @@ The [PDFrond](../../README.md) app for desktop and web, using [GPUI](https://www
 | `ocr.rs` | Text recognition |
 | `settings.rs` | Settings |
 
-Web version: `scripts/build-web-app.sh`. Installers: `cargo packager --release -p pdfrond-app`.
+Web version: `scripts/build-web-app.py`. Installers: `cargo packager --release -p pdfrond-app`.

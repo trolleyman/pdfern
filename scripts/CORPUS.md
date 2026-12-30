@@ -1,16 +1,16 @@
 # Test corpus
 
-`scripts/fetch-corpus.sh` downloads these into `corpus/` (gitignored). The commits are pinned in the
-script; update both places together.
+`scripts/fetch-corpus.py` downloads these into `corpus/` (gitignored). The script says which
+commit of each.
 
-| Suite | Source | Commit | Repository licence |
-| --- | --- | --- | --- |
-| `pdfjs` | https://github.com/mozilla/pdf.js `test/pdfs/` | `94483ba72639bf578df3d76622cb664e035483d8` | Apache-2.0 |
-| `pdfbox` | https://github.com/apache/pdfbox (every `*.pdf` in the repo) | `a4c0374c7d9d721c6199e612f765ea4965c00783` | Apache-2.0 |
-| `hayro` | https://github.com/LaurenzV/hayro (every `*.pdf` in the repo) | `e189820e21fb499d20fd61977a6ed9099263a3cf` | Apache-2.0 OR MIT |
-| `pdfium` | https://pdfium.googlesource.com/pdfium `testing/resources/` | `8d9f8aba18d48f3433103eae6851cde525821a26` | BSD-3-Clause and Apache-2.0 |
-| `pptx`, `docx` | https://github.com/apache/poi `test-data/slideshow/` and `test-data/document/` | `7b4112e1e35af42d24374154c54f75b0ecc9bf32` | Apache-2.0 |
-| `images` | https://github.com/image-rs/image `tests/images/` | `1cd49b1aea1680dd64d73a2b7a84ac7dcba82f08` | Apache-2.0 OR MIT |
+| Suite | Source | Repository licence |
+| --- | --- | --- |
+| `pdfjs` | https://github.com/mozilla/pdf.js `test/pdfs/` | Apache-2.0 |
+| `pdfbox` | https://github.com/apache/pdfbox (every `*.pdf` in the repo) | Apache-2.0 |
+| `hayro` | https://github.com/LaurenzV/hayro (every `*.pdf` in the repo) | Apache-2.0 OR MIT |
+| `pdfium` | https://pdfium.googlesource.com/pdfium `testing/resources/` | BSD-3-Clause and Apache-2.0 |
+| `pptx`, `docx` | https://github.com/apache/poi `test-data/slideshow/` and `test-data/document/` | Apache-2.0 |
+| `images` | https://github.com/image-rs/image `tests/images/` | Apache-2.0 OR MIT |
 
 - `pptx` and `docx` also get the files in `crates/office/samples`, which were made for this.
 - `corpus/major` holds links to a few substantial documents from these, for looking through by hand.

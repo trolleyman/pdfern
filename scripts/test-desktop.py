@@ -1,12 +1,17 @@
-#!/usr/bin/python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["jeepney"]
+# ///
 """Tests the desktop app with real mouse and keyboard input, in a private and invisible GNOME session.
 
     cargo build --release -p pdfrond-app
     scripts/test-desktop.py [folder for a screenshot of each test]
 
-Needs gnome-shell, dbus-run-session, wl-copy, the `gi` module of the system's Python and the test PDFs. The user's own session, settings and files are not touched.
+Needs gnome-shell, dbus-run-session, wl-copy and the test PDFs. The user's own session, settings and files are not touched.
 """
-import os, re, shutil, struct, subprocess, sys, tempfile, time, zlib
+import os, re, shutil, struct, subprocess, sys, time, zlib
+from desktop import Desktop, isolate
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 APP = os.path.join(os.environ.get("CARGO_TARGET_DIR", ROOT + "/target"), "release/pdfrond")
@@ -15,33 +20,12 @@ FORM = ROOT + "/corpus/pdfjs/annotation-text-widget.pdf"
 TABS = 38  # The height of the bar with the tabs, which moves the window.
 
 
-def isolated():
-    """Runs this script again with folders of its own."""
-    home = tempfile.mkdtemp(prefix="pdfrond-test-")
-    env = dict(os.environ, PDFROND_TEST_HOME=home, GSETTINGS_BACKEND="keyfile")
-    for name in ["RUNTIME_DIR", "CONFIG_HOME", "DATA_HOME", "CACHE_HOME", "STATE_HOME"]:
-        env["XDG_" + name] = f"{home}/{name}"
-        os.mkdir(env["XDG_" + name], 0o700)
-    for name in ["DISPLAY", "WAYLAND_DISPLAY"]:
-        env.pop(name, None)
-    try:
-        with open(home + "/log", "w") as log:
-            code = subprocess.run(["dbus-run-session", "--", sys.executable, *sys.argv], env=env, stderr=log, timeout=300).returncode
-        text = open(home + "/log").read()
-        if "Traceback" in text:
-            print(text[text.index("Traceback"):][:3000])
-        return code
-    finally:
-        shutil.rmtree(home, ignore_errors=True)
-
-
 def page_text(path, page, length=200):
     """The start of a page as Poppler reads it."""
     return subprocess.run(["pdftotext", "-f", str(page), "-l", str(page), path, "-"], capture_output=True, text=True).stdout[:length]
 
 
 def main():
-    from desktop import Desktop
     shots = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else None
     settings = os.environ["XDG_CONFIG_HOME"] + "/pdfrond/settings"
     # A copy, since the tests change it.
@@ -319,4 +303,5 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main() if "PDFROND_TEST_HOME" in os.environ else isolated())
+    isolate()
+    sys.exit(main())

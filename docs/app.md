@@ -48,7 +48,7 @@ and `markup_up`.
 
 ## The web
 
-    scripts/build-web-app.sh
+    scripts/build-web-app.py
     python3 -m http.server 8765 --bind 127.0.0.1 -d dist/web
 
 It needs `wasm-bindgen` in the version that `Cargo.lock` has. The app draws on a canvas. There are no threads, so long work makes room for the

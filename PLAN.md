@@ -15,6 +15,7 @@ All built:
 - [x] A bar for shapes with a row for the fill, one for the outline, and one button for the line
 - [x] Brotli streams, and pages with many clips, gradients or groups several times faster
 - [x] Documentation in `docs`
+- [x] The scripts in Python, each run by uv with what it needs, and a test of the web version that checks things
 
 ## To be tried by a person
 
@@ -72,37 +73,68 @@ Rules: [mise](https://mise.jdx.dev/dev-tools/backends/github.html), [SmartScreen
 [its apps](https://docs.brew.sh/Acceptable-Casks), [Scoop](https://github.com/ScoopInstaller/Extras),
 [Flathub](https://docs.flathub.org/docs/for-app-authors/requirements).
 
-## Publishing to crates.io
+## The crates, and publishing them
 
-Not agreed on yet. The names `pdfrond`, `pdfrond-pdf`, `pdfrond-sign` and `pdfrond-office` were free on 30 December 2026. A name can not be given back, and
-a version can not be deleted, only marked as not to be used.
+To be agreed on before anything is renamed or published. Now there are:
 
-- [ ] `pdfrond-pdf` is the one that others could use: a library that draws and changes PDFs, all in Rust. It packages as it is, at 750 KB.
-  Before that: read through what is public and make private what is only for the app, an example for each large part, a changelog, and a check of
-  the licences of what is in `assets` and `third_party`.
-- [ ] `pdfrond-sign` packages as well (19 KB). `pdfrond-office` needs a version beside the path of `pdfrond-pdf`.
-- [ ] The app can not go there as it is: its models for text recognition are larger than the 10 MB that a crate can have, and the two crates in `vendor`
-  with our fixes would be left out. `cargo install` would need both solved. mise and the installers do that job already.
-- [ ] The versions: the libraries say 0.1.0 and never changed. Once published, each change of what is public needs a new one. `cargo-semver-checks` finds
-  those, and publishing from GitHub needs no token ("trusted publishing").
+| Crate | What it is | What it needs of the others |
+| --- | --- | --- |
+| `pdfrond-pdf` | Reads, draws, changes and writes PDFs. All others are around it. | nothing |
+| `pdfrond-sign` | Makes and checks certificate signatures. Knows nothing about PDF. | nothing, only its tests use the PDF library |
+| `pdfrond-office` | Word, PowerPoint and Markdown to PDF, and PDF to Word | the PDF library, but only in one file: `write_docx.rs`, for the paragraphs that it found |
+| `pdfrond-app` | The app, whose program is called `pdfrond` | all three |
+| `pdfrond-bench` | Compares and measures drawing | the PDF library |
+| `pdfrond-wasm`, with `web` | The first web viewer, which the app replaced | the PDF library |
 
-Proposed: only `pdfrond-pdf` and `pdfrond-sign`, once what is public has been tidied.
+Proposed: **one crate for others to use, `pdfrond`**, which is `pdfrond-pdf` with a shorter name. What not everybody needs is behind features:
 
-## One language for the scripts
+```toml
+pdfrond = "0.2"                                       # Everything about PDFs
+pdfrond = { version = "0.2", features = ["sign"] }    # And signing with a certificate, in one step
+pdfrond = { version = "0.2", features = ["office"] }  # And opening Word, PowerPoint and Markdown files, and exporting to Word
+```
 
-Not agreed on yet. `scripts` has shell, Python, Swift and JavaScript for Node. Proposed: Python with [uv](https://docs.astral.sh/uv/guides/scripts/), where a comment at the
-top of each script names the version and packages that it needs, and `uv run` or `./script.py` gets them. Most of it is Python already, and the shell
-ones only start other programs, which `subprocess` does as well. Bun Shell would be shorter for those, but be one more language beside the Python that has to stay.
+- [ ] `pdfrond-sign` and `pdfrond-office` stay crates of their own below that, which `pdfrond` includes if asked. `office` brings about 90 more crates,
+  so it should not come along unasked, and apart from each other they build side by side.
+- [ ] A crate can not need one that needs it back. So `write_docx.rs` moves from `office` into `pdfrond`, behind its feature. After that,
+  `office` only makes PDFs and needs nothing of ours.
+- [ ] With the features come functions that join the parts, which the app does by hand now: `Document::open_any`, `Document::to_docx` and `Document::sign`
+- [ ] `crates/wasm` and `web` go, as nothing uses them any more
+- [ ] The app stays `pdfrond-app`. Its program can go on being called `pdfrond`.
 
-- [ ] `bench-desktop.sh`: small, and can use `desktop.py`
-- [ ] `build-web-app.sh`: runs in the release too, which then needs uv there (`astral-sh/setup-uv`)
-- [ ] `fetch-corpus.sh`: the longest one. Its commits and `CORPUS.md` say the same and could come from one list.
-- [ ] `test-ui.cjs`: with Playwright for Python, and real checks instead of only screenshots. Then GitHub can run it.
-- [ ] `test-desktop.py` and `desktop.py` need `gi` of the system, which uv can not install well. They stay with the Python of the system.
-- [ ] `test-macos.swift` stays, as it talks to macOS itself.
-- [ ] `licences.py`: only the comment at the top
+Other ways to split it, and why not:
 
-To decide on the way: whether `crates/wasm` and `web`, the earlier viewer with a build script of its own, are still worth keeping.
+- All in one crate, with `sign` and `office` as folders in it: simpler to publish, but each change of the PDF part would build all of it again.
+- The PDF library in smaller parts, such as reading, drawing and changing: they share most of what they are made of, and nobody asked for only one.
+- A small `pdfrond` that only passes on `pdfrond-pdf` and the others: avoids moving `write_docx.rs`, but is one more crate and version to keep in step.
+
+Before publishing, which can not be taken back (a name stays, and a version can only be marked as not to be used):
+
+- [ ] Read through what is public. Some of it is only for the app, and should be hidden or named better.
+- [ ] An example for each large part, a changelog, and version numbers that mean something. `cargo-semver-checks` finds changes that break others.
+- [ ] Look once more at the licences of what is in `assets` and `third_party`, as those are in the package too
+- [ ] Publish from GitHub, which needs no token ("trusted publishing"), first `pdfrond-sign` and `pdfrond-office`, then `pdfrond`
+
+All of these names were free on 30 December 2026, and the PDF library packages at 750 KB. The app can not go there: its models for text recognition are
+larger than the 10 MB that a crate can have, and our fixes in `vendor` would be left out. mise and the installers are for that.
+
+## Ideas
+
+Nice to have, none of them agreed on. The first three would help the most for the least work.
+
+- **Lines to snap to** when something is moved: the edges and middles of what is around it, and equal distances
+- **Highlights and comments as a list** to copy or save as Markdown, with their pages. Good for studying.
+- **Dark pages**: the pages themselves in dark colours, not only the app
+- **Two files side by side** in one window, or the same file at two places, perhaps scrolling together
+- **Full screen** for reading and for presentations, with the arrow keys
+- **Search in all open tabs**, and searching with patterns
+- **A command line**: `pdfrond merge`, `split`, `compress`, `text` and `to-docx`, and the same for many files at once
+- **Straighten scans**: turn them upright, cut off dark edges, and make the paper white
+- **Tables to a spreadsheet**: copy a table so that it keeps its cells, or save it as CSV
+- **Several pages on one sheet** when printing, and booklets
+- **Fill in forms with what is known**: name, address and so on, kept only on the computer
+- **Keys of one's own**, as a list in the settings
+- **Say when there is a new version**, only if somebody turns it on, as it has to ask GitHub
 
 ## Later
 

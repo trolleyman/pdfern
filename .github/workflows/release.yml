@@ -105,7 +105,7 @@ jobs:
         run: |
           version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/version = "\(.*\)"/\1/p')
           cargo install wasm-bindgen-cli --version "$version" --locked
-      - run: scripts/build-web-app.sh
+      - run: python3 scripts/build-web-app.py
       - run: tar -C dist/web -czf pdfrond-web.tar.gz .
       - uses: actions/upload-artifact@v7
         with:

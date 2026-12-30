@@ -1,4 +1,7 @@
-#!/usr/bin/python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# ///
 """Writes the licences of everything PDFrond contains to crates/app/assets/licences.txt, which the app shows.
 To be run again when dependencies change."""
 import json, os, re, subprocess

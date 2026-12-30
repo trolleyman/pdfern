@@ -25,4 +25,4 @@ The installers are not signed for Windows and macOS yet, see [PLAN.md](../PLAN.m
 ## Good to know
 
 - GitHub often has no Mac with Apple's own processor free, and gives up after a while. An Intel one then makes that installer too.
-- When dependencies change, run `python3 scripts/licences.py`, which writes the licences that the About panel shows.
+- When dependencies change, run `scripts/licences.py`, which writes the licences that the About panel shows.

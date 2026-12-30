@@ -40,7 +40,7 @@ jobs:
       - run: cargo build --release -p pdfrond-app
       - name: Try the app itself
         run: |
-          commit=$(sed -n 's/^PDFJS_COMMIT=//p' scripts/fetch-corpus.sh)
+          commit=$(sed -n 's/^PDFJS_COMMIT = "\(.*\)"/\1/p' scripts/fetch-corpus.py)
           curl -sSfL --retry 3 "https://raw.githubusercontent.com/mozilla/pdf.js/$commit/test/pdfs/tracemonkey.pdf" -o "$RUNNER_TEMP/paper.pdf"
           swift scripts/test-macos.swift "$RUNNER_TEMP/paper.pdf" screenshots
       - uses: actions/upload-artifact@v7
@@ -62,7 +62,7 @@ jobs:
       - name: Start the app
         shell: pwsh
         run: |
-          $commit = (Select-String -Path scripts/fetch-corpus.sh -Pattern '^PDFJS_COMMIT=(.*)').Matches[0].Groups[1].Value.Trim('"')
+          $commit = (Select-String -Path scripts/fetch-corpus.py -Pattern '^PDFJS_COMMIT = "(.*)"').Matches[0].Groups[1].Value
           Invoke-WebRequest "https://raw.githubusercontent.com/mozilla/pdf.js/$commit/test/pdfs/tracemonkey.pdf" -OutFile paper.pdf
           $app = Start-Process target/release/pdfrond.exe -ArgumentList paper.pdf -PassThru -RedirectStandardError errors.txt
           Start-Sleep 20

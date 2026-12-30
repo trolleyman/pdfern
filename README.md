@@ -42,7 +42,7 @@ To build from source, install [Rust](https://rustup.rs) and run:
 
 Debian and Ubuntu also need `libfontconfig-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev`. macOS needs Xcode.
 
-For the web version, run `scripts/build-web-app.sh` and serve `dist/web`.
+For the web version, run `scripts/build-web-app.py` and serve `dist/web`.
 
 ## Development
 
