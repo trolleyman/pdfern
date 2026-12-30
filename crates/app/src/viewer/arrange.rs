@@ -233,6 +233,12 @@ impl Viewer {
         cx.notify();
     }
 
+    /// Copies the text that is chosen. Whether there was some.
+    pub(super) fn arrange_copy(&self, cx: &mut App) -> bool {
+        let text = self.arrange.chosen.as_ref().filter(|c| self.is_arranging() && !c.text.is_empty()).map(|c| c.text.clone());
+        text.map(|text| cx.write_to_clipboard(ClipboardItem::new_string(text))).is_some()
+    }
+
     /// The Delete key. Whether it was meant for this.
     pub(super) fn arrange_remove(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.is_arranging() {
@@ -259,23 +265,16 @@ impl Viewer {
         if to.1 < 0.0 || from.1 > self.view.1 {
             return None;
         }
-        let wide = if chosen.text.is_empty() { 40.0 } else { 72.0 };
+        let wide = 40.0;
         let left = ((from.0 + to.0 - wide) / 2.0).min(self.view.0 - SCROLLBAR - 8.0 - wide).max(8.0);
         // Below it, or above if the tools are in the way.
         let top = if to.1 + 54.0 < self.view.1 - 64.0 { to.1 + 12.0 } else { (from.1 - 54.0).max(8.0) };
-        let copy = (!chosen.text.is_empty()).then(|| {
-            icon_button("copy", "Copy", Look::Normal, t).on_click(cx.listener(|this, _, _, cx| {
-                if let Some(chosen) = &this.arrange.chosen {
-                    cx.write_to_clipboard(ClipboardItem::new_string(chosen.text.clone()));
-                }
-            }))
-        });
         let delete = icon_button("delete", "Delete (Del)", Look::Normal, t).on_click(cx.listener(|this, _, _, cx| {
             this.arrange_remove(cx);
         }));
         let card = div().id("arrange-card").absolute().left(px(left)).top(px(top)).p(px(4.0)).flex().gap(px(2.0)).rounded(px(10.0));
         let card = card.bg(t.panel).border_1().border_color(t.line).shadow_lg().occlude();
-        Some(card.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).children(copy).child(delete))
+        Some(card.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(delete))
     }
 
     /// Lets go of what is chosen. Whether there was something.

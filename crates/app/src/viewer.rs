@@ -1932,7 +1932,7 @@ impl Viewer {
     }
 
     fn copy(&mut self, _: &CopyText, _: &mut Window, cx: &mut Context<Self>) {
-        if self.copy_field(cx) || self.copy_pages(cx) {
+        if self.copy_field(cx) || self.copy_pages(cx) || self.arrange_copy(cx) {
             return;
         }
         let (Some((a, b)), Some(document)) = (self.selected(), self.document.clone()) else { return };
