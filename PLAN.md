@@ -48,8 +48,8 @@ Toolbars:
   text, move | highlight, underline, strikethrough, comment | text box, draw, erase, shapes | picture, signature, stamp | form field
 - [ ] A "..." at the end of the tools at the bottom, for those that have no button there. It has "Redact". Proposed: also "Links" and "Sign with
   certificate...", and on narrow windows whatever does not fit, instead of a second row.
-- [ ] A tool for links in there, which shows all links on the pages and lets them be edited. Proposed: one tool instead of "Link...", which frames
-  each link, shows where it leads, changes or removes it with a click, and adds one by dragging.
+- [ ] A tool for links in there, which shows all links on the pages, edits them and adds new ones. Proposed: it takes the place of "Link...",
+  frames each link, shows where it leads, changes or removes it with a click, and adds one by dragging.
 - [ ] At the top, the page, zoom and fit are on the right with the other buttons, with a line between fit and undo
 - [ ] For shapes, it is not clear that the second number is for the corners. Proposed: a line before "Corners", and one before the first number.
 - [ ] Each tool remembers its own colour and size, rather than sharing them. Now, highlights and comments share one colour, and all
