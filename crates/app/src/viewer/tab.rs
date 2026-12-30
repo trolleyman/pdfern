@@ -21,6 +21,7 @@ impl EventEmitter<TabEvent> for Viewer {}
 pub struct Moved {
     name: SharedString,
     path: Option<PathBuf>,
+    source: Option<PathBuf>,
     document: Option<Arc<Document>>,
     versions: edit::Versions,
     bookmarks: Vec<Bookmark>,
@@ -42,8 +43,9 @@ impl Viewer {
         if self.document.is_some() { self.name.clone() } else { "New tab".into() }
     }
 
+    /// Where the file is, or the one that the document was made from.
     pub fn path(&self) -> Option<&std::path::Path> {
-        self.path.as_deref()
+        self.path.as_deref().or(self.source.as_deref())
     }
 
     /// Whether a file can be opened here without giving something up.
@@ -140,6 +142,7 @@ impl Viewer {
         Moved {
             name: self.name.clone(),
             path: self.path.take(),
+            source: self.source.take(),
             document: self.document.take(),
             versions: std::mem::take(&mut self.versions),
             bookmarks: std::mem::take(&mut self.bookmarks),
@@ -159,7 +162,7 @@ impl Viewer {
 
     /// Goes on with a document from another window, in a tab that was just made.
     pub fn move_in(&mut self, from: Moved, cx: &mut Context<Self>) {
-        (self.name, self.path, self.versions) = (from.name, from.path, from.versions);
+        (self.name, self.path, self.source, self.versions) = (from.name, from.path, from.source, from.versions);
         (self.bookmarks, self.unfolded, self.signed, self.message) = (from.bookmarks, from.unfolded, from.signed, from.message);
         (self.zoom, self.fit, self.columns, self.scroll) = (from.zoom, from.fit, from.columns, from.scroll);
         (self.side, self.sidebar, self.sidebar_size) = (from.side, from.sidebar, from.sidebar_size);

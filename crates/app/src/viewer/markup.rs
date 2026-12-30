@@ -697,7 +697,7 @@ impl Viewer {
 
     /// Whether something is being typed or drawn that is not in the document yet.
     pub(super) fn has_unfinished(&self, cx: &App) -> bool {
-        if self.typed_title(cx).is_some() || self.is_typing_setting() || self.is_answering(cx) || self.has_typed_over() || self.is_naming(cx) {
+        if self.typed_title(cx).is_some() || self.typed_details(cx).is_some() || self.is_typing_setting() || self.is_answering(cx) || self.has_typed_over() || self.is_naming(cx) {
             return true;
         }
         if let Some(draft) = &self.markup.draft {

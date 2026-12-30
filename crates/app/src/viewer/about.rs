@@ -68,6 +68,9 @@ impl Viewer {
         self.focus.focus(window, cx);
         if what == Some(About::Document) {
             self.finish_markup(cx);
+        }
+        self.end_details(what, window, cx);
+        if what == Some(About::Document) {
             self.count_scans(cx);
         }
         cx.notify();
@@ -192,10 +195,9 @@ impl Viewer {
         let close = |id: &'static str, label: &'static str, strong: bool, to: Option<About>| {
             text_button(id, label, strong, t).on_click(cx.listener(move |this, _, window, cx| this.show_about(to, window, cx)))
         };
-        let label = |name: &'static str| div().w(px(56.0)).flex_none().text_color(t.faint).child(name);
-        let path = self.path.as_ref().map(|p| std::path::absolute(p).unwrap_or(p.clone()));
+        let label = |name: &'static str| div().w(px(84.0)).flex_none().text_color(t.faint).child(name);
+        let path = self.path().map(|p| std::path::absolute(p).unwrap_or(p.into()));
         let folder = path.as_ref().and_then(|p| p.parent()).map(|p| SharedString::from(p.to_string_lossy().into_owned()));
-        let title = Some(self.document.as_ref().and_then(|d| d.title()).map_or("None".into(), SharedString::from));
         let pages = SharedString::from(self.sizes.len().to_string());
         let scans = self.scan_count();
         let scanned = SharedString::from(match scans {
@@ -204,9 +206,9 @@ impl Viewer {
             Some(1) => "1 page".into(),
             Some(n) => format!("{n} pages"),
         });
-        let facts = [("File", Some(self.name.clone())), ("Title", title), ("Folder", folder), ("Pages", Some(pages)), ("Scans", Some(scanned))];
+        let facts = [("File", Some(self.name.clone())), ("Folder", folder), ("Pages", Some(pages)), ("Scans", Some(scanned))].into_iter().chain(self.origin_facts());
         let facts = div().flex().flex_col().gap_1().children(
-            facts.into_iter().filter_map(|(name, v)| Some(div().flex().gap_3().child(label(name)).child(div().flex_1().min_w_0().child(v?)))),
+            facts.filter_map(|(name, v)| Some(div().flex().gap_3().child(label(name)).child(div().flex_1().min_w_0().child(v?)))),
         );
         let panel = match self.about? {
             About::App => Self::panel(t)
@@ -246,7 +248,9 @@ impl Viewer {
                 self.list_panel(licence.name, list, About::Licences, t, cx)
             }
             About::Document => Self::panel(t)
+                .w(px(440.0))
                 .child(Self::panel_title("Document details"))
+                .children(self.draw_details(label, t))
                 .child(facts)
                 .child(
                     div()
@@ -258,6 +262,7 @@ impl Viewer {
                                 this.recognize(window, cx);
                             })))
                         })
+                        .child(self.personal_button(t, cx))
                         .child(div().flex_1())
                         .child(close("document-close", "Close", true, None))
                 ),

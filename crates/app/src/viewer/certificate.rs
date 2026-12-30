@@ -23,7 +23,7 @@ pub(super) const MONTHS: [&str; 12] =
     ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
 /// `D:20261228120000Z` as people write it.
-fn written_date(time: &str) -> Option<String> {
+pub(super) fn written_date(time: &str) -> Option<String> {
     let digits = time.strip_prefix("D:").unwrap_or(time);
     let part = |r: std::ops::Range<usize>| digits.get(r)?.parse::<usize>().ok();
     Some(format!("{} {} {}", part(6..8)?, MONTHS.get(part(4..6)?.checked_sub(1)?)?, part(0..4)?))

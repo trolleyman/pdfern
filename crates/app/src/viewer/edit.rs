@@ -387,6 +387,7 @@ impl Viewer {
             self.markup_up(window, cx);
         }
         self.keep_title(cx);
+        self.keep_details(cx);
         self.finish_naming(cx);
         let typing = self.pause_typing(cx);
         let document = self.document.clone().filter(|_| !self.versions.saving);
@@ -428,6 +429,7 @@ impl Viewer {
                     Ok(Some(place)) => {
                         this.name = place.name.into();
                         this.path = place.path;
+                        this.source = None;
                         this.remember_file(cx);
                         this.versions.stamp = place.stamp;
                         this.versions.saved = Some(document.clone());

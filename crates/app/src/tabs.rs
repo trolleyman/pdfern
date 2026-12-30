@@ -6,11 +6,18 @@ use crate::style::{Look, Theme, icon_button, text_button, tip};
 use crate::viewer::Moved;
 use crate::viewer::{CloseWindow, NewTab, NextTab, PreviousTab, ReopenTab, TabEvent, Viewer};
 use gpui::{prelude::FluentBuilder, *};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+#[cfg(not(target_family = "wasm"))]
+use std::time::Instant;
+#[cfg(target_family = "wasm")]
+use web_time::Instant;
 
 /// The height of the bar.
 pub const BAR: f32 = 38.0;
+/// How far below the top of the bar tabs start.
+const TAB_TOP: f32 = 5.0;
 const WIDEST: f32 = 220.0;
 const NARROWEST: f32 = 120.0;
 /// Without this much room, there is only the name of the file and a list.
@@ -63,6 +70,9 @@ pub struct Tabs {
     /// Files whose tabs were closed, the last one at the end.
     closed: Vec<PathBuf>,
     held: Option<Held>,
+    /// How far tabs still are from their places, so that they glide there, and when they last moved.
+    away: HashMap<EntityId, f32>,
+    moved: Option<Instant>,
     carried: Option<Carried>,
     /// The tab that pages are held over, and a number for each time that this changes.
     hovered: (Option<EntityId>, usize),
@@ -135,6 +145,8 @@ impl Tabs {
             focus: cx.focus_handle(),
             closed: vec![],
             held: None,
+            away: HashMap::new(),
+            moved: None,
             carried: None,
             hovered: (None, 0),
             bar_held: false,
@@ -412,6 +424,12 @@ impl Tabs {
         // To the place that its middle is over.
         let to = (((start + wide / 2.0) / wide).max(0.0) as usize).min(self.all.len() - 1);
         if to != now {
+            // The others start from where they were.
+            let passed = if to > now { now + 1..to + 1 } else { to..now };
+            let by = if to > now { wide } else { -wide };
+            for tab in &self.all[passed] {
+                *self.away.entry(tab.view.entity_id()).or_default() += by;
+            }
             let moved = self.all.remove(now);
             self.all.insert(to, moved);
             // The one that is held is in front.
@@ -420,18 +438,36 @@ impl Tabs {
         cx.notify();
     }
 
-    fn let_go(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn let_go(&mut self, slots: (f32, f32), window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
         let Some(held) = self.held.take().filter(|h| h.moves) else { return };
         let size = window.viewport_size();
         let (x, y) = (f32::from(held.at.x), f32::from(held.at.y));
         let top = f32::from(frame::content(window).origin.y);
         let is_out = y < top - PULL || y > top + BAR + PULL || x < -PULL || x > f32::from(size.width) + PULL;
-        let Some(at) = self.place(held.tab).filter(|_| is_out && cfg!(not(target_family = "wasm"))) else { return };
+        let Some(at) = self.place(held.tab) else { return };
+        if !is_out || cfg!(target_family = "wasm") {
+            self.away.insert(held.tab, x - held.grab - slots.0 - slots.1 * at as f32);
+            return;
+        }
         #[cfg(not(target_family = "wasm"))]
         self.move_tab(at, held.at, held.grab, window, cx);
         #[cfg(target_family = "wasm")]
         let _ = at;
+    }
+
+    /// Moves tabs a little closer to their places. Whether there is still some way to go.
+    fn glide(&mut self) -> bool {
+        let now = Instant::now();
+        let seconds = self.moved.replace(now).map_or(1.0 / 60.0, |last| (now - last).as_secs_f32().min(0.05));
+        self.away.retain(|_, away| {
+            *away *= (-crate::viewer::GLIDING * seconds).exp();
+            away.abs() > 0.3
+        });
+        if self.away.is_empty() {
+            self.moved = None;
+        }
+        !self.away.is_empty()
     }
 
     /// Moves a tab to the window whose bar is at a point, or else to a new one there.
@@ -573,7 +609,7 @@ impl Tabs {
             .flex_none()
             .w(px(wide))
             .h_full()
-            .pt(px(5.0))
+            .pt(px(TAB_TOP))
             .child(
                 div()
                     .size_full()
@@ -626,13 +662,17 @@ impl Tabs {
         let wide = (free / self.all.len() as f32).clamp(NARROWEST, WIDEST);
         let is_long = wide * self.all.len() as f32 > free + 1.0;
         let left = f32::from(self.scroll.bounds().left() + self.scroll.offset().x);
+        if self.glide() {
+            window.request_animation_frame();
+        }
         let tabs: Vec<AnyElement> = if small {
             vec![]
         } else {
             (0..self.all.len())
                 .map(|i| {
                     let held = self.held.as_ref().filter(|h| h.moves && h.tab == self.all[i].view.entity_id());
-                    let shift = held.map_or(0.0, |h| f32::from(h.at.x) - h.grab - left - wide * i as f32);
+                    let away = self.away.get(&self.all[i].view.entity_id()).copied().unwrap_or(0.0);
+                    let shift = held.map_or(away, |h| f32::from(h.at.x) - h.grab - left - wide * i as f32);
                     let tab = self.draw_tab(i, &names[i], wide, shift, t, cx);
                     // The one that is held is on top of the others.
                     if held.is_some() { deferred(tab).into_any_element() } else { tab }
@@ -682,8 +722,9 @@ impl Tabs {
             .children(frame::buttons(true, window, t, cx, close.clone()))
             .children(name)
             .when(!small, |d| d.child(row))
-            .child(plus)
-            .children(list)
+            // In line with what is in the tabs, which start a little lower.
+            .child(plus.mt(px(TAB_TOP)))
+            .children(list.map(|l| l.mt(px(TAB_TOP))))
             .child(grip)
             .children(frame::buttons(false, window, t, cx, close))
             .children(frame::caption_buttons(CAPTION_BUTTON, window, t));
@@ -719,7 +760,7 @@ impl Tabs {
                 });
                 window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
                     if phase == DispatchPhase::Capture && e.button == MouseButton::Left {
-                        this.update(cx, |this, cx| this.let_go(window, cx));
+                        this.update(cx, |this, cx| this.let_go(slots, window, cx));
                     }
                 });
             };

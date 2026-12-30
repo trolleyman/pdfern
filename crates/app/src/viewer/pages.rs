@@ -67,8 +67,8 @@ pub(super) struct Glide {
 
 /// How far pages part where others would go, in window pixels.
 const PART: f32 = 18.0;
-/// How fast they glide: after a tenth of a second, an eighth of the way is left.
-const SPEED: f32 = 21.0;
+/// How fast they glide.
+const SPEED: f32 = GLIDING;
 
 /// The room for the button below the last page.
 pub(super) const ADD: f32 = 52.0;

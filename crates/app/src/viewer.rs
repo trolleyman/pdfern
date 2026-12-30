@@ -27,6 +27,7 @@ pub mod recent;
 mod redact;
 #[cfg(not(target_family = "wasm"))]
 mod recovery;
+mod details;
 mod password;
 mod popup;
 mod running;
@@ -108,7 +109,11 @@ pub fn keys(cx: &App) -> Vec<KeyBinding> {
     keys
 }
 
+/// How fast things glide to their places: after a tenth of a second, an eighth of the way is left.
+pub const GLIDING: f32 = 21.0;
 const TOOLBAR: f32 = 44.0;
+/// About how wide the bar with the tools is.
+const TOOLS: f32 = 420.0;
 /// The size of the text of the app.
 const TEXT: f32 = 13.0;
 /// Where the view was, to go back to.
@@ -321,6 +326,8 @@ pub struct Viewer {
     cursor: Option<CursorStyle>,
     name: SharedString,
     path: Option<PathBuf>,
+    /// The picture or Word file that the document was made from, until it is saved as a PDF.
+    source: Option<PathBuf>,
     message: Option<SharedString>,
     password: Option<Password>,
     password_field: Entity<Field>,
@@ -389,6 +396,7 @@ pub struct Viewer {
     leaving: Option<drag_out::Leaving>,
     /// The panel for the size of pages.
     resizing: Option<page_size::Resizing>,
+    detailing: Option<details::Detailing>,
     /// The panel for the password of the file.
     locking: Option<password::Locking>,
     /// The panel that saves a compressed copy.
@@ -519,6 +527,7 @@ impl Viewer {
             versions: Default::default(),
             name: "".into(),
             path: None,
+            source: None,
             message: None,
             password: None,
             password_field,
@@ -570,6 +579,7 @@ impl Viewer {
             #[cfg(target_os = "macos")]
             leaving: None,
             resizing: None,
+            detailing: None,
             locking: None,
             compressing: None,
             imaging: None,
@@ -649,7 +659,10 @@ impl Viewer {
     }
 
     pub fn say(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.message = Some(message.into());
+        let message: SharedString = message.into();
+        // The end of a message is plain to see. Dots that say that something goes on stay.
+        let short = message.strip_suffix('.').filter(|m| !m.ends_with('.')).map(|m| m.to_string().into());
+        self.message = Some(short.unwrap_or(message));
         cx.notify();
     }
 
@@ -756,10 +769,12 @@ impl Viewer {
             let _ = Settings::change(cx, |s| s.folder = folder.clone());
         }
         // A picture is not where its document is saved.
-        self.path = file.path.filter(|_| !picture);
+        (self.path, self.source) = if picture { (None, file.path) } else { (file.path, None) };
         self.message = None;
-        // It was for the other document.
+        // They were for the other document.
         self.titling = false;
+        self.detailing = None;
+        self.about.take_if(|a| *a == about::About::Document);
         self.generation += 1;
         self.lay_out(&document);
         self.document = Some(Arc::new(document));
@@ -788,7 +803,7 @@ impl Viewer {
         self.popup = None;
         self.certifying = None;
         if let Some(summary) = certificate::summary(&signed) {
-            self.message = Some(summary.into());
+            self.say(summary, cx);
         }
         self.signed = signed;
         self.stop_recognition(cx);
@@ -2524,7 +2539,7 @@ impl Viewer {
 
     /// The name of the file. Where it is and its title show when the mouse is over it.
     fn file_name(&self, alone: bool) -> Stateful<Div> {
-        let path = self.path.as_ref().map(|p| std::path::absolute(p).unwrap_or(p.clone()).to_string_lossy().into_owned());
+        let path = self.path().map(|p| std::path::absolute(p).unwrap_or(p.into()).to_string_lossy().into_owned());
         let name = div().id("file-name").pl_2().when(alone, |d| d.pr_2()).min_w_0().truncate().child(self.name.clone());
         if let Some(path) = path { name.tooltip(tip(path)) } else { name }
     }
@@ -3195,24 +3210,27 @@ impl Render for Viewer {
         };
         // In the middle of the pages, like the tools.
         let beside = self.sidebar_width();
+        // In the corner, beside the tools if there is room, and else above them.
+        let room = (self.content.0 - beside - TOOLS) / 2.0 - 36.0;
+        let fits = room >= 300.0 && self.markup.tool.is_none();
         let message = self.message.clone().map(|m| {
             div()
                 .absolute()
-                // Above the tools.
                 .bottom(px(match () {
-                    _ if !self.markup.open => 20.0,
+                    _ if !self.markup.open || fits => 20.0,
                     _ if self.markup.tool.is_none() => 68.0,
                     _ if self.has_field_bar() => 212.0,
                     _ => 118.0,
                 }))
                 .left(px(beside))
                 .right_0()
-                .px_2()
+                .pl_2()
+                .pr(px(if self.is_small() { 8.0 } else { 20.0 }))
                 .flex()
-                .justify_center()
+                .justify_end()
                 .child(
                     div()
-                        .max_w(px(560.0))
+                        .max_w(px(if self.markup.open && fits { room.min(560.0) } else { 560.0 }))
                         .min_w_0()
                         .pl_4()
                         .pr_2()
