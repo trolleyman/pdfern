@@ -43,6 +43,11 @@ struct Held {
     at: Point<Pixels>,
     /// Whether it moved enough to be more than a click.
     moves: bool,
+    /// For the only tab: where the mouse began on the screen, and whether it was far from there.
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    began: Option<Point<Pixels>>,
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    far: bool,
 }
 
 /// Pages on their way to another tab.
@@ -55,6 +60,8 @@ struct Carried {
 #[cfg(not(target_family = "wasm"))]
 #[derive(Default)]
 struct Pulled {
+    /// Counts them, as the picture for one can be ready after it ended.
+    number: usize,
     ghost: Option<WindowHandle<crate::ghost::Ghost>>,
     /// The window whose bar it is over.
     over: Option<WindowHandle<Tabs>>,
@@ -88,6 +95,9 @@ pub struct Tabs {
     /// A tab of this window that is outside of it now, with the mouse.
     #[cfg(not(target_family = "wasm"))]
     pulled: Option<Pulled>,
+    /// How often a tab was dragged out.
+    #[cfg(not(target_family = "wasm"))]
+    pulls: usize,
     /// Where a tab of another window would go, which is held over the bar.
     gap: Option<usize>,
     /// Where the tabs start, and how wide each is.
@@ -168,6 +178,8 @@ impl Tabs {
             carried: None,
             #[cfg(not(target_family = "wasm"))]
             pulled: None,
+            #[cfg(not(target_family = "wasm"))]
+            pulls: 0,
             gap: None,
             slots: (0.0, WIDEST),
             hovered: (None, 0),
@@ -461,6 +473,33 @@ impl Tabs {
         })
     }
 
+    /// The only tab of a window takes the window along, where that can be moved. It is a small picture over the bar of another one.
+    #[cfg(not(target_family = "wasm"))]
+    fn follow_alone(&mut self, at: Point<Pixels>, wide: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let over = self.target_alone(at, window, cx).is_some();
+        if let Some(held) = self.held.as_ref().filter(|_| !window.is_fullscreen()) {
+            crate::ghost::carry(window, held.from, over, cx);
+        }
+        if over {
+            self.pull(0, at, wide, window, cx);
+        } else {
+            self.end_pull(None, cx);
+        }
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn follow_alone(&mut self, _: Point<Pixels>, _: f32, _: &mut Window, _: &mut Context<Self>) {}
+
+    /// Where the only tab would go. Windows often lie on top of each other, so it has to have moved some way first.
+    #[cfg(not(target_family = "wasm"))]
+    fn target_alone(&mut self, at: Point<Pixels>, window: &Window, cx: &mut App) -> Option<WindowHandle<Tabs>> {
+        let there = window.bounds().origin + at;
+        let held = self.held.as_mut()?;
+        let from = *held.began.get_or_insert(there);
+        held.far |= f32::from(there.x - from.x).hypot(f32::from(there.y - from.y)) > PULL;
+        if held.far && !self.all[0].view.read(cx).is_busy() { Self::bar_at(at, window, cx) } else { None }
+    }
+
     /// Shows where the tab that is held would go: a small picture of it at the mouse, and room for it in the bar that it is over.
     #[cfg(not(target_family = "wasm"))]
     fn pull(&mut self, tab: usize, at: Point<Pixels>, wide: f32, window: &mut Window, cx: &mut Context<Self>) {
@@ -471,13 +510,15 @@ impl Tabs {
         let there = window.bounds().origin + at;
         let over = Self::bar_at(at, window, cx);
         if self.pulled.is_none() {
-            self.pulled = Some(Pulled::default());
+            self.pulls += 1;
+            let number = self.pulls;
+            self.pulled = Some(Pulled { number, ..Default::default() });
             let view = self.all[tab].view.read(cx);
             let (name, page) = (view.name().to_string(), view.picture());
             if crate::ghost::WORKS {
                 let opening = cx.spawn(async move |this, cx| {
                     let Ok(ghost) = cx.update(|cx| crate::ghost::open(name, page, there, cx)).await else { return };
-                    let kept = this.update(cx, |this, _| this.pulled.as_mut().map(|p| p.ghost = Some(ghost)).is_some());
+                    let kept = this.update(cx, |this, _| this.pulled.as_mut().filter(|p| p.number == number).map(|p| p.ghost = Some(ghost)).is_some());
                     // It was let go meanwhile.
                     if !kept.unwrap_or(false) {
                         let _ = ghost.update(cx, |_, window, _| window.remove_window());
@@ -513,9 +554,7 @@ impl Tabs {
     #[cfg(not(target_family = "wasm"))]
     fn end_pull(&mut self, back: Option<(usize, f32)>, cx: &mut Context<Self>) {
         let Some(pulled) = self.pulled.take() else { return };
-        if let Some(ghost) = pulled.ghost {
-            cx.defer(move |cx| drop(ghost.update(cx, |_, window, _| window.remove_window())));
-        }
+        cx.defer(crate::ghost::close_all);
         if let Some(over) = pulled.over {
             let _ = over.update(cx, |tabs, _, cx| tabs.make_room(None, cx));
         }
@@ -552,6 +591,9 @@ impl Tabs {
             return;
         }
         let (tab, start) = (held.tab, f32::from(at.x) - held.grab - left);
+        if self.all.len() == 1 {
+            return self.follow_alone(at, wide, window, cx);
+        }
         let Some(now) = self.place(tab) else { return };
         #[cfg(not(target_family = "wasm"))]
         {
@@ -581,7 +623,16 @@ impl Tabs {
 
     fn let_go(&mut self, slots: (f32, f32), window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
-        let Some(held) = self.held.take().filter(|h| h.moves) else { return };
+        #[cfg(not(target_family = "wasm"))]
+        if self.all.len() == 1 && self.held.as_ref().is_some_and(|h| h.moves) {
+            let Some((at, grab)) = self.held.as_ref().map(|h| (h.at, h.grab)) else { return };
+            let target = self.target_alone(at, window, cx);
+            if let Some(held) = self.held.take().filter(|_| target.is_none() && !window.is_fullscreen()) {
+                crate::ghost::carry(window, held.from, false, cx);
+            }
+            return if target.is_some() { self.move_tab(0, at, grab, window, cx) } else { self.end_pull(None, cx) };
+        }
+        let Some(held) = self.held.take().filter(|h| h.moves && self.all.len() > 1) else { return };
         let Some(at) = self.place(held.tab) else { return };
         if !Self::is_out(held.at, window) {
             #[cfg(not(target_family = "wasm"))]
@@ -770,7 +821,7 @@ impl Tabs {
                 cx.listener(move |this, e: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
                     let left = f32::from(this.scroll.bounds().left() + this.scroll.offset().x) + wide * i as f32;
-                    this.held = Some(Held { tab: id, grab: f32::from(e.position.x) - left, from: e.position, at: e.position, moves: false });
+                    this.held = Some(Held { tab: id, grab: f32::from(e.position.x) - left, from: e.position, at: e.position, moves: false, began: None, far: false });
                     this.activate(i, window, cx);
                 }),
             )
@@ -816,7 +867,7 @@ impl Tabs {
             (0..self.all.len())
                 .filter(|i| Some(*i) != gone)
                 .map(|i| {
-                    let held = self.held.as_ref().filter(|h| h.moves && h.tab == self.all[i].view.entity_id());
+                    let held = self.held.as_ref().filter(|h| h.moves && self.all.len() > 1 && h.tab == self.all[i].view.entity_id());
                     let away = self.away.get(&self.all[i].view.entity_id()).copied().unwrap_or(0.0);
                     let shift = held.map_or(away, |h| f32::from(h.at.x) - h.grab - left - wide * i as f32);
                     let tab = self.draw_tab(i, &names[i], wide, shift, t, cx);

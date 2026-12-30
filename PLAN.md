@@ -81,6 +81,8 @@ Agreed on 29 December 2026: files open in tabs, and Ctrl+T makes a new one.
 
 How it looks:
 
+- [ ] The only tab of a window takes the window along, as in Chrome (macOS), and no small pictures are left behind. Still to be tried by
+  hand.
 - The tabs are in the title bar, as in Acrobat and browsers, so they take no room from the page. On macOS they start right of the three
   buttons, on Windows and Linux they end left of them. The rest of the bar still moves the window, and a double click maximises it.
 - A tab shows the name of the file, a dot if it has unsaved changes, and a cross. Long names are cut in the middle, so that "report v2" and

@@ -54,8 +54,56 @@ pub fn open(name: String, page: Option<Arc<RenderImage>>, at: Point<Pixels>, cx:
     };
     cx.open_window(options, move |window, cx| {
         prepare(window);
-        cx.new(|_| Ghost { name, page })
+        cx.new(|cx: &mut Context<Ghost>| {
+            // It never outlives the drag, whatever happens to the window that the tab is from.
+            cx.spawn_in(window, async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(CHECK).await;
+                    let there = this.update_in(cx, |_, window, _| {
+                        if !is_pressed() {
+                            window.remove_window();
+                        }
+                    });
+                    if there.is_err() {
+                        return;
+                    }
+                }
+            })
+            .detach();
+            Ghost { name, page }
+        })
     })
+}
+
+/// How often to look whether the mouse is still held.
+const CHECK: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Closes all that are open. There should only be one.
+pub fn close_all(cx: &mut App) {
+    for ghost in cx.windows().into_iter().filter_map(|w| w.downcast::<Ghost>()) {
+        let _ = ghost.update(cx, |_, window, _| window.remove_window());
+    }
+}
+
+/// Whether the left mouse button is down, in whatever program.
+#[cfg(target_os = "macos")]
+fn is_pressed() -> bool {
+    use objc2::{class, msg_send};
+    // SAFETY: a plain question to the system.
+    let buttons: usize = unsafe { msg_send![class!(NSEvent), pressedMouseButtons] };
+    buttons & 1 != 0
+}
+
+#[cfg(windows)]
+fn is_pressed() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+    // SAFETY: plain questions to the system. It means the buttons themselves, which can be swapped.
+    unsafe { [VK_LBUTTON, VK_RBUTTON].iter().any(|key| GetAsyncKeyState(key.0 as i32) < 0) }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn is_pressed() -> bool {
+    true
 }
 
 /// The mouse goes through it, to whatever is below.
@@ -74,6 +122,32 @@ fn prepare(window: &Window) {
 
 #[cfg(not(target_os = "macos"))]
 fn prepare(_: &Window) {}
+
+/// Moves a whole window with the mouse, which holds it at a point of it. It can not be seen while it is `hidden`, but still
+/// gets what the mouse does.
+#[cfg(target_os = "macos")]
+pub fn carry(window: &Window, grip: Point<Pixels>, hidden: bool, cx: &mut App) {
+    use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
+    use objc2_core_foundation::CGPoint;
+    let Some(view) = crate::macos::drag::view(window) else { return };
+    let (x, y) = (f32::from(grip.x) as f64, f32::from(grip.y) as f64);
+    cx.spawn(async move |_| {
+        // SAFETY: on the main thread. The view is kept, and has no window any more once that is closed.
+        unsafe {
+            let window: Option<Retained<AnyObject>> = msg_send![&*view, window];
+            let mouse: CGPoint = msg_send![class!(NSEvent), mouseLocation];
+            if let Some(window) = window {
+                let _: () = msg_send![&*window, setFrameTopLeftPoint: CGPoint { x: mouse.x - x, y: mouse.y + y }];
+                let _: () = msg_send![&*window, setAlphaValue: if hidden { 0.0f64 } else { 1.0 }];
+            }
+        }
+    })
+    .detach();
+}
+
+/// It stays where it is, and the tab only goes to other windows.
+#[cfg(not(target_os = "macos"))]
+pub fn carry(_: &Window, _: Point<Pixels>, _: bool, _: &mut App) {}
 
 /// Puts it where the mouse is now. Not while GPUI handles an event, which moving a window makes more of.
 #[cfg(target_os = "macos")]
