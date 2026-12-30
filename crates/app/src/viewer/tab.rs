@@ -181,6 +181,10 @@ impl Viewer {
         self.document = from.document;
         self.reset_markup(cx);
         self.reset_comments(cx);
+        if let Some(message) = self.message.take() {
+            // So that it goes away here as well.
+            self.say(message, cx);
+        }
         cx.notify();
     }
 }

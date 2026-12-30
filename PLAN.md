@@ -35,7 +35,7 @@ Agreed on 30 December 2026, in this order:
 - [x] Tabs glide to their new places while one is dragged, as pages do in the sidebar
 - [x] Undo and redo say what they are about, such as "Undo move pages"
 - [x] Flatten: forms, drawings, highlights and signatures become part of the page. Notes, links and attached files stay.
-- [ ] Split into several files: "Split..." in the menu asks for every few pages, bookmarks of the first level, or the largest size of a file,
+- [x] Split into several files: "Split..." in the menu asks for every few pages, bookmarks of the first level, or the largest size of a file,
   and says how many files that makes. Then it asks for a folder, and saves "Report 1.pdf" and so on there. On the web they come as one zip.
   The open document stays as it is.
 - [ ] Attachments: "Add attachment..." in the menu, and a tab in the sidebar once the file has one. Open, save, rename and delete. PDFs open
@@ -62,6 +62,10 @@ Small things, asked for on 30 December 2026:
 - [x] Cmd+K (Ctrl+K elsewhere) searches everything in the menu and does it. Adding a link moves to Cmd+Shift+K.
 - [x] The button for the sidebar is left of back and forward, and not lit up. Cmd+B toggles it, except for bold in a text box.
 - [x] A blue line at the edge of the sidebar while the mouse is over it, as it can be dragged
+- [x] Messages stay in the corner while a tool is chosen, if there is room beside it
+- [x] Messages slide in, and fade away by themselves after some seconds, but not while the mouse is over them
+- [x] The sidebar slides in and out
+- [x] What is in a tab stays in place when it comes to the front
 - [ ] A tab that is dragged out of its window follows the mouse as a small picture (macOS and Windows), and other bars make room
   for it. Written, still to be tried by hand.
 

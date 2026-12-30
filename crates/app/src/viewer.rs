@@ -35,6 +35,7 @@ mod running;
 mod signature;
 mod tab;
 mod spelling;
+mod split;
 mod word;
 
 use crate::bench::Bench;
@@ -67,7 +68,7 @@ actions!(
     [
         Open, Print, Find, FindNext, FindPrevious, CopyText, SelectAll, ZoomIn, ZoomOut, ActualSize, FitWidth, FitPage, OneColumn, TwoColumns, ThreeColumns, FourColumns, NewDocument, NewWindow, Quit, ToggleSidebar,
         LineUp, LineDown, ScrollLeft, ScrollRight, PageUp, PageDown, FirstPage, LastPage, Dismiss, Close, Back, Forward, Home, End, ToPage, DeleteAnnotations, Flatten, FindAction, ShowSettings,
-        Highlight, Underline, TextBox, Markup, PastePicture, Remove, Save, SaveAs, SaveClean, SaveWord, SaveImages, SetPassword, Compress, Undo, Redo, RotateRight, RotateLeft, Confirm,
+        Highlight, Underline, TextBox, Markup, PastePicture, Remove, Save, SaveAs, SaveClean, SaveWord, SaveImages, SplitFile, SetPassword, Compress, Undo, Redo, RotateRight, RotateLeft, Confirm,
         ShowAbout, ShowLicences, ShowSource, ShowDocument, Recognize, Redact, AddSignature, SignWithCertificate, AddPageNumbers, EditHeaderFooter, EditWatermark, CropPages, AddLink,
         Bold, Italic, Hide, HideOthers, ShowAll, Minimize, ZoomWindow, FullScreen, NewTab, NextTab, PreviousTab, ReopenTab, CloseWindow, AddTextBox
     ]
@@ -313,6 +314,24 @@ enum Drag {
     Crop(usize),
 }
 
+/// How far the sidebar is out, from 0 to 1.
+struct Slide {
+    open: f32,
+    goal: f32,
+    moved: Instant,
+    /// The number of the document, whether there is one, and whether the window is small.
+    kind: (u64, bool, bool),
+}
+
+struct Toast {
+    text: SharedString,
+    there: f32,
+    moved: Instant,
+}
+
+/// How long a message stays once the mouse leaves it.
+const LINGER: std::time::Duration = std::time::Duration::from_secs(2);
+
 pub struct Viewer {
     focus: FocusHandle,
     document: Option<Arc<Document>>,
@@ -330,6 +349,12 @@ pub struct Viewer {
     /// The picture or Word file that the document was made from, until it is saved as a PDF.
     source: Option<PathBuf>,
     message: Option<SharedString>,
+    /// The message as it is on screen, also while it goes away.
+    toast: Option<Toast>,
+    /// Whether the mouse is over it.
+    toast_held: bool,
+    /// Counts messages.
+    said: u64,
     password: Option<Password>,
     password_field: Entity<Field>,
     color_field: Entity<Field>,
@@ -402,6 +427,7 @@ pub struct Viewer {
     locking: Option<password::Locking>,
     /// The panel that saves a compressed copy.
     compressing: Option<compress::Compressing>,
+    splitting: Option<split::Splitting>,
     imaging: Option<images::Imaging>,
     finder: Option<finder::Finder>,
     exporting: Option<images::Exporting>,
@@ -429,6 +455,7 @@ pub struct Viewer {
     sidebar: bool,
     /// The same where it goes over the pages. It never starts like that, as it would cover them.
     sidebar_over: bool,
+    slide: Slide,
     /// The same for thumbnails and bookmarks, so that switching moves nothing.
     sidebar_size: f32,
     thumb_scroll: ScrollHandle,
@@ -531,6 +558,9 @@ impl Viewer {
             path: None,
             source: None,
             message: None,
+            toast: None,
+            toast_held: false,
+            said: 0,
             password: None,
             password_field,
             color_field,
@@ -584,6 +614,7 @@ impl Viewer {
             detailing: None,
             locking: None,
             compressing: None,
+            splitting: None,
             imaging: None,
             finder: None,
             exporting: None,
@@ -603,6 +634,7 @@ impl Viewer {
             opening: 0,
             sidebar: Settings::of(cx).sidebar == Sidebar::Shown,
             sidebar_over: false,
+            slide: Slide { open: 0.0, goal: 0.0, moved: Instant::now(), kind: (u64::MAX, false, false) },
             sidebar_size: Settings::of(cx).sidebar_width,
             settings_open: false,
             signing: None,
@@ -665,8 +697,61 @@ impl Viewer {
         let message: SharedString = message.into();
         // The end of a message is plain to see. Dots that say that something goes on stay.
         let short = message.strip_suffix('.').filter(|m| !m.ends_with('.')).map(|m| m.to_string().into());
-        self.message = Some(short.unwrap_or(message));
+        let message: SharedString = short.unwrap_or(message);
+        // Longer for more text, and for what went wrong.
+        let bad = ["Could not", "Can't"].iter().any(|b| message.starts_with(b));
+        let time = std::time::Duration::from_secs_f32((4.0 + message.len() as f32 / 20.0) * if bad { 1.8 } else { 1.0 });
+        // These are about something that goes on, and are replaced once it ends.
+        let stays = message.ends_with("...");
+        self.message = Some(message);
+        self.said += 1;
+        if !stays {
+            self.expire(time, cx);
+        }
         cx.notify();
+    }
+
+    /// Takes the message away after a time, unless there is another one by then or the mouse is over it.
+    fn expire(&mut self, after: std::time::Duration, cx: &mut Context<Self>) {
+        let said = self.said;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(after).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.said == said && !this.toast_held {
+                    this.message = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The message to show, and how much it is there, from 0 to 1. It comes and goes smoothly.
+    fn move_toast(&mut self, window: &mut Window) -> Option<(SharedString, f32)> {
+        let now = Instant::now();
+        if let Some(message) = &self.message {
+            match &mut self.toast {
+                Some(toast) => toast.text = message.clone(),
+                None => self.toast = Some(Toast { text: message.clone(), there: 0.0, moved: now }),
+            }
+        }
+        let toast = self.toast.as_mut()?;
+        let goal = if self.message.is_some() { 1.0 } else { 0.0 };
+        let seconds = (now - toast.moved).as_secs_f32().min(0.05);
+        toast.moved = now;
+        toast.there = goal + (toast.there - goal) * (-14.0 * seconds).exp();
+        if (toast.there - goal).abs() < 0.01 {
+            toast.there = goal;
+        } else {
+            window.request_animation_frame();
+        }
+        let shown = (toast.text.clone(), toast.there);
+        if goal == 0.0 && shown.1 == 0.0 {
+            // Its room is gone, so nothing says that the mouse left it.
+            (self.toast, self.toast_held) = (None, false);
+            return None;
+        }
+        Some(shown)
     }
 
     /// Opens a file dropped on the window, or adds it to the page if it is a picture.
@@ -795,6 +880,7 @@ impl Viewer {
         self.resizing = None;
         self.locking = None;
         self.compressing = None;
+        self.splitting = None;
         self.imaging = None;
         self.finder = None;
         self.beside = None;
@@ -985,7 +1071,23 @@ impl Viewer {
 
     /// What the sidebar takes from the pages.
     fn sidebar_width(&self) -> f32 {
-        if self.shows_sidebar() && !self.is_small() { self.sidebar_shown_width() } else { 0.0 }
+        if self.is_small() { 0.0 } else { self.sidebar_shown_width() * self.slide.open }
+    }
+
+    /// Moves the sidebar in or out a little after it was toggled. For another document it is there at once.
+    fn slide_sidebar(&mut self, window: &mut Window) {
+        let now = Instant::now();
+        let goal = if self.shows_sidebar() { 1.0 } else { 0.0 };
+        let kind = (self.generation, self.document.is_some(), self.is_small());
+        let slide = &mut self.slide;
+        let seconds = if slide.open == slide.goal { 1.0 / 60.0 } else { (now - slide.moved).as_secs_f32().min(0.05) };
+        (slide.moved, slide.goal) = (now, goal);
+        slide.open = goal + (slide.open - goal) * (-GLIDING * seconds).exp();
+        if std::mem::replace(&mut slide.kind, kind) != kind || (slide.open - goal).abs() < 0.004 {
+            slide.open = goal;
+        } else {
+            window.request_animation_frame();
+        }
     }
 
     /// Closes the sidebar where it is over the pages, after something was chosen in it.
@@ -1822,7 +1924,7 @@ impl Viewer {
         if self.over_thumbs() {
             return self.pinch_thumbs(larger.max(0.01).ln() * 4.0, cx);
         }
-        let covered = self.settings_open || self.signing.is_some() || self.about.is_some() || self.resizing.is_some() || self.locking.is_some() || self.linking.is_open() || self.compressing.is_some() || self.imaging.is_some() || self.password.is_some() || self.is_small() && self.sidebar_over;
+        let covered = self.settings_open || self.signing.is_some() || self.about.is_some() || self.resizing.is_some() || self.locking.is_some() || self.linking.is_open() || self.compressing.is_some() || self.splitting.is_some() || self.imaging.is_some() || self.password.is_some() || self.is_small() && self.sidebar_over;
         if self.document.is_none() || covered || x < 0.0 || y < 0.0 {
             return;
         }
@@ -2541,7 +2643,10 @@ impl Viewer {
             .w(px(self.sidebar_shown_width()))
             .h_full()
             .flex_none()
-            .when(self.is_small(), |d| d.absolute().left_0().top_0().shadow_xl().occlude())
+            .absolute()
+            .left(px(self.sidebar_shown_width() * (self.slide.open - 1.0)))
+            .top_0()
+            .when(self.is_small(), |d| d.shadow_xl().occlude())
             .flex()
             .flex_col()
             .bg(t.panel)
@@ -2934,10 +3039,16 @@ impl Viewer {
     /// Dims the pages behind a panel. Below the toolbar, so that the window can still be moved and closed.
     /// How far above the bottom right corner messages are, and how wide they can be: beside the tools if there is room, and else above.
     fn corner_place(&self) -> (f32, f32) {
-        let room = (self.content.0 - self.sidebar_width() - TOOLS) / 2.0 - 36.0;
+        // What belongs to a tool can be wider than the bar with all of them.
+        let bars = match self.markup.tool {
+            None => TOOLS,
+            Some(_) if self.has_field_bar() => 620.0,
+            Some(_) => 480.0,
+        };
+        let room = (self.content.0 - self.sidebar_width() - bars) / 2.0 - 36.0;
         match () {
             _ if !self.markup.open => (20.0, 560.0),
-            _ if self.markup.tool.is_none() && room >= 300.0 => (20.0, room.min(560.0)),
+            _ if room >= 240.0 => (20.0, room.min(560.0)),
             _ if self.markup.tool.is_none() => (68.0, 560.0),
             _ if self.has_field_bar() => (212.0, 560.0),
             _ => (118.0, 560.0),
@@ -3183,7 +3294,8 @@ impl Render for Viewer {
         let size = size(content.size.width, content.size.height - px(bar));
         let old = self.view;
         self.content = (size.width.into(), size.height.into());
-        let sidebar = self.shows_sidebar();
+        self.slide_sidebar(window);
+        let sidebar = self.slide.open > 0.0;
         self.measure();
         if old != self.view {
             if let Some(fit) = self.fit {
@@ -3205,7 +3317,10 @@ impl Render for Viewer {
         self.update_text(cx);
         self.note_line(window, cx);
         self.show_beside(cx);
-        self.request(cx);
+        // Not at every size on the way to another one.
+        if self.slide.open == self.slide.goal {
+            self.request(cx);
+        }
         self.evict(window);
         Bench::tick(self, window, cx);
 
@@ -3228,20 +3343,22 @@ impl Render for Viewer {
                 this.sidebar_over = false;
                 cx.notify();
             });
-            let behind = || div().absolute().size_full().occlude().bg(rgba(0x00000060)).on_mouse_down(MouseButton::Left, close);
+            let behind = || div().absolute().size_full().occlude().bg(rgba(0x00000060)).opacity(self.slide.open).on_mouse_down(MouseButton::Left, close);
             (None, sidebar.map(|s| div().absolute().size_full().child(behind()).child(s)))
         } else {
-            (sidebar, None)
+            // It moves behind the edge of the window, and the pages make room.
+            (sidebar.map(|s| div().relative().flex_none().h_full().w(px(self.sidebar_width())).overflow_hidden().child(s)), None)
         };
         // In the middle of the pages, like the tools.
         let beside = self.sidebar_width();
         let (up, widest) = self.corner_place();
         // Above what tells how far work in the background is.
         let up = up + 64.0 * [self.recognition.is_some(), self.exporting.is_some()].iter().filter(|b| **b).count() as f32;
-        let message = self.message.clone().map(|m| {
+        let message = self.move_toast(window).map(|(m, there)| {
             div()
                 .absolute()
-                .bottom(px(up))
+                .bottom(px(up - 14.0 * (1.0 - there)))
+                .opacity(there)
                 .left(px(beside))
                 .right_0()
                 .pl_2()
@@ -3250,6 +3367,13 @@ impl Render for Viewer {
                 .justify_end()
                 .child(
                     div()
+                        .id("message")
+                        .on_hover(cx.listener(|this, over: &bool, _, cx| {
+                            this.toast_held = *over;
+                            if !over {
+                                this.expire(LINGER, cx);
+                            }
+                        }))
                         .max_w(px(widest))
                         .min_w_0()
                         .pl_4()
@@ -3283,6 +3407,7 @@ impl Render for Viewer {
         let locking = self.locking_panel(t, cx);
         let linking = self.linking_panel(t, cx);
         let compressing = self.compressing_panel(t, cx);
+        let splitting = self.splitting_panel(t, cx);
         let imaging = self.imaging_panel(t, cx);
         let finder = self.draw_finder(t, cx);
         let exporting = self.draw_exporting(t, cx);
@@ -3339,6 +3464,9 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &RotateRight, _, cx| this.rotate(1, cx)))
             .on_action(cx.listener(|this, _: &RotateLeft, _, cx| this.rotate(-1, cx)))
             .on_action(cx.listener(|this, _: &Confirm, window, cx| {
+                if this.splitting.is_some() && this.versions.asking.is_none() {
+                    return this.split_now(window, cx);
+                }
                 if this.imaging.is_some() && this.versions.asking.is_none() {
                     return this.export_images(window, cx);
                 }
@@ -3404,6 +3532,7 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &NewDocument, window, cx| this.new_document(window, cx)))
             .on_action(cx.listener(|this, _: &SaveClean, _, cx| this.save_clean(cx)))
             .on_action(cx.listener(|this, _: &SetPassword, window, cx| this.open_locking(window, cx)))
+            .on_action(cx.listener(|this, _: &SplitFile, window, cx| this.open_splitting(window, cx)))
             .on_action(cx.listener(|this, _: &Compress, _, cx| this.open_compressing(cx)))
             .on_action(cx.listener(|this, _: &AddPageNumbers, window, cx| this.open_header_footer(true, window, cx)))
             .on_action(cx.listener(|this, _: &EditHeaderFooter, window, cx| this.open_header_footer(false, window, cx)))
@@ -3449,7 +3578,7 @@ impl Render for Viewer {
                 if this.close_page_menu() {
                     return cx.notify();
                 }
-                if this.close_finder(window, cx) || this.close_page_size(window, cx) || this.close_locking(window, cx) || this.close_linking(window, cx) || this.close_compressing(window, cx) || this.close_imaging(window, cx) || this.close_beside(window, cx) || this.put_pages_back(cx) || this.leave_markup(window, cx) {
+                if this.close_finder(window, cx) || this.close_page_size(window, cx) || this.close_locking(window, cx) || this.close_linking(window, cx) || this.close_compressing(window, cx) || this.close_splitting(window, cx) || this.close_imaging(window, cx) || this.close_beside(window, cx) || this.put_pages_back(cx) || this.leave_markup(window, cx) {
                     return;
                 }
                 this.selection = None;
@@ -3490,7 +3619,7 @@ impl Render for Viewer {
                     .child(self.draw_pages(t, cx))
                     .children(self.draw_beside(t, cx))
                     .children(over)
-                    .when(self.shows_sidebar(), |d| d.child(self.draw_sidebar_edge(cx))),
+                    .when(self.shows_sidebar() && self.slide.open == 1.0, |d| d.child(self.draw_sidebar_edge(cx))),
             )
             .children(self.draw_held(t))
             .children(message)
@@ -3506,6 +3635,7 @@ impl Render for Viewer {
             .children(locking)
             .children(linking)
             .children(compressing)
+            .children(splitting)
             .children(imaging)
             .children(finder)
             .children(redacting)

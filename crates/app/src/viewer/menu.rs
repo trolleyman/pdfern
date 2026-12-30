@@ -50,6 +50,7 @@ pub(super) fn menus(single: bool) -> Menus {
         None,
         e("info", "Document details", Document, ShowDocument),
         e("lock", "Password...", Document, SetPassword),
+        e("split", "Split...", Document, SplitFile),
         e("compress", "Compress...", Document, super::Compress),
         e("print", "Print...", Document, Print),
     ];

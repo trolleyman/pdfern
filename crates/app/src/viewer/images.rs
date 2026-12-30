@@ -27,6 +27,8 @@ pub(super) struct Imaging {
 
 /// How far an export is.
 pub(super) struct Exporting {
+    /// Such as "Exporting image", before which one it is.
+    what: &'static str,
     done: usize,
     count: usize,
     stopping: bool,
@@ -39,11 +41,36 @@ enum Format {
 }
 
 /// Where the images go.
-enum Place {
+pub(super) enum Place {
     File(PathBuf),
     Folder(PathBuf),
     /// On the web, where each file would be a download of its own.
     Zip(PathBuf, pdfrond_office::Zip),
+}
+
+impl Exporting {
+    pub(super) fn new(what: &'static str, count: usize) -> Exporting {
+        Exporting { what, done: 0, count, stopping: false }
+    }
+}
+
+impl Place {
+    /// Saves one of the files.
+    pub(super) fn put(&mut self, name: &str, data: &[u8]) -> Result<(), String> {
+        match self {
+            Place::File(path) => platform::put(path, data),
+            Place::Folder(folder) => platform::put(&folder.join(name), data),
+            Place::Zip(_, zip) => zip.add(name, data).map_err(|e| e.0),
+        }
+    }
+
+    /// Once all of them are.
+    pub(super) fn finish(self) -> Result<(), String> {
+        match self {
+            Place::Zip(path, zip) => zip.finish().map_err(|e| e.0).and_then(|data| platform::put(&path, &data)),
+            _ => Ok(()),
+        }
+    }
 }
 
 const FORMATS: [(Format, &str); 2] = [(Format::Png, "PNG"), (Format::Jpeg, "JPEG")];
@@ -69,7 +96,7 @@ fn image_name(base: &str, page: usize, count: usize, format: Format) -> String {
 }
 
 /// What the names start with, so that none of them is taken.
-fn free_base(base: &str, names: impl Fn(&str) -> Vec<String>, is_taken: impl Fn(&str) -> bool) -> String {
+pub(super) fn free_base(base: &str, names: impl Fn(&str) -> Vec<String>, is_taken: impl Fn(&str) -> bool) -> String {
     let mut free = base.to_string();
     for n in 2.. {
         if !names(&free).iter().any(|name| is_taken(name)) {
@@ -280,7 +307,7 @@ impl Viewer {
                     return false;
                 }
                 this.message = None;
-                this.exporting = Some(Exporting { done: 0, count, stopping: false });
+                this.exporting = Some(Exporting::new("Exporting image", count));
                 true
             });
             if !started.unwrap_or(false) {
@@ -288,14 +315,7 @@ impl Viewer {
             }
             let (mut done, mut problem) = (0, None);
             for page in pages {
-                let goes_on = this.update(cx, |this, cx| {
-                    cx.notify();
-                    this.exporting.as_mut().is_some_and(|e| {
-                        e.done = done;
-                        !e.stopping
-                    })
-                });
-                match goes_on {
+                match this.update(cx, |this, cx| this.export_goes_on(done, cx)) {
                     Ok(true) => {}
                     Ok(false) => break,
                     // The tab or the window was closed.
@@ -307,11 +327,7 @@ impl Viewer {
                 }
                 let (document, own) = (document.clone(), image_name(&base, page, all, format));
                 let work = executor.spawn(async move {
-                    let made = image_of(&document, page, format, dpi, quality).and_then(|data| match &mut place {
-                        Place::File(path) => platform::put(path, &data),
-                        Place::Folder(folder) => platform::put(&folder.join(own), &data),
-                        Place::Zip(_, zip) => zip.add(&own, &data).map_err(|e| e.0),
-                    });
+                    let made = image_of(&document, page, format, dpi, quality).and_then(|data| place.put(&own, &data));
                     (place, made)
                 });
                 let made;
@@ -323,10 +339,8 @@ impl Viewer {
                 done += 1;
             }
             let is_zip = matches!(place, Place::Zip(..));
-            if let Place::Zip(path, zip) = place
-                && done == count
-            {
-                problem = zip.finish().map_err(|e| e.0).and_then(|data| platform::put(&path, &data)).err();
+            if done == count {
+                problem = place.finish().err();
             }
             let message = match problem {
                 None if done == count && count == 1 => format!("Exported {name}."),
@@ -345,12 +359,21 @@ impl Viewer {
         .detach();
     }
 
+    /// Shows how many files are done. Whether it was not cancelled.
+    pub(super) fn export_goes_on(&mut self, done: usize, cx: &mut Context<Self>) -> bool {
+        cx.notify();
+        self.exporting.as_mut().is_some_and(|e| {
+            e.done = done;
+            !e.stopping
+        })
+    }
+
     pub(super) fn draw_exporting(&self, t: Theme, cx: &mut Context<Self>) -> Option<Div> {
         let export = self.exporting.as_ref()?;
         let text = match export.count {
             _ if export.stopping => "Cancelling...".into(),
-            1 => "Exporting image".into(),
-            count => format!("Exporting image {} of {count}", (export.done + 1).min(count)),
+            1 => export.what.into(),
+            count => format!("{} {} of {count}", export.what, (export.done + 1).min(count)),
         };
         let cancel = text_button("stop-exporting", "Cancel", false, t).when(export.stopping, |d| d.opacity(0.4));
         let cancel = cancel.on_click(cx.listener(|this, _, _, cx| {

@@ -754,8 +754,12 @@ impl Tabs {
                     .items_center()
                     .gap_1()
                     .rounded_t(px(8.0))
-                    .when(front, |d| d.bg(t.panel).border_t_1().border_l_1().border_r_1().border_color(t.line))
-                    .when(!front, |d| d.text_color(t.faint).hover(|s| s.bg(t.hover)))
+                    // All have a border, as what is in them would move otherwise once they come to the front.
+                    .border_t_1()
+                    .border_l_1()
+                    .border_r_1()
+                    .when(front, |d| d.bg(t.panel).border_color(t.line))
+                    .when(!front, |d| d.border_color(transparent_black()).text_color(t.faint).hover(|s| s.bg(t.hover)))
                     .child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().child(shortened(name, letters)))
                     .child(close),
             )
