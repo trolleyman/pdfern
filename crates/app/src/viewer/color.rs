@@ -2,7 +2,7 @@
 use super::markup::color;
 use super::*;
 use crate::settings::MOST_COLORS;
-use pdfrond_pdf::Rgb;
+use pdfrond::Rgb;
 use std::cell::Cell;
 use std::rc::Rc;
 

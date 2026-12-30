@@ -20,7 +20,12 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev poppler-utils
       - run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown && rustup default stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --release -p pdfrond-pdf -p pdfrond-sign -p pdfrond-app
+      - run: cargo test --release -p pdfrond -p pdfrond-sign -p pdfrond-office -p pdfrond-app
+      - name: The library without its features, and with only one of them
+        run: |
+          cargo check --release -p pdfrond --no-default-features
+          cargo check --release -p pdfrond --no-default-features --features sign
+          cargo check --release -p pdfrond --no-default-features --features office
       - run: cargo check --release --target wasm32-unknown-unknown -p pdfrond-app
 
   macos:
@@ -36,7 +41,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Use OpenSSL rather than the LibreSSL of the system, to test signatures against
         run: echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
-      - run: openssl version && cargo test --release -p pdfrond-pdf -p pdfrond-sign -p pdfrond-app
+      - run: openssl version && cargo test --release -p pdfrond -p pdfrond-sign -p pdfrond-app
       - run: cargo build --release -p pdfrond-app
       - name: Try the app itself
         run: |

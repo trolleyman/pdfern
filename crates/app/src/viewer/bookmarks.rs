@@ -2,8 +2,8 @@
 use super::comments::small;
 use super::popup::Subject;
 use super::*;
-use pdfrond_pdf::layout::Reader;
-use pdfrond_pdf::{BookmarkPlace, NewBookmark};
+use pdfrond::layout::Reader;
+use pdfrond::{BookmarkPlace, NewBookmark};
 
 const ROW: f32 = 28.0;
 /// How far each level is indented, and the first one.
@@ -147,7 +147,7 @@ impl Viewer {
     }
 
     /// Shows a change of the bookmarks, or says why there is none.
-    fn change_bookmarks(&mut self, new: Result<Document, pdfrond_pdf::Error>, what: &'static str, cx: &mut Context<Self>) {
+    fn change_bookmarks(&mut self, new: Result<Document, pdfrond::Error>, what: &'static str, cx: &mut Context<Self>) {
         match new {
             Ok(new) => self.edit(new, what, cx),
             Err(e) => self.say(format!("Could not change the bookmarks: {}", e.0), cx),
@@ -630,7 +630,7 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::{gap_at, left_over, place_of};
-    use pdfrond_pdf::{Bookmark, BookmarkPlace, Target};
+    use pdfrond::{Bookmark, BookmarkPlace, Target};
 
     #[test]
     fn bookmarks_go_with_their_pages() {

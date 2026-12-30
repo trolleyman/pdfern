@@ -1,6 +1,6 @@
 use super::*;
 use crate::text::Writer;
-use pdfrond_pdf::Document;
+use pdfrond::Document;
 use std::io::Write;
 
 const RED: [u8; 3] = [255, 0, 0];

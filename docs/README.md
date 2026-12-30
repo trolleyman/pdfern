@@ -8,7 +8,7 @@ For people who use PDFrond:
 For people who work on it:
 
 - [How it is built](architecture.md): the crates, how a document is changed, and how a page gets on the screen
-- [The PDF library](pdf-library.md): what is in `crates/pdf`, with examples
+- [The PDF library](pdf-library.md): what is in `crates/pdfrond`, with examples
 - [The app](app.md): what is in `crates/app`, and how to add things to it
 - [Decisions](decisions.md): why things are the way they are, and the rules for the design
 - [Testing](testing.md)

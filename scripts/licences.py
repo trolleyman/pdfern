@@ -55,8 +55,8 @@ rows = [
     ("PaddleOCR model", "Apache 2.0", [add(read("crates/app/assets/ocr/README.md")), add(read("crates/app/assets/ocr/LICENSE-APACHE"))]),
     ("English dictionaries", "Several", [add(read("crates/app/assets/spelling/COPYRIGHT.txt"))]),
 ]
-borrowed = read("crates/pdf/third_party/README.md")
-for folder, _, files in sorted(os.walk(os.path.join(ROOT, "crates/pdf"))):
+borrowed = read("crates/pdfrond/third_party/README.md")
+for folder, _, files in sorted(os.walk(os.path.join(ROOT, "crates/pdfrond"))):
     borrowed += "".join("\n\n" + "-" * 80 + "\n\n" + read(os.path.join(folder, f)) for f in sorted(files) if f.upper().startswith("LICENSE"))
 rows.append(("Fonts and tables of the PDF library", "Various", [add(borrowed)]))
 for p in sorted(packages, key=lambda p: (p["name"].lower(), p["version"])):

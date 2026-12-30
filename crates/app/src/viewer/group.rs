@@ -1,7 +1,7 @@
 //! Several things that are chosen at once: with a rectangle, or one by one with Shift.
 use super::markup::{Spot, Tool, line_box};
 use super::*;
-use pdfrond_pdf::{Annotation, Change, Kind, Rework, Rgb, Shape};
+use pdfrond::{Annotation, Change, Kind, Rework, Rgb, Shape};
 
 #[derive(Default)]
 pub(super) struct Group {
@@ -69,7 +69,7 @@ pub(super) fn marks_over(all: &[Annotation], a: &Annotation) -> Vec<usize> {
 }
 
 /// Takes marks along as what they are on goes from one shape to another.
-pub(super) fn carry_marks(document: Document, page: usize, marks: &[usize], from: &Shape, to: &Shape) -> Result<Document, pdfrond_pdf::Error> {
+pub(super) fn carry_marks(document: Document, page: usize, marks: &[usize], from: &Shape, to: &Shape) -> Result<Document, pdfrond::Error> {
     if marks.is_empty() || from == to {
         return Ok(document);
     }
@@ -92,7 +92,7 @@ pub(super) fn marks_on(document: &Document, page: usize, rects: &[[f32; 4]]) -> 
 }
 
 /// Moves marks along with their text.
-pub(super) fn move_marks(document: Document, page: usize, marks: &[usize], by: Spot) -> Result<Document, pdfrond_pdf::Error> {
+pub(super) fn move_marks(document: Document, page: usize, marks: &[usize], by: Spot) -> Result<Document, pdfrond::Error> {
     marks.iter().try_fold(document, |d, id| d.change_annotation(page, *id, Change::Move(by.0, by.1)))
 }
 
@@ -177,7 +177,7 @@ impl Viewer {
     }
 
     /// A version with what is chosen elsewhere.
-    fn moved_group(&mut self, base: &Document, by: Spot) -> Result<Document, pdfrond_pdf::Error> {
+    fn moved_group(&mut self, base: &Document, by: Spot) -> Result<Document, pdfrond::Error> {
         let mut new: Option<Document> = None;
         let mut along = self.group.marks.clone();
         for (page, id) in self.group.marks.clone() {
@@ -196,12 +196,12 @@ impl Viewer {
         for (page, id) in along {
             new = Some(new.as_ref().unwrap_or(base).change_annotation(page, id, Change::Move(by.0, by.1))?);
         }
-        new.ok_or(pdfrond_pdf::Error("nothing is chosen".into()))
+        new.ok_or(pdfrond::Error("nothing is chosen".into()))
     }
 
     fn change_group(
         &mut self,
-        change: impl FnOnce(&mut Self, &Document) -> Result<Document, pdfrond_pdf::Error>,
+        change: impl FnOnce(&mut Self, &Document) -> Result<Document, pdfrond::Error>,
         trying: bool,
         cx: &mut Context<Self>,
     ) {
@@ -219,7 +219,7 @@ impl Viewer {
             {
                 // A frame around what is wanted, or a line that goes past, is not meant.
                 let within = |r: [f32; 4]| r[0] >= area[0] && r[1] >= area[1] && r[2] <= area[2] && r[3] <= area[3];
-                let is_in = |i: &&pdfrond_pdf::Item| if i.kind == pdfrond_pdf::ItemKind::Shape { within(i.rect) } else { touches(i.rect, area) };
+                let is_in = |i: &&pdfrond::Item| if i.kind == pdfrond::ItemKind::Shape { within(i.rect) } else { touches(i.rect, area) };
                 let under: Vec<_> = items.list.iter().filter(is_in).collect();
                 let mut steps: Vec<usize> = under.iter().flat_map(|i| i.lines.iter().flat_map(|l| l.1.iter().copied())).collect();
                 steps.sort();
@@ -240,7 +240,7 @@ impl Viewer {
             self.settle(cx);
             self.arrange.forget();
             // They have other operators now.
-            let follow = |(items, part): (Arc<pdfrond_pdf::Items>, Part)| {
+            let follow = |(items, part): (Arc<pdfrond::Items>, Part)| {
                 let steps = items.follow(&part.steps, &*self.items(part.page)?)?.0;
                 let rects = part.rects.iter().map(|r| [r[0] + by.0, r[1] + by.1, r[2] + by.0, r[3] + by.1]).collect();
                 Some(Part { steps, rects, ..part })
@@ -269,7 +269,7 @@ impl Viewer {
                 let ids: Vec<usize> = marks.iter().filter(|m| m.0 == page).map(|m| m.1).collect();
                 new = Some(new.as_ref().unwrap_or(base).remove_several(page, &ids)?);
             }
-            new.ok_or(pdfrond_pdf::Error("nothing is chosen".into()))
+            new.ok_or(pdfrond::Error("nothing is chosen".into()))
         };
         self.change_group(remove, false, cx);
         self.group.clear();
@@ -302,7 +302,7 @@ impl Viewer {
                     }
                 }
             }
-            new.ok_or(pdfrond_pdf::Error("none of these can change like this".into()))
+            new.ok_or(pdfrond::Error("none of these can change like this".into()))
         };
         self.change_group(apply, trying, cx);
     }
@@ -377,11 +377,11 @@ impl Viewer {
         let part = match (&part, &items) {
             (Some((_, steps, rects, area)), Some(items)) => {
                 ids.extend(marks_on(&document, page, rects));
-                let is_in = |i: &&pdfrond_pdf::Item| !i.text.is_empty() && i.lines.iter().any(|l| l.1.iter().any(|s| steps.contains(s)));
+                let is_in = |i: &&pdfrond::Item| !i.text.is_empty() && i.lines.iter().any(|l| l.1.iter().any(|s| steps.contains(s)));
                 let areas: Vec<[f32; 4]> = items.list.iter().filter(is_in).map(|i| i.rect).collect();
                 let own = document.text_within(page, &areas);
                 text.splice(0..0, (!own.is_empty()).then_some(own));
-                Some(pdfrond_pdf::Part { items, steps, rect: *area })
+                Some(pdfrond::Part { items, steps, rect: *area })
             }
             _ => None,
         };

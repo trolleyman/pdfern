@@ -7,6 +7,6 @@ license = "MIT"
 repository = "https://github.com/trolleyman/pdfrond"
 
 [dependencies]
-pdfrond-pdf = { path = "../pdf" }
-# Reference renderer for comparing output only. Must never become a dependency of pdfrond-pdf.
+pdfrond = { path = "../pdfrond", default-features = false }
+# Reference renderer for comparing output only. Must never become a dependency of pdfrond.
 hayro = "0.10"

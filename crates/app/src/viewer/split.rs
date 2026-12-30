@@ -2,7 +2,7 @@
 use super::beside::{labelled, read_number};
 use super::images::{Exporting, Place, free_base};
 use super::*;
-use pdfrond_pdf::Target;
+use pdfrond::Target;
 use std::ops::Range;
 use std::path::Path;
 use std::time::Duration;
@@ -226,7 +226,7 @@ impl Viewer {
             let shown = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
             let saved_at = path.clone();
             let executor = cx.background_executor().clone();
-            let mut place = if web { Place::Zip(path, pdfrond_office::Zip::new(&comments::today().1)) } else { Place::Folder(path) };
+            let mut place = if web { Place::Zip(path, pdfrond::office::Zip::new(&comments::today().1)) } else { Place::Folder(path) };
             let mut files = names(&base, &titles);
             let mut kept = "";
             if let Place::Folder(folder) = &place {

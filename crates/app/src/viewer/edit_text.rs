@@ -4,7 +4,7 @@ use super::markup::{Kept, Spot, Tool, lines};
 use super::steps::{Did, Steps};
 use super::*;
 use crate::field::Placed;
-use pdfrond_pdf::{Items, Kind, Looks, Passage, PassageState, Restyle, Rgb, Shape};
+use pdfrond::{Items, Kind, Looks, Passage, PassageState, Restyle, Rgb, Shape};
 use std::ops::Range;
 use std::time::Duration;
 
@@ -154,7 +154,7 @@ impl Viewer {
         }
     }
 
-    fn passage_at(&self, base: &Arc<Document>, page: usize, items: &Arc<Items>, at: Spot) -> Result<Option<Passage>, pdfrond_pdf::Error> {
+    fn passage_at(&self, base: &Arc<Document>, page: usize, items: &Arc<Items>, at: Spot) -> Result<Option<Passage>, pdfrond::Error> {
         base.passage(page, items, at)
     }
 
@@ -576,7 +576,7 @@ impl Viewer {
         let now = edit.passage.looks(&edit.base, part.clone())?;
         // Around the selected rows, so that it does not cover them.
         let rows = edit.passage.rows();
-        let inside = |r: &&pdfrond_pdf::PassageRow| r.places.first().is_some_and(|p| p.0 < part.end) && r.places.last().is_some_and(|p| p.0 > part.start);
+        let inside = |r: &&pdfrond::PassageRow| r.places.first().is_some_and(|p| p.0 < part.end) && r.places.last().is_some_and(|p| p.0 > part.start);
         let (mut from, mut to) = ((f32::MAX, f32::MAX), (f32::MIN, f32::MIN));
         for row in rows.iter().filter(inside) {
             for (_, x) in row.places.iter().filter(|p| (part.start..=part.end).contains(&p.0)) {

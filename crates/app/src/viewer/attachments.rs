@@ -2,7 +2,7 @@
 use super::comments::{Side, small, today};
 use super::popup::Subject;
 use super::*;
-use pdfrond_pdf::Attachment;
+use pdfrond::Attachment;
 
 pub(super) struct Attached {
     pub(super) list: Vec<Attachment>,

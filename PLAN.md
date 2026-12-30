@@ -41,7 +41,7 @@ In progress, asked for on 30 December 2026 after trying v0.1.6:
 - [x] Smooth scrolling with a mouse wheel on the web in Linux
 - [x] Files that are locked with a certificate
 - [x] Less memory for very large JPEG 2000 pictures, which are also sharp when zoomed in
-- [ ] One crate `pdfrond`, with signing and office files as features that are on unless switched off
+- [x] One crate `pdfrond`, with signing and office files as features that are on unless switched off
 
 ## Which bookmark the reader is at
 
@@ -116,40 +116,10 @@ Rules: [mise](https://mise.jdx.dev/dev-tools/backends/github.html), [SmartScreen
 [its apps](https://docs.brew.sh/Acceptable-Casks), [Scoop](https://github.com/ScoopInstaller/Extras),
 [Flathub](https://docs.flathub.org/docs/for-app-authors/requirements).
 
-## The crates, and publishing them
+## Publishing the library
 
-To be agreed on before anything is renamed or published. Now there are:
-
-| Crate | What it is | What it needs of the others |
-| --- | --- | --- |
-| `pdfrond-pdf` | Reads, draws, changes and writes PDFs. All others are around it. | nothing |
-| `pdfrond-sign` | Makes and checks certificate signatures. Knows nothing about PDF. | nothing, only its tests use the PDF library |
-| `pdfrond-office` | Word, PowerPoint and Markdown to PDF, and PDF to Word | the PDF library, but only in one file: `write_docx.rs`, for the paragraphs that it found |
-| `pdfrond-app` | The app, whose program is called `pdfrond` | all three |
-| `pdfrond-bench` | Compares and measures drawing | the PDF library |
-| `pdfrond-wasm`, with `web` | The first web viewer, which the app replaced | the PDF library |
-
-Proposed: **one crate for others to use, `pdfrond`**, which is `pdfrond-pdf` with a shorter name. What not everybody needs is behind features:
-
-```toml
-pdfrond = "0.2"                                       # Everything about PDFs
-pdfrond = { version = "0.2", features = ["sign"] }    # And signing with a certificate, in one step
-pdfrond = { version = "0.2", features = ["office"] }  # And opening Word, PowerPoint and Markdown files, and exporting to Word
-```
-
-- [ ] `pdfrond-sign` and `pdfrond-office` stay crates of their own below that, which `pdfrond` includes if asked. `office` brings about 90 more crates,
-  so it should not come along unasked, and apart from each other they build side by side.
-- [ ] A crate can not need one that needs it back. So `write_docx.rs` moves from `office` into `pdfrond`, behind its feature. After that,
-  `office` only makes PDFs and needs nothing of ours.
-- [ ] With the features come functions that join the parts, which the app does by hand now: `Document::open_any`, `Document::to_docx` and `Document::sign`
-- [ ] `crates/wasm` and `web` go, as nothing uses them any more
-- [ ] The app stays `pdfrond-app`. Its program can go on being called `pdfrond`.
-
-Other ways to split it, and why not:
-
-- All in one crate, with `sign` and `office` as folders in it: simpler to publish, but each change of the PDF part would build all of it again.
-- The PDF library in smaller parts, such as reading, drawing and changing: they share most of what they are made of, and nobody asked for only one.
-- A small `pdfrond` that only passes on `pdfrond-pdf` and the others: avoids moving `write_docx.rs`, but is one more crate and version to keep in step.
+`pdfrond` is one crate for others to use, with `sign` and `office` as features that are on by default. [Architecture](docs/architecture.md) says why these are
+crates of their own below it. Nothing is on crates.io yet.
 
 Before publishing, which can not be taken back (a name stays, and a version can only be marked as not to be used):
 

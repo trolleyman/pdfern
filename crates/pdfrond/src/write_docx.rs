@@ -1,10 +1,12 @@
 //! Writes text that was found in a PDF as a Word file, with the elements in the order that ECMA-376 asks for.
-use crate::{Error, Result};
-use pdfrond_pdf::layout::*;
+use crate::Error;
+use crate::layout::*;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::sync::Arc;
+
+type Result<T> = std::result::Result<T, Error>;
 
 const SPACES: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office""#;
 const HEAD: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
@@ -889,15 +891,15 @@ pub fn write_docx(layout: &Layout) -> Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use crate::package::tests::{relations, zipped};
-    use pdfrond_pdf::Document;
-    use pdfrond_pdf::layout::{Block, Kind, Layout, Paragraph};
-    use std::io::Read;
+    use crate::Document;
+    use crate::layout::{Block, Kind, Layout, Paragraph};
+    use pdfrond_office::to_pdf;
+    use std::io::{Read, Write};
 
     const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 
     fn text(p: &Paragraph) -> String {
-        p.content.iter().filter_map(|i| if let pdfrond_pdf::layout::Inline::Text(t, _) = i { Some(t.as_str()) } else { None }).collect()
+        p.content.iter().filter_map(|i| if let crate::layout::Inline::Text(t, _) = i { Some(t.as_str()) } else { None }).collect()
     }
 
     fn part(file: &[u8], name: &str) -> String {
@@ -907,16 +909,35 @@ mod tests {
         out
     }
 
+    /// A file made of parts.
+    fn zipped(parts: &[(&str, &str)]) -> Vec<u8> {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
+        for (name, text) in parts {
+            zip.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    }
+
+    /// The only relation of a part, from the last word of its type and the target.
+    fn relation(kind: &str, target: &str) -> String {
+        let kind = format!("http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}");
+        format!(
+            "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
+             <Relationship Id=\"rId1\" Type=\"{kind}\" Target=\"{target}\"/></Relationships>"
+        )
+    }
+
     /// From a Word file to a PDF and back twice.
     fn there_and_back(body: &str, styles: &str) -> (Layout, Vec<u8>, Layout) {
-        let related = relations(&[("rId1", "styles", "styles.xml")]);
+        let related = relation("styles", "styles.xml");
         let file = zipped(&[
-            ("_rels/.rels", &relations(&[("rId1", "officeDocument", "word/document.xml")])),
+            ("_rels/.rels", &relation("officeDocument", "word/document.xml")),
             ("word/document.xml", &format!("<w:document xmlns:w=\"{W}\"><w:body>{body}</w:body></w:document>")),
             ("word/styles.xml", &format!("<w:styles xmlns:w=\"{W}\">{styles}</w:styles>")),
             ("word/_rels/document.xml.rels", &related),
         ]);
-        let layout = |file: &[u8]| Document::open(crate::to_pdf(file, &[]).unwrap()).unwrap().layout();
+        let layout = |file: &[u8]| Document::open(to_pdf(file, &[]).unwrap()).unwrap().layout();
         let first = layout(&file);
         let made = super::write_docx(&first).unwrap();
         let second = layout(&made);
@@ -925,10 +946,10 @@ mod tests {
 
     #[test]
     fn watermarks_stay_across_the_pages() {
-        use pdfrond_pdf::{Facts, Stamp, Watermark};
+        use crate::{Facts, Stamp, Watermark};
         let body = "<w:p><w:r><w:t>First page</w:t></w:r></w:p><w:p><w:r><w:br w:type=\"page\"/><w:t>Second page</w:t></w:r></w:p>";
         let (_, made, _) = there_and_back(body, "");
-        let plain = Document::open(crate::to_pdf(&made, &[]).unwrap()).unwrap();
+        let plain = Document::open(to_pdf(&made, &[]).unwrap()).unwrap();
         for angle in [45.0, 0.0, -60.0] {
             let mark = Watermark { stamp: Stamp::Text("SOMETHING".into()), size: 0.8, angle, opacity: 0.5, color: [200, 0, 0], under: false, pages: None };
             let marked = plain.with_watermark(Some(&mark), Facts { date: "", file: "", time: "D:20261229000000Z" }, None).unwrap();
@@ -940,7 +961,7 @@ mod tests {
             // The words are slanted text for the next one, as from any other program.
             let word = super::write_docx(&layout).unwrap();
             assert!(part(&word, "word/header1.xml").contains("PowerPlusWaterMarkObject"));
-            let again = Document::open(crate::to_pdf(&word, &[]).unwrap()).unwrap();
+            let again = Document::open(to_pdf(&word, &[]).unwrap()).unwrap();
             assert_eq!(again.page_count(), 2);
             if angle != 0.0 {
                 let again = again.layout();

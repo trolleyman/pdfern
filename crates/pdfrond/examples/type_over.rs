@@ -1,6 +1,6 @@
 //! Tries typing in the text of many files, and compares the pages before and after.
-//! Usage: cargo run --profile fast -p pdfrond-pdf --example type_over -- [--pages N] [--lines N] file-or-folder...
-use pdfrond_pdf::{Document, ItemKind, Rendered};
+//! Usage: cargo run --profile fast -p pdfrond --example type_over -- [--pages N] [--lines N] file-or-folder...
+use pdfrond::{Document, ItemKind, Rendered};
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};

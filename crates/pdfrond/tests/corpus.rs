@@ -1,5 +1,5 @@
 //! Checks against the downloaded corpus. Skipped where it has not been fetched.
-use pdfrond_pdf::Document;
+use pdfrond::Document;
 use std::path::PathBuf;
 
 fn read(name: &str) -> Option<Vec<u8>> {
@@ -28,7 +28,7 @@ fn areas_match_the_whole_page() {
     let whole = document.render(0, 2.0).unwrap();
     let (x, y, w, h) = (300, 401, 500, 200);
     let part = document.render_area(0, 2.0, [x, y, w, h]).unwrap();
-    let row = |r: &pdfrond_pdf::Rendered, x: u32, y: u32| {
+    let row = |r: &pdfrond::Rendered, x: u32, y: u32| {
         let at = ((y * r.width + x) * 4) as usize;
         r.rgba[at..at + w as usize * 4].to_vec()
     };

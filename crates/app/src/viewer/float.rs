@@ -1,7 +1,7 @@
 //! What is chosen on a page, drawn by the app itself, so that it follows the mouse and the keyboard at once.
 //! The page is drawn without it, and gets it back once it is no longer chosen.
 use super::*;
-use pdfrond_pdf::{Annotation, Kind, Show};
+use pdfrond::{Annotation, Kind, Show};
 
 /// Something larger, in pixels, takes too long to draw for each movement of the mouse.
 const LARGEST: f32 = 6.0e6;

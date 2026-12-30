@@ -1,7 +1,7 @@
 //! Cropping pages: a frame on the page whose edges can be dragged, and a panel with the margins.
 use super::beside::{Form, MM, Which, read_number, short, written_pages};
 use super::*;
-use pdfrond_pdf::Margins;
+use pdfrond::Margins;
 
 pub(super) struct Crop {
     /// What is cut off, in points, at the left, top, right and bottom.

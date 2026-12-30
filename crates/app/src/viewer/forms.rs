@@ -1,7 +1,7 @@
 //! Filling in forms: typing in fields, ticking boxes and choosing from lists.
 use super::markup::Spot;
 use super::*;
-use pdfrond_pdf::{Fill, FormField, Input};
+use pdfrond::{Fill, FormField, Input};
 
 /// Marks what can be filled in.
 const TINT: u32 = 0x3b82f620;

@@ -45,7 +45,7 @@ pub(super) enum Place {
     File(PathBuf),
     Folder(PathBuf),
     /// On the web, where each file would be a download of its own.
-    Zip(PathBuf, pdfrond_office::Zip),
+    Zip(PathBuf, pdfrond::office::Zip),
 }
 
 impl Exporting {
@@ -288,7 +288,7 @@ impl Viewer {
             let mut place = if count == 1 {
                 Place::File(path)
             } else if cfg!(target_family = "wasm") {
-                Place::Zip(path, pdfrond_office::Zip::new(&comments::today().1))
+                Place::Zip(path, pdfrond::office::Zip::new(&comments::today().1))
             } else {
                 Place::Folder(path)
             };
@@ -470,7 +470,7 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::{Format, free_base, image_name, image_of, scale_of, with_resolution};
-    use pdfrond_pdf::Document;
+    use pdfrond::Document;
 
     #[test]
     fn names_sort_by_page() {

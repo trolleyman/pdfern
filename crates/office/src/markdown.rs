@@ -1053,7 +1053,7 @@ impl<'a> Maker<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pdfrond_pdf::Document;
+    use pdfrond::Document;
 
     fn convert_with(text: &str, pictures: Pictures) -> Document {
         Document::open(crate::markdown_to_pdf(text.as_bytes(), &[], pictures).unwrap()).unwrap()
@@ -1108,8 +1108,8 @@ mod tests {
         assert_eq!(all.iter().map(|b| (b.depth, b.title.as_str())).collect::<Vec<_>>(), [(0, "First"), (1, "The other & one"), (0, "Last")]);
         let links = document.links(0);
         assert_eq!(links.len(), 2);
-        assert!(links.iter().any(|l| matches!(&l.target, pdfrond_pdf::Target::Page(page, ..) if *page > 0)));
-        assert!(links.iter().any(|l| matches!(&l.target, pdfrond_pdf::Target::Address(a) if a == "https://example.org/a?b=1&c=2")));
+        assert!(links.iter().any(|l| matches!(&l.target, pdfrond::Target::Page(page, ..) if *page > 0)));
+        assert!(links.iter().any(|l| matches!(&l.target, pdfrond::Target::Address(a) if a == "https://example.org/a?b=1&c=2")));
     }
 
     #[test]

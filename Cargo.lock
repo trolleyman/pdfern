@@ -4455,6 +4455,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "pdfrond"
+version = "0.1.0"
+dependencies = [
+ "aes 0.8.4",
+ "brotli-decompressor",
+ "cbc 0.1.2",
+ "getrandom 0.4.4",
+ "harfrust 0.16.2",
+ "hayro-ccitt",
+ "hayro-cmap",
+ "hayro-jbig2",
+ "hayro-jpeg2000",
+ "icu_normalizer",
+ "jpeg-encoder",
+ "md-5 0.10.6",
+ "miniz_oxide 0.8.9",
+ "moxcms",
+ "pdfrond-office",
+ "pdfrond-sign",
+ "phf",
+ "roxmltree",
+ "sha1 0.10.7",
+ "sha2 0.10.9",
+ "skrifa 0.50.0",
+ "subsetter",
+ "tiny-skia 0.11.4",
+ "unicode-bidi",
+ "zip",
+ "zune-core",
+ "zune-jpeg",
+]
+
+[[package]]
 name = "pdfrond-app"
 version = "0.1.6"
 dependencies = [
@@ -4476,9 +4509,7 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-core-foundation",
  "ocrs",
- "pdfrond-office",
- "pdfrond-pdf",
- "pdfrond-sign",
+ "pdfrond",
  "raw-window-handle",
  "rayon",
  "rten",
@@ -4501,7 +4532,7 @@ name = "pdfrond-bench"
 version = "0.1.0"
 dependencies = [
  "hayro",
- "pdfrond-pdf",
+ "pdfrond",
 ]
 
 [[package]]
@@ -4513,41 +4544,12 @@ dependencies = [
  "flate2",
  "krilla",
  "parley",
- "pdfrond-pdf",
+ "pdfrond",
  "pulldown-cmark",
  "roxmltree",
  "sha1 0.10.7",
  "sha2 0.10.9",
  "zip",
-]
-
-[[package]]
-name = "pdfrond-pdf"
-version = "0.1.0"
-dependencies = [
- "aes 0.8.4",
- "brotli-decompressor",
- "cbc 0.1.2",
- "getrandom 0.4.4",
- "harfrust 0.16.2",
- "hayro-ccitt",
- "hayro-cmap",
- "hayro-jbig2",
- "hayro-jpeg2000",
- "icu_normalizer",
- "jpeg-encoder",
- "md-5 0.10.6",
- "miniz_oxide 0.8.9",
- "moxcms",
- "phf",
- "sha1 0.10.7",
- "sha2 0.10.9",
- "skrifa 0.50.0",
- "subsetter",
- "tiny-skia 0.11.4",
- "unicode-bidi",
- "zune-core",
- "zune-jpeg",
 ]
 
 [[package]]
@@ -4560,19 +4562,12 @@ dependencies = [
  "p12-keystore",
  "p256",
  "p384",
- "pdfrond-pdf",
+ "pdfrond",
  "rc2",
  "rsa",
  "sha1 0.11.0",
  "sha2 0.11.3",
  "x509-cert",
-]
-
-[[package]]
-name = "pdfrond-wasm"
-version = "0.1.0"
-dependencies = [
- "pdfrond-pdf",
 ]
 
 [[package]]

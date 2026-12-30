@@ -2,7 +2,7 @@
 use super::certificate::{MONTHS, calendar, now};
 use super::*;
 use crate::author;
-use pdfrond_pdf::{Annotation, Byline, Comment, Figure, Kind, Mark, Status};
+use pdfrond::{Annotation, Byline, Comment, Figure, Kind, Mark, Status};
 use std::collections::BTreeSet;
 use std::time::Duration;
 
@@ -449,7 +449,7 @@ impl Viewer {
     // Writing
 
     /// Puts a name and the time on what was just added, or on words that changed.
-    pub(super) fn sign_comment(&self, new: Document, page: usize, id: usize, is_new: bool, cx: &App) -> Result<Document, pdfrond_pdf::Error> {
+    pub(super) fn sign_comment(&self, new: Document, page: usize, id: usize, is_new: bool, cx: &App) -> Result<Document, pdfrond::Error> {
         signed(cx, |by| new.sign_annotation(page, id, by, is_new))
     }
 
@@ -1022,7 +1022,7 @@ mod tests {
         assert_eq!(stamp(1_798_545_600, 3600), "D:20261229130000+01'00'");
         assert_eq!(stamp(1_798_545_600, -(5 * 3600 + 1800)), "D:20261229063000-05'30'");
         for ahead in [0, 3600, -12600] {
-            assert_eq!(pdfrond_pdf::read_date(&stamp(1_798_545_600, ahead)), Some(1_798_545_600));
+            assert_eq!(pdfrond::read_date(&stamp(1_798_545_600, ahead)), Some(1_798_545_600));
         }
     }
 }

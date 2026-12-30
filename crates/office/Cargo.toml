@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/trolleyman/pdfrond"
-description = "Turns Word, PowerPoint and Markdown files into PDFs, for PDFrond"
+description = "Turns Word, PowerPoint and Markdown files into PDFs"
 
 [dependencies]
 aes = "0.8"
@@ -13,8 +13,11 @@ sha1 = "0.10"
 sha2 = "0.10"
 krilla = "0.8"
 parley = "0.14"
-pdfrond-pdf = { path = "../pdf" }
 roxmltree = "0.21"
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 flate2 = "1"
 pulldown-cmark = { version = "0.13.6", default-features = false }
+
+[dev-dependencies]
+# To look at what was made. The library can have this one in it, so its own features stay off.
+pdfrond = { path = "../pdfrond", default-features = false }

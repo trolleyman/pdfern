@@ -1,12 +1,21 @@
 [package]
-name = "pdfrond-pdf"
+name = "pdfrond"
 version = "0.1.0"
 edition = "2024"
-description = "PDF library: rendering, text, editing, forms and saving"
+description = "PDF library: rendering, text, editing, forms, signatures and saving, and Word, PowerPoint and Markdown files"
 license = "MIT"
 repository = "https://github.com/trolleyman/pdfrond"
 
+[features]
+default = ["office", "sign"]
+# Word, PowerPoint and Markdown files as PDFs, and PDFs as Word files.
+office = ["dep:pdfrond-office", "dep:zip"]
+# Signing with a certificate, checking such signatures, and opening files that are locked for one.
+sign = ["dep:pdfrond-sign"]
+
 [dependencies]
+pdfrond-office = { path = "../office", version = "0.1.0", optional = true }
+pdfrond-sign = { path = "../sign", version = "0.1.0", optional = true }
 aes = "0.8"
 brotli-decompressor = "5"
 cbc = "0.1"
@@ -28,5 +37,13 @@ skrifa = { version = "0.50", features = ["type1"] }
 subsetter = { version = "0.2", default-features = false }
 tiny-skia = "0.11"
 unicode-bidi = "0.3.18"
+zip = { version = "9", default-features = false, features = ["deflate-flate2"], optional = true }
 zune-core = "0.5"
 zune-jpeg = "0.5"
+
+[dev-dependencies]
+roxmltree = "0.21"
+
+[[example]]
+name = "to_word"
+required-features = ["office"]

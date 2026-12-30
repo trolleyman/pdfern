@@ -17,9 +17,7 @@ gpui_platform = { version = "0.3", default-features = false, features = ["font-k
 log = "0.4"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
 ocrs = { version = "0.14", default-features = false, features = ["onnx"] }
-pdfrond-office = { path = "../office" }
-pdfrond-pdf = { path = "../pdf" }
-pdfrond-sign = { path = "../sign" }
+pdfrond = { path = "../pdfrond" }
 rayon = "1"
 rten = { version = "0.28", default-features = false, features = ["onnx_format"] }
 rten-imageproc = "0.28"

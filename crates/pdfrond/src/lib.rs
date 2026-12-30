@@ -1,4 +1,11 @@
-//! PDFrond's own PDF library: parsing, rendering and text extraction.
+//! PDFrond's own PDF library: reading, drawing, text, changing, forms and saving.
+//!
+//! Every change makes a new version of a [`Document`], and the old one stays as it is.
+//!
+//! These features are on unless switched off with `default-features = false`:
+//!
+//! - `office` opens Word, PowerPoint and Markdown files, and exports to Word. See [`office`].
+//! - `sign` signs with a certificate, checks such signatures, and opens files that are locked for one. See [`certificate`].
 
 mod annotate;
 mod cff;
@@ -44,7 +51,13 @@ mod sign;
 mod stand_in;
 mod tables;
 mod traces;
+#[cfg(feature = "office")]
+mod with_office;
+#[cfg(feature = "sign")]
+mod with_sign;
 mod words;
+#[cfg(feature = "office")]
+mod write_docx;
 
 pub use annotate::{Annotation, Change, Dash, End, Face, Family, Figure, Kind, LINE, Mark, New, PADDING, Picture, Rgb, RubberStamp, Shape, Stack, TextRow};
 pub use annotate::{Answer, Byline, Comment, State, Status, read_date};
@@ -68,6 +81,13 @@ pub use running::{Extra, Facts, HeaderFooter, Running, Stamp, Watermark};
 pub use shrink::{Level, Shrinker};
 pub use sign::{NewSignature, Signature, SignatureMark};
 pub use words::PageText;
+
+/// Certificates, and making and checking signatures of any data with them.
+#[cfg(feature = "sign")]
+pub use pdfrond_sign as certificate;
+/// Making PDFs of Word, PowerPoint and Markdown files.
+#[cfg(feature = "office")]
+pub use pdfrond_office as office;
 
 use tiny_skia::{Pixmap, Transform};
 
@@ -168,7 +188,7 @@ impl Document {
     }
 
     /// Opens a file that is locked for certificates. `open` gets envelopes in the format CMS, and returns what is in one if it has the
-    /// private key for it. `pdfrond_sign::Identity::open_envelope` does that.
+    /// private key for it. With the feature `sign`, `open_as` does all of that.
     pub fn open_with_certificate(data: Vec<u8>, open: impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static) -> Result<Document, Error> {
         Self::open_with(data, crypt::Secret::Certificate(std::sync::Arc::new(open)))
     }

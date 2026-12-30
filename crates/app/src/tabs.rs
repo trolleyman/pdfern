@@ -52,7 +52,7 @@ struct Held {
 
 /// Pages on their way to another tab.
 struct Carried {
-    pages: std::sync::Arc<pdfrond_pdf::Document>,
+    pages: std::sync::Arc<pdfrond::Document>,
     at: Point<Pixels>,
 }
 

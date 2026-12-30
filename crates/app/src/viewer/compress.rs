@@ -1,6 +1,6 @@
 //! The panel that saves a compressed copy of the file, and says first how small it gets.
 use super::*;
-use pdfrond_pdf::{Level, Shrinker};
+use pdfrond::{Level, Shrinker};
 use std::time::Duration;
 
 /// The panel while it is open. Closing it stops the work.

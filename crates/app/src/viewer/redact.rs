@@ -192,7 +192,7 @@ impl Viewer {
         let work = cx.background_executor().spawn(async move {
             let done = document.redact(&areas)?;
             let pages = done.document.pages_with(&done.texts);
-            Ok::<_, pdfrond_pdf::Error>((done.document, pages, done.fonts))
+            Ok::<_, pdfrond::Error>((done.document, pages, done.fonts))
         });
         cx.spawn(async move |this, cx| {
             let done = work.await;

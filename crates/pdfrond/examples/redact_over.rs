@@ -1,5 +1,5 @@
 //! Redacts a word and a corner of an image on pages of many files, and compares what is left: `redact_over <folder or file>...`
-use pdfrond_pdf::{Document, ItemKind};
+use pdfrond::{Document, ItemKind};
 use std::path::{Path, PathBuf};
 
 fn files(path: &Path, out: &mut Vec<PathBuf>) {

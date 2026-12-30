@@ -2,12 +2,14 @@
 
 | Crate | What it is | Depends on |
 | --- | --- | --- |
-| [`crates/pdf`](pdf-library.md) | The PDF library: reading, drawing, text, changing and saving | |
+| [`crates/pdfrond`](pdf-library.md) | The PDF library: reading, drawing, text, changing and saving, and PDFs as Word files | `sign` and `office`, as features that can be switched off |
 | `crates/sign` | Certificates, and making and checking their signatures. Knows nothing about PDF. | |
-| `crates/office` | Word, PowerPoint and Markdown files as PDFs, and PDFs as Word files | `pdf` |
-| [`crates/app`](app.md) | The app for the desktop and the web | `pdf`, `sign`, `office` |
-| `crates/bench` | Compares drawing with other renderers, and measures it | `pdf` |
-| `crates/wasm` and `web` | An earlier viewer for the web without the app, kept only for comparison | `pdf` |
+| `crates/office` | Word, PowerPoint and Markdown files as PDFs. Knows nothing about reading PDFs. | |
+| [`crates/app`](app.md) | The app for the desktop and the web | `pdfrond` |
+| `crates/bench` | Compares drawing with other renderers, and measures it | `pdfrond` |
+
+Everybody uses only `pdfrond`. The other two are crates of their own so that they build beside it, and not again with each change of it. Their tests
+look at what they made with `pdfrond`, without its features, as a crate can not be a part of itself.
 
 `vendor` has two crates with a fix of ours, which `Cargo.toml` puts in place of the originals. Each has a README that says what was changed.
 

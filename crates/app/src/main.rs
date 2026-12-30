@@ -247,8 +247,8 @@ fn main() {
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(1, 6));
         unsafe { std::env::set_var("RTEN_NUM_THREADS", threads.to_string()) };
     }
-    pdfrond_pdf::set_system_fonts(platform::system_font);
-    pdfrond_pdf::set_named_fonts(platform::named_font);
+    pdfrond::set_system_fonts(platform::system_font);
+    pdfrond::set_named_fonts(platform::named_font);
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let bench = args.iter().any(|a| a == "--bench");
     let path = args.iter().find(|a| !a.to_string_lossy().starts_with("--")).map(std::path::PathBuf::from);

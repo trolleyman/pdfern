@@ -1,4 +1,4 @@
-//! Test and benchmark harness for pdfrond-pdf. See `USAGE`.
+//! Test and benchmark harness for pdfrond. See `USAGE`.
 
 mod corpus;
 mod engine;

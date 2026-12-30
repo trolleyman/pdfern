@@ -1,6 +1,6 @@
 # pdfrond-office
 
-Turns Word (`.docx`), PowerPoint (`.pptx`) and Markdown files into PDFs, for PDFrond. No other program is needed, and it also runs on the web.
+Turns Word (`.docx`), PowerPoint (`.pptx`) and Markdown files into PDFs, as the feature `office` of [`pdfrond`](../pdfrond). No other program is needed, and it also runs on the web.
 
 The aim is that a document can be read, marked up and signed, not that it looks the same as in Microsoft Office to the last pixel.
 Fonts that the computer lacks are replaced by similar ones.

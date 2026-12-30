@@ -2,7 +2,7 @@
 use super::markup::{Spot, lines};
 use super::*;
 use crate::settings::signatures as store;
-use pdfrond_pdf::{New, Rgb};
+use pdfrond::{New, Rgb};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -106,11 +106,11 @@ impl Signature {
     }
 
     /// For the look of a certificate signature.
-    pub(super) fn with_mark<T>(&self, f: impl FnOnce(Option<pdfrond_pdf::SignatureMark>) -> T) -> T {
+    pub(super) fn with_mark<T>(&self, f: impl FnOnce(Option<pdfrond::SignatureMark>) -> T) -> T {
         match self {
-            Signature::Drawn(strokes) => f(Some(pdfrond_pdf::SignatureMark::Strokes(strokes, PEN))),
+            Signature::Drawn(strokes) => f(Some(pdfrond::SignatureMark::Strokes(strokes, PEN))),
             Signature::Picture(png, _) => match markup::read_picture(png) {
-                Some(picture) => f(Some(pdfrond_pdf::SignatureMark::Picture(&picture))),
+                Some(picture) => f(Some(pdfrond::SignatureMark::Picture(&picture))),
                 None => f(None),
             },
         }

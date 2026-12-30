@@ -1,4 +1,4 @@
-//! Turns Word, PowerPoint and Markdown files into PDFs, and PDFs into Word files.
+//! Turns Word, PowerPoint and Markdown files into PDFs.
 mod chart;
 mod docx;
 mod drawing;
@@ -12,11 +12,9 @@ mod pptx;
 mod table;
 mod text;
 mod theme;
-mod write_docx;
 
 pub use locked::{is_locked, unlock};
 pub use package::Zip;
-pub use write_docx::write_docx;
 use package::Package;
 
 /// Why a file could not be turned into a PDF, for the user.

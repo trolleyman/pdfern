@@ -2,7 +2,7 @@
 use super::about::About;
 use super::certificate::written_date;
 use super::*;
-use pdfrond_pdf::Details;
+use pdfrond::Details;
 
 /// The fields while the panel is open.
 pub(super) struct Detailing {

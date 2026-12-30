@@ -1,7 +1,7 @@
 //! Recognising the text of scans, so that it can be selected and searched.
 use super::*;
 use crate::ocr;
-use pdfrond_pdf::Word;
+use pdfrond::Word;
 use std::time::Duration;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 

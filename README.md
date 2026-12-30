@@ -48,7 +48,7 @@ For the web version, run `scripts/build-web-app.py` and serve `dist/web`.
 
 | Folder | Contents |
 | --- | --- |
-| `crates/pdf` | PDF library |
+| [`crates/pdfrond`](docs/pdf-library.md) | PDF library, for other programs too. The next two are features of it. |
 | `crates/sign` | Certificate signatures |
 | `crates/office` | Word, PowerPoint and Markdown files as PDFs |
 | `crates/app` | Desktop and web app, using [GPUI](https://www.gpui.rs) |
@@ -67,4 +67,4 @@ PDFrond does not collect any data. See the [privacy statement](PRIVACY.md).
 - OCR models from [ocrs](https://github.com/robertknight/ocrs), [CC BY-SA 4.0](crates/app/assets/ocr/README.md), and
   [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR), [Apache 2.0](crates/app/assets/ocr/LICENSE-APACHE)
 - `vendor`: Apache 2.0
-- Fonts and tables in the PDF library: [see here](crates/pdf/third_party/README.md)
+- Fonts and tables in the PDF library: [see here](crates/pdfrond/third_party/README.md)

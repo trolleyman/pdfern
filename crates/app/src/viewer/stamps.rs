@@ -3,7 +3,7 @@ use super::markup::STRONG;
 use super::signature::{Signature, card, small_button};
 use super::*;
 use crate::settings::signatures as store;
-use pdfrond_pdf::{New, Rgb, RubberStamp};
+use pdfrond::{New, Rgb, RubberStamp};
 
 /// Of a card, in window pixels.
 const CARD: (f32, f32) = (134.0, 72.0);

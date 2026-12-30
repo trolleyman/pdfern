@@ -164,7 +164,7 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::{file_name, make, page_list};
-    use pdfrond_pdf::Document;
+    use pdfrond::Document;
 
     #[test]
     fn lists_of_pages() {

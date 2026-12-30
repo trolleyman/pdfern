@@ -57,7 +57,7 @@ use crate::platform::{self, Chosen};
 use crate::settings::{Acceleration, Appearance, History, HomeEnd, PageMarks, SIDEBAR_WIDTH, SIDEBAR_WIDTHS, THUMB_COLUMNS, Settings, Sidebar, Smooth, Spelling, ToolsSide, Zoom};
 use crate::style::{Look, Theme, bind, boxed, icon_button, icon_button_for, options, text_button, text_cursor, tip};
 use gpui::{prelude::FluentBuilder, *};
-use pdfrond_pdf::{Bookmark, Document, Link, PageText, Target};
+use pdfrond::{Bookmark, Document, Link, PageText, Target};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
@@ -428,7 +428,7 @@ pub struct Viewer {
     failed: HashSet<Job>,
     retired: Vec<Arc<RenderImage>>,
     /// The form fields of pages.
-    fields: HashMap<usize, Arc<Vec<pdfrond_pdf::FormField>>>,
+    fields: HashMap<usize, Arc<Vec<pdfrond::FormField>>>,
     /// The field, by page and number, whose choices are shown.
     form_menu: Option<(usize, usize)>,
     spelling: spelling::Checked,
@@ -848,7 +848,7 @@ impl Viewer {
         let executor = cx.background_executor().clone();
         let open = move |data: Vec<u8>| async move {
             // Opening takes the data, so keep a copy in case it needs a password.
-            let encrypted = data.windows(8).any(|w| w == b"/Encrypt") || pdfrond_office::is_locked(&data);
+            let encrypted = data.windows(8).any(|w| w == b"/Encrypt") || pdfrond::office::is_locked(&data);
             let copy = if encrypted { data.clone() } else { vec![] };
             let opened = crate::open::document(data, &from, &key, markup::read_picture).map(|(document, is_picture)| {
                 let bookmarks = document.bookmarks();
@@ -1618,8 +1618,8 @@ impl Viewer {
             let (Job::Page(page) | Job::Thumb(page) | Job::Detail(page) | Job::Text(page)) = job;
             let edit = self.edit_of(page);
             let show = match (job, self.left_out(page)) {
-                (Job::Page(_) | Job::Detail(_), Some(ids)) => pdfrond_pdf::Show::Without(ids),
-                _ => pdfrond_pdf::Show::All,
+                (Job::Page(_) | Job::Detail(_), Some(ids)) => pdfrond::Show::Without(ids),
+                _ => pdfrond::Show::All,
             };
             let task = cx.background_executor().spawn(async move {
                 if let Job::Text(page) = job {
@@ -2398,7 +2398,7 @@ impl Viewer {
                 match (all, failed) {
                     (false, 0) => {
                         // What was found after it, also if the new text is found as well.
-                        let more = pdfrond_pdf::count_of(&with, &query);
+                        let more = pdfrond::count_of(&with, &query);
                         this.next_after(page, index + more, cx);
                     }
                     (false, _) => {
@@ -3789,10 +3789,10 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &RedoTyping, _, cx| if this.is_typing_on_page() { this.redo(cx) }))
             .on_action(cx.listener(|this, _: &Redo, _, cx| this.redo(cx)))
             .on_action(cx.listener(|this, _: &Markup, _, cx| this.toggle_markup(cx)))
-            .on_action(cx.listener(|this, _: &Highlight, _, cx| this.pick(Some(markup::Tool::Mark(pdfrond_pdf::Mark::Highlight)), cx)))
+            .on_action(cx.listener(|this, _: &Highlight, _, cx| this.pick(Some(markup::Tool::Mark(pdfrond::Mark::Highlight)), cx)))
             .on_action(cx.listener(|this, _: &TextBox, _, cx| this.pick(Some(markup::Tool::Text), cx)))
             .on_action(cx.listener(|this, _: &AddTextBox, _, cx| this.pick(Some(markup::Tool::Text), cx)))
-            .on_action(cx.listener(|this, _: &Underline, _, cx| this.pick(Some(markup::Tool::Mark(pdfrond_pdf::Mark::Underline)), cx)))
+            .on_action(cx.listener(|this, _: &Underline, _, cx| this.pick(Some(markup::Tool::Mark(pdfrond::Mark::Underline)), cx)))
             .on_action(cx.listener(|this, _: &Bold, _, cx| {
                 // Without text for it, the same keys are for the sidebar.
                 if !this.toggle_face(None, true, cx) {

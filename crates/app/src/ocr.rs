@@ -1,6 +1,6 @@
 //! Recognising text in pictures of pages. The engine `ocrs` finds the words and lines, and a model of PaddleOCR reads the lines.
 use ocrs::{ImageSource, OcrEngine, OcrEngineParams};
-use pdfrond_pdf::{Document, Rendered, Word};
+use pdfrond::{Document, Rendered, Word};
 use rayon::prelude::*;
 use rten_imageproc::{PointF, RotatedRect, Vec2};
 use rten_tensor::NdTensor;
@@ -371,7 +371,7 @@ impl Strip {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pdfrond_pdf::Picture;
+    use pdfrond::Picture;
 
     #[test]
     fn characters_that_go_on_are_there_once() {

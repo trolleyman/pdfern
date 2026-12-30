@@ -1,7 +1,7 @@
 //! Making forms: with the tool for that, fields are added, moved, changed and deleted. Without it they are filled in, see `forms.rs`.
 use super::markup::{Measure, Spot, Tool, bar, line_box};
 use super::*;
-use pdfrond_pdf::{Annotation, Error, FieldChange, FieldKind, FieldSetup, Kind, Shape};
+use pdfrond::{Annotation, Error, FieldChange, FieldKind, FieldSetup, Kind, Shape};
 
 /// Over every field while the tool is in use, and the line around it.
 const TINT: f32 = 0.10;
@@ -600,8 +600,8 @@ impl Viewer {
         // Pages are white in dark mode too.
         let ink = Hsla::from(rgb(0x1f5fbf));
         // Names would be on top of what fields say, or of the choices that a list shows.
-        let shows = |f: &pdfrond_pdf::FormField| {
-            !f.text.is_empty() || matches!(&f.input, pdfrond_pdf::Input::Choice { list: true, options, .. } if !options.is_empty())
+        let shows = |f: &pdfrond::FormField| {
+            !f.text.is_empty() || matches!(&f.input, pdfrond::Input::Choice { list: true, options, .. } if !options.is_empty())
         };
         let filled: HashSet<usize> = self.form_fields(page).iter().filter(|f| shows(f)).map(|f| f.id).collect();
         for setup in self.setups(page).iter() {

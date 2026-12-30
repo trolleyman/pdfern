@@ -3,7 +3,8 @@
 The scripts are in Python and run with [uv](https://docs.astral.sh/uv/), which gets the version and the packages that the top of each names.
 So `scripts/test-web.py` is enough, with nothing to install before.
 
-    cargo test -p pdfrond-pdf -p pdfrond-sign -p pdfrond-office -p pdfrond-app
+    cargo test -p pdfrond -p pdfrond-sign -p pdfrond-office -p pdfrond-app
+    cargo test -p pdfrond --no-default-features
     cargo check --target wasm32-unknown-unknown -p pdfrond-app
 
 GitHub runs these on Linux, Windows and macOS with each push, and starts the app there.
@@ -44,7 +45,7 @@ Put it into `scripts` to run it. The places to click are in pixels, so the test 
 downloads about 2,000 PDFs of other projects into `corpus`, which is not in git. [CORPUS.md](../scripts/CORPUS.md) says where they are from. They are not
 trusted: only open them with the tools here.
 
-Some tests go through all of them, and are left out otherwise: `cargo test --release -p pdfrond-pdf --test sweep -- --ignored`
+Some tests go through all of them, and are left out otherwise: `cargo test --release -p pdfrond --test sweep -- --ignored`
 
 ## Comparing with other renderers
 

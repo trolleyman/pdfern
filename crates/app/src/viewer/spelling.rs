@@ -1,7 +1,7 @@
 //! Marking words that may be wrong in text boxes and in text of the page that is being edited, and the menu with what they could be instead.
 use super::*;
 use crate::spelling;
-use pdfrond_pdf::Face;
+use pdfrond::Face;
 
 pub(super) const WAVE: Rgba = Rgba { r: 0.88, g: 0.12, b: 0.12, a: 1.0 };
 /// How many suggestions there are at most.

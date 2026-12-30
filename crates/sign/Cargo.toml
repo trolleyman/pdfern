@@ -20,4 +20,5 @@ sha2 = { version = "0.11", features = ["oid"] }
 x509-cert = { version = "0.3", default-features = false }
 
 [dev-dependencies]
-pdfrond-pdf = { path = "../pdf" }
+# Without its own features, as this crate can be one of them.
+pdfrond = { path = "../pdfrond", default-features = false }

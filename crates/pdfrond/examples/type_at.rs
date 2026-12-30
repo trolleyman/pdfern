@@ -1,6 +1,6 @@
 //! Changes the text at a place of a page, for looking at it: writes the page before and after as raw pictures.
 //! Usage: type_at file.pdf page x y 'old=>new' out-prefix [scale]
-use pdfrond_pdf::Document;
+use pdfrond::Document;
 use std::sync::Arc;
 
 fn main() {

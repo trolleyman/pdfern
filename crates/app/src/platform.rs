@@ -1,6 +1,6 @@
 //! Choosing, saving and printing files, which work differently on the desktop and the web.
 use gpui::{App, SharedString, Task, Window};
-use pdfrond_pdf::Document;
+use pdfrond::Document;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -70,7 +70,7 @@ mod desktop {
     use super::*;
     #[cfg(target_os = "linux")]
     use crate::settings::Settings;
-    use pdfrond_pdf::{Script, SystemFont, Wanted};
+    use pdfrond::{Script, SystemFont, Wanted};
     use std::collections::BTreeMap;
     use std::io::{Error, ErrorKind, Write};
     use skrifa::MetadataProvider;
@@ -319,18 +319,18 @@ mod desktop {
         load_font(id)
     }
 
-    /// Finds an installed font by the name that a document has for it, as `pdfrond_pdf::plain_name` writes it.
+    /// Finds an installed font by the name that a document has for it, as `pdfrond::plain_name` writes it.
     pub fn named_font(name: &str) -> Option<SystemFont> {
         // Some names leave out that a font is upright, others have it.
         let is_it = |f: &&fontdb::FaceInfo| {
-            let own = pdfrond_pdf::plain_name(&f.post_script_name);
+            let own = pdfrond::plain_name(&f.post_script_name);
             own == name || own.strip_suffix("roman").or(own.strip_suffix("normal")) == Some(name)
         };
         let exact = FONTS.faces().find(is_it);
         // The upright one of a family can have any name.
         let family = |f: &&fontdb::FaceInfo| {
             let plain = f.style == fontdb::Style::Normal && f.weight == fontdb::Weight::NORMAL && f.stretch == fontdb::Stretch::Normal;
-            plain && f.families.iter().any(|(n, _)| pdfrond_pdf::plain_name(n) == name)
+            plain && f.families.iter().any(|(n, _)| pdfrond::plain_name(n) == name)
         };
         load_font(exact.or_else(|| FONTS.faces().find(family))?.id)
     }
@@ -684,17 +684,17 @@ pub use web::*;
 
 #[cfg(all(test, target_os = "macos"))]
 mod font_tests {
-    use pdfrond_pdf::Document;
+    use pdfrond::Document;
     use std::sync::Arc;
 
     /// Headers and watermarks take letters that Helvetica lacks from fonts of the system, and draw joined ones as shapes.
     #[test]
     fn headers_in_other_scripts() {
-        pdfrond_pdf::set_system_fonts(super::system_font);
-        let facts = pdfrond_pdf::Facts { date: "", file: "", time: "D:20261229120000Z" };
+        pdfrond::set_system_fonts(super::system_font);
+        let facts = pdfrond::Facts { date: "", file: "", time: "D:20261229120000Z" };
         let document = Document::blank(400.0, 300.0).unwrap();
         let texts = ["\u{3A9}\u{17C} {page}", "\u{4E2D}", "\u{5E9}\u{5DC}\u{5D5}\u{5DD}", "\u{41F}\u{440}", "", ""].map(str::to_string);
-        let wanted = pdfrond_pdf::HeaderFooter { texts, size: 12.0, margin: 20.0, color: [0; 3], pages: None, skip_first: false, start: 1, extras: vec![] };
+        let wanted = pdfrond::HeaderFooter { texts, size: 12.0, margin: 20.0, color: [0; 3], pages: None, skip_first: false, start: 1, extras: vec![] };
         let new = Document::open(document.with_header_footer(Some(&wanted), facts, None).unwrap().save()).unwrap();
         let text: String = new.text(0).unwrap().iter().map(|c| c.text.as_str()).collect();
         assert_eq!(text, "\u{3A9}\u{17C} 1\u{4E2D}\u{41F}\u{440}");
@@ -708,8 +708,8 @@ mod font_tests {
     /// A letter that the font of a document lacks comes from the same one of the system, as part of the file.
     #[test]
     fn missing_letters_come_from_the_installed_font() {
-        pdfrond_pdf::set_system_fonts(super::system_font);
-        pdfrond_pdf::set_named_fonts(super::named_font);
+        pdfrond::set_system_fonts(super::system_font);
+        pdfrond::set_named_fonts(super::named_font);
         assert!(super::named_font("arialbold").is_some() && super::named_font("timesnewroman").is_some());
         let content = "BT /F 10 Tf 20 100 Td (abc) Tj ET";
         let file = format!(

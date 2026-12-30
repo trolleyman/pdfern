@@ -1,7 +1,7 @@
 //! Moving the text, pictures and shapes that are part of a page.
 use super::markup::{Spot, Tool, resize};
 use super::*;
-use pdfrond_pdf::{Annotation, ItemKind, Items, Kind, Rework, Shape};
+use pdfrond::{Annotation, ItemKind, Items, Kind, Rework, Shape};
 
 /// Something of the page that is chosen.
 #[derive(Clone)]
@@ -37,7 +37,7 @@ pub(super) struct Arrange {
     /// What is on pages, for the version of the document that changes start from.
     items: HashMap<usize, Option<Arc<Items>>>,
     /// The text inside of the forms of those pages.
-    inner: HashMap<usize, Arc<Vec<pdfrond_pdf::Item>>>,
+    inner: HashMap<usize, Arc<Vec<pdfrond::Item>>>,
     chosen: Option<Chosen>,
     action: Option<Action>,
     /// Where it is while it is being dragged.
@@ -54,7 +54,7 @@ impl Arrange {
     }
 
     /// What is chosen as the page has it.
-    fn known(&self, chosen: &Chosen) -> Option<&pdfrond_pdf::Item> {
+    fn known(&self, chosen: &Chosen) -> Option<&pdfrond::Item> {
         let items = self.items.get(&chosen.page)?.as_ref()?;
         let first = chosen.steps.first()?;
         items.list.iter().find(|i| i.lines.iter().any(|l| l.1.contains(first)))
@@ -126,7 +126,7 @@ impl Viewer {
         let items = self.items(page)?;
         let area = |r: [f32; 4]| (r[2] - r[0]) * (r[3] - r[1]);
         let near = 3.0 / self.zoom;
-        let is_at = |i: &pdfrond_pdf::Item| if i.kind == ItemKind::Shape { i.is_at(at, near) } else { holds(i.rect, at) && i.is_at(at, 1.0) };
+        let is_at = |i: &pdfrond::Item| if i.kind == ItemKind::Shape { i.is_at(at, near) } else { holds(i.rect, at) && i.is_at(at, 1.0) };
         let under = items.list.iter().filter(|i| is_at(i));
         let item = under.min_by(|a, b| area(a.rect).total_cmp(&area(b.rect)))?;
         let steps = item.lines.iter().flat_map(|l| l.1.iter().copied()).collect();
@@ -224,7 +224,7 @@ impl Viewer {
     }
 
     /// The text inside of the forms of a page.
-    fn texts_in_forms(&mut self, page: usize) -> Arc<Vec<pdfrond_pdf::Item>> {
+    fn texts_in_forms(&mut self, page: usize) -> Arc<Vec<pdfrond::Item>> {
         if let Some(known) = self.arrange.inner.get(&page) {
             return known.clone();
         }

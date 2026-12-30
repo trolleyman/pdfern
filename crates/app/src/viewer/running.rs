@@ -3,7 +3,7 @@ use super::beside::{Form, MM, Which, labelled, read_number, short, written_pages
 use super::color::number;
 use super::markup::{Spot, read_picture};
 use super::*;
-use pdfrond_pdf::{Extra, Facts, HeaderFooter, Picture, Running, Stamp, Watermark};
+use pdfrond::{Extra, Facts, HeaderFooter, Picture, Running, Stamp, Watermark};
 
 pub(super) struct Lines {
     skip_first: bool,
@@ -369,7 +369,7 @@ impl Viewer {
         self.focus.focus(window, cx);
     }
 
-    fn add_extras(&mut self, page: usize, make: impl FnOnce(&Document) -> Result<(Document, Vec<Extra>), pdfrond_pdf::Error>, cx: &mut Context<Self>) {
+    fn add_extras(&mut self, page: usize, make: impl FnOnce(&Document) -> Result<(Document, Vec<Extra>), pdfrond::Error>, cx: &mut Context<Self>) {
         let Some(base) = self.beside_base() else { return };
         match (make(&base), self.lines_mut()) {
             (Ok((document, extras)), Some(lines)) => {
@@ -412,9 +412,9 @@ impl Viewer {
         let high = wide * picture.height as f32 / picture.width.max(1) as f32;
         let left = margin + (w - 2.0 * margin - wide) * (slot % 3) as f32 / 2.0;
         let top = if slot < 3 { margin.min(20.0) } else { h - margin.min(20.0) - high };
-        let shape = pdfrond_pdf::Shape::new([left, top, left + wide, top + high]);
+        let shape = pdfrond::Shape::new([left, top, left + wide, top + high]);
         let make = |document: &Document| {
-            let (new, id) = document.annotate(page, pdfrond_pdf::New::Picture { shape, picture })?;
+            let (new, id) = document.annotate(page, pdfrond::New::Picture { shape, picture })?;
             new.repeatable(page, &[id])
         };
         self.add_extras(page, make, cx);

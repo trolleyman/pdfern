@@ -40,7 +40,7 @@ fn turn(pixels: &[u8], width: usize, height: usize) -> Vec<u8> {
 #[cfg(windows)]
 mod system {
     use super::{MOST_DOTS, place, turn};
-    use pdfrond_pdf::Document;
+    use pdfrond::Document;
     use std::mem::size_of;
     use windows::Win32::Foundation::{GlobalFree, HWND};
     use windows::Win32::Graphics::Gdi::*;

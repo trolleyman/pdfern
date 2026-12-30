@@ -2,7 +2,7 @@
 use super::markup::{Spot, Tool, bar, line_box};
 use super::popup::Subject;
 use super::*;
-use pdfrond_pdf::typed_address;
+use pdfrond::typed_address;
 
 /// The shortest side of an area in points.
 const LEAST: f32 = 2.0;
@@ -111,7 +111,7 @@ impl Viewer {
         self.change_links(document.remove_link(page, id), cx);
     }
 
-    fn change_links(&mut self, new: Result<Document, pdfrond_pdf::Error>, cx: &mut Context<Self>) {
+    fn change_links(&mut self, new: Result<Document, pdfrond::Error>, cx: &mut Context<Self>) {
         match new {
             Ok(new) => self.edit(new, "remove link", cx),
             Err(e) => self.say(format!("Could not change the link: {}", e.0), cx),
@@ -270,7 +270,7 @@ impl Viewer {
     fn apply_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(panel), Some(document)) = (&self.linking.panel, &self.document) else { return };
         let made = self.typed_target(panel, cx).and_then(|target| {
-            let failed = |e: pdfrond_pdf::Error| format!("Could not change the link: {}.", e.0);
+            let failed = |e: pdfrond::Error| format!("Could not change the link: {}.", e.0);
             match &panel.own {
                 Some((_, _, before)) if *before == target => Ok(None),
                 Some((page, id, _)) => document.change_link(*page, *id, &target).map(Some).map_err(failed),

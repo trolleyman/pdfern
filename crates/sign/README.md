@@ -1,6 +1,6 @@
 # pdfrond-sign
 
-Certificate signatures for [PDFrond](../../README.md): creates and checks CMS signatures, with RSA, P-256 and P-384 keys from
+Certificate signatures for [PDFrond](../../README.md), as the feature `sign` of [`pdfrond`](../pdfrond): creates and checks CMS signatures, with RSA, P-256 and P-384 keys from
 `.p12` and `.pfx` files.
 
 ```rust

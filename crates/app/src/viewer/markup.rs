@@ -4,7 +4,7 @@ mod shape_bar;
 use super::steps::{Did, Steps};
 use super::*;
 use std::time::Duration;
-use pdfrond_pdf::{Annotation, Change, Dash, End, Face, Family, Figure, Kind, LINE, Mark, New, PADDING, Picture, Rgb, Shape, Stack, TextRow, Typed, TypedRow};
+use pdfrond::{Annotation, Change, Dash, End, Face, Family, Figure, Kind, LINE, Mark, New, PADDING, Picture, Rgb, Shape, Stack, TextRow, Typed, TypedRow};
 
 /// Colours to choose from, in the order of the rainbow. As many of each kind, so that the bar keeps its width.
 pub(super) type Palette = [Rgb; 8];
@@ -142,7 +142,7 @@ impl Draft {
     }
 
     /// A version of a document with it, and which annotation it is there.
-    fn put(&self, document: &Document, text: &str) -> Result<(Document, usize), pdfrond_pdf::Error> {
+    fn put(&self, document: &Document, text: &str) -> Result<(Document, usize), pdfrond::Error> {
         let (page, size, color) = (self.page, self.size, self.color);
         let Some(old) = &self.old else {
             let shape = self.place.unwrap_or(self.now.shape);
@@ -217,7 +217,7 @@ struct TypedForm {
 }
 
 /// Makes something that was just added see-through.
-fn see_through((document, id): (Document, usize), page: usize, opacity: f32) -> Result<(Document, usize), pdfrond_pdf::Error> {
+fn see_through((document, id): (Document, usize), page: usize, opacity: f32) -> Result<(Document, usize), pdfrond::Error> {
     if opacity >= 1.0 { Ok((document, id)) } else { Ok((document.change_annotation(page, id, Change::Opacity(opacity))?, id)) }
 }
 
@@ -643,7 +643,7 @@ pub(super) fn color(c: Rgb) -> Hsla {
 }
 
 /// What an error means for the user.
-fn failed(e: pdfrond_pdf::Error) -> String {
+fn failed(e: pdfrond::Error) -> String {
     format!("Could not change the page: {}", e.0)
 }
 
@@ -1172,14 +1172,14 @@ impl Viewer {
     }
 
     /// Starts typing in a field of a form.
-    pub(super) fn type_in(&mut self, page: usize, field: &pdfrond_pdf::FormField, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn type_in(&mut self, page: usize, field: &pdfrond::FormField, window: &mut Window, cx: &mut Context<Self>) {
         self.start_editing(Editing::Form(page, field.id), field.text.clone(), window, cx);
         let (multiline, masked) = match field.input {
-            pdfrond_pdf::Input::Text { multiline, password, .. } => (multiline, password),
+            pdfrond::Input::Text { multiline, password, .. } => (multiline, password),
             _ => (false, false),
         };
         let longest = match field.input {
-            pdfrond_pdf::Input::Text { max, .. } => max,
+            pdfrond::Input::Text { max, .. } => max,
             _ => None,
         };
         let align = field.align;
@@ -1211,7 +1211,7 @@ impl Viewer {
     }
 
     /// Starts typing where a field of a form was pressed.
-    pub(super) fn type_at_mouse(&mut self, page: usize, field: &pdfrond_pdf::FormField, clicks: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn type_at_mouse(&mut self, page: usize, field: &pdfrond::FormField, clicks: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.type_in(page, field, window, cx);
         // Long text shows from its start, as it did when it was pressed.
         self.markup.field.update(cx, |f, cx| f.select(0..0, cx));
@@ -1387,7 +1387,7 @@ impl Viewer {
         match editing {
             Editing::Form(page, id) => {
                 if text != self.markup.was {
-                    self.fill(page, id, pdfrond_pdf::Fill::Text(&text), cx);
+                    self.fill(page, id, pdfrond::Fill::Text(&text), cx);
                 }
                 Some(editing)
             }
@@ -2521,7 +2521,7 @@ impl Viewer {
             }
             let fields = self.form_fields(page);
             let field = fields.iter().rev().find(|f| !f.read_only && super::forms::holds(f, (x, y)))?;
-            let typed = matches!(field.input, pdfrond_pdf::Input::Text { .. });
+            let typed = matches!(field.input, pdfrond::Input::Text { .. });
             return Some(if typed { CursorStyle::IBeam } else { CursorStyle::PointingHand });
         };
         Some(match a.kind {
@@ -2593,7 +2593,7 @@ impl Viewer {
             return Some(image.clone());
         }
         let (page, id) = Document::blank(20.0, 20.0).ok()?.annotate(0, New::Comment { at: (0.0, 0.0), text: "", color }).ok()?;
-        let mut r = page.render_some(0, side as f32 / 20.0, [0, 0, side, side], pdfrond_pdf::Show::Only(vec![id])).ok()?;
+        let mut r = page.render_some(0, side as f32 / 20.0, [0, 0, side, side], pdfrond::Show::Only(vec![id])).ok()?;
         // GPUI wants BGRA.
         r.rgba.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
         let image = Arc::new(RenderImage::new([image::Frame::new(image::RgbaImage::from_raw(r.width, r.height, r.rgba)?)]));
@@ -2887,7 +2887,7 @@ impl Viewer {
         if gone {
             self.markup.edge = edge;
         }
-        let faded = |new: Result<Document, pdfrond_pdf::Error>| {
+        let faded = |new: Result<Document, pdfrond::Error>| {
             let new = if gone { new?.change_annotation(page, a.id, Change::Width(edge)) } else { new };
             match new {
                 Ok(new) if (a.opacity - opacity).abs() > 0.004 => new.change_annotation(page, a.id, Change::Opacity(opacity)),
@@ -2908,7 +2908,7 @@ impl Viewer {
     }
 
     /// Shows a change, which goes on if it is still being tried out.
-    pub(super) fn show_change(&mut self, new: Result<Document, pdfrond_pdf::Error>, trying: bool, cx: &mut Context<Self>) {
+    pub(super) fn show_change(&mut self, new: Result<Document, pdfrond::Error>, trying: bool, cx: &mut Context<Self>) {
         let what = self.chosen().map_or("change items".into(), |(_, a)| format!("change {}", noun(a.kind)));
         match new {
             Ok(new) if trying => self.preview(new, what, cx),

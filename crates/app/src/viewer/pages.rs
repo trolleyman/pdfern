@@ -53,7 +53,7 @@ struct Flight {
 }
 
 /// Deletes pages, together with the bookmarks that led to them.
-fn without_pages(document: &Document, pages: &[usize]) -> Result<Document, pdfrond_pdf::Error> {
+fn without_pages(document: &Document, pages: &[usize]) -> Result<Document, pdfrond::Error> {
     let left_over = bookmarks::left_over(&document.bookmarks(), |page| pages.contains(&page));
     let new = document.delete_pages(pages)?;
     // A damaged list of bookmarks is no reason to keep the pages.
@@ -425,7 +425,7 @@ impl Viewer {
         self.picked.pages.iter().copied().filter(|p| *p < self.sizes.len()).collect()
     }
 
-    fn change_pages(&mut self, new: Result<Document, pdfrond_pdf::Error>, what: &'static str, cx: &mut Context<Self>) -> bool {
+    fn change_pages(&mut self, new: Result<Document, pdfrond::Error>, what: &'static str, cx: &mut Context<Self>) -> bool {
         match new {
             Ok(new) => {
                 self.edit(new, what, cx);

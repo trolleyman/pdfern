@@ -1,5 +1,5 @@
 //! Signs whole PDF files, and has Poppler's `pdfsig` check them. Does nothing without it, `openssl` or the corpus.
-use pdfrond_pdf::{Document, NewSignature};
+use pdfrond::{Document, NewSignature};
 use pdfrond_sign::{Identity, Verdict, check};
 use std::path::Path;
 use std::process::Command;
@@ -34,19 +34,19 @@ fn others_accept_signed_files() {
     ];
     let mut tried = 0;
     let strokes = [vec![(0.0, 0.0), (60.0, 30.0), (90.0, 5.0)], vec![(40.0, 40.0)]];
-    let picture = pdfrond_pdf::Picture::from_rgba(2, 1, &[200, 0, 0, 255, 0, 0, 200, 128]).unwrap();
+    let picture = pdfrond::Picture::from_rgba(2, 1, &[200, 0, 0, 255, 0, 0, 200, 128]).unwrap();
     for (nth, (name, password)) in files.into_iter().enumerate() {
         let mark = match nth % 3 {
             0 => None,
-            1 => Some(pdfrond_pdf::SignatureMark::Strokes(&strokes, 3.0)),
-            _ => Some(pdfrond_pdf::SignatureMark::Picture(&picture)),
+            1 => Some(pdfrond::SignatureMark::Strokes(&strokes, 3.0)),
+            _ => Some(pdfrond::SignatureMark::Picture(&picture)),
         };
         let Ok(data) = std::fs::read(corpus.join(name)) else { continue };
         let document = Document::open_with_password(data, password).unwrap_or_else(|e| panic!("{name}: {}", e.0));
         let before = document.signatures().len();
         let lines = ["Signed by Ada".to_string()];
         let new = NewSignature { page: 0, rect: [40.0, 40.0, 180.0, 80.0], name: "Ada", lines: &lines, mark, time: "D:20261228120000Z" };
-        let signed = document.sign(&new, |parts| identity.sign(parts).map_err(|e| e.to_string())).unwrap();
+        let signed = document.sign_with(&new, |parts| identity.sign(parts).map_err(|e| e.to_string())).unwrap();
         std::fs::write(folder.join("signed.pdf"), &signed).unwrap();
 
         let command = if password.is_empty() { "pdfsig -nocert signed.pdf".into() } else { format!("pdfsig -nocert -upw {password} signed.pdf") };

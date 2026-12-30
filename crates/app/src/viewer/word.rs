@@ -1,6 +1,6 @@
 //! Exporting the document to Word.
 use super::*;
-use pdfrond_pdf::layout::{Layout, Reader};
+use pdfrond::layout::{Layout, Reader};
 use std::time::Duration;
 
 /// What could not be taken along, if it matters.
@@ -22,7 +22,7 @@ async fn convert(document: Arc<Document>, executor: BackgroundExecutor) -> Resul
         }
     }
     let layout = reader.finish();
-    let data = pdfrond_office::write_docx(&layout).map_err(|e| e.0)?;
+    let data = layout.to_docx().map_err(|e| e.0)?;
     Ok((data, remarks(&layout)))
 }
 

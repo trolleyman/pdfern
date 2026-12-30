@@ -129,8 +129,9 @@ impl Document {
         signature.ranges.iter().map(|r| &self.file.data[r.clone()]).collect()
     }
 
-    /// The contents of a file with this document and a new signature. `sign` gets the parts to sign.
-    pub fn sign(&self, new: &NewSignature, sign: impl FnOnce(&[&[u8]]) -> Result<Vec<u8>, String>) -> Result<Vec<u8>, Error> {
+    /// The contents of a file with this document and a new signature. `sign` gets the parts to sign, and gives a signature of them in the
+    /// format CMS.
+    pub fn sign_with(&self, new: &NewSignature, sign: impl FnOnce(&[&[u8]]) -> Result<Vec<u8>, String>) -> Result<Vec<u8>, Error> {
         if self.changes_password() && self.signatures().iter().any(|s| s.is_sound) {
             return Err(Error("its password was changed, which breaks the signature it has. Save it and open it again first".into()));
         }
@@ -348,7 +349,7 @@ mod tests {
             seen = parts.concat();
             Ok(vec![0x30, 0xAB])
         };
-        let signed = page.sign(&new, sign).unwrap();
+        let signed = page.sign_with(&new, sign).unwrap();
         let signed = Document::open(signed).unwrap();
         let found = signed.signatures().remove(0);
         assert_eq!(signed.signed_parts(&found).concat(), seen);
@@ -356,7 +357,7 @@ mod tests {
         let (page, rect) = found.place.unwrap();
         assert!(page == 0 && rect.iter().zip(new.rect).all(|(a, b)| (a - b).abs() < 0.1));
         // A second one leaves the first as it is.
-        let twice = Document::open(signed.sign(&new, |_| Ok(vec![0x30, 0xCD])).unwrap()).unwrap();
+        let twice = Document::open(signed.sign_with(&new, |_| Ok(vec![0x30, 0xCD])).unwrap()).unwrap();
         let all = twice.signatures();
         assert_eq!(all.len(), 2);
         assert_eq!(twice.signed_parts(&all[0]).concat(), seen);

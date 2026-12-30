@@ -451,7 +451,7 @@ mod tests {
         let laid = writer.lay_out(&runs, Some(100.0), Align::Left, Spacing::Lines(1.0));
         assert!(laid.lines.len() > 1 && laid.lines.iter().all(|l| l.width <= 100.0));
         writer.page(200.0, 300.0, |page| page.text(&laid, 20.0, 30.0)).unwrap();
-        let document = pdfrond_pdf::Document::open(writer.finish().unwrap()).unwrap();
+        let document = pdfrond::Document::open(writer.finish().unwrap()).unwrap();
         assert_eq!((document.page_count(), document.page_size(0)), (1, (200.0, 300.0)));
         let text = document.page_text(0).slice(0..usize::MAX).split_whitespace().collect::<Vec<_>>().join(" ");
         assert_eq!(text, "Some words that need more than one line");

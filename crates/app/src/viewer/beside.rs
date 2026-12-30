@@ -3,7 +3,7 @@
 use super::color::{from_number, number};
 use super::markup::{STRONG, color};
 use super::*;
-use pdfrond_pdf::Rgb;
+use pdfrond::Rgb;
 
 const WIDTH: f32 = 336.0;
 /// Points in a millimetre.

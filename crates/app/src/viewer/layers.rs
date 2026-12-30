@@ -1,7 +1,7 @@
 //! The layers of the document, in the sidebar. Showing and hiding them is about the view and what is printed, not about the file.
 use super::comments::small;
 use super::*;
-use pdfrond_pdf::Layer;
+use pdfrond::Layer;
 
 #[derive(Default)]
 pub(super) struct Layers {

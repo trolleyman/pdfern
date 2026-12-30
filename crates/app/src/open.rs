@@ -1,7 +1,7 @@
 //! Making a document of a file, which can also be a picture, or a Word, PowerPoint or Markdown file.
 use crate::platform::{Chosen, MARKDOWN};
-use pdfrond_pdf::{Document, Error, Picture};
-use pdfrond_sign::Identity;
+use pdfrond::{Document, Error, Picture};
+use pdfrond::certificate::Identity;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -82,8 +82,8 @@ impl Key {
 
     fn open(&self, data: Vec<u8>) -> Result<Document, Error> {
         let Some((_, file)) = &self.certificate else { return Document::open_with_password(data, &self.password) };
-        let identity = Identity::open(file, &self.password).map_err(|e| Error(if e == pdfrond_sign::Error::Password { WRONG.into() } else { e.to_string() }))?;
-        Document::open_with_certificate(data, move |envelope| identity.open_envelope(envelope).ok().flatten())
+        let identity = Identity::open(file, &self.password).map_err(|e| Error(if e == pdfrond::certificate::Error::Password { WRONG.into() } else { e.to_string() }))?;
+        Document::open_as(data, Arc::new(identity))
     }
 }
 
@@ -93,7 +93,7 @@ static FONTS: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
 /// Gets what a file needs before it can become a document: the fonts for an office or Markdown file, once, as they are large.
 pub async fn prepare(_data: &[u8], _origin: &Origin) {
     #[cfg(target_family = "wasm")]
-    if FONTS.get().is_none() && (_origin.is_markdown() || pdfrond_office::is_locked(_data) || pdfrond_office::kind(_data).is_some()) {
+    if FONTS.get().is_none() && (_origin.is_markdown() || pdfrond::office::is_locked(_data) || pdfrond::office::kind(_data).is_some()) {
         let mut fonts = vec![];
         for family in ["LiberationSans", "LiberationSerif", "LiberationMono", "Carlito", "Caladea"] {
             for style in ["Regular", "Bold", "Italic", "BoldItalic"] {
@@ -117,20 +117,14 @@ pub fn document(data: Vec<u8>, origin: &Origin, key: &Key, picture: impl FnOnce(
         }
         let fonts = FONTS.get().map_or(&[][..], Vec::as_slice);
         if origin.is_markdown() {
-            let pdf = pdfrond_office::markdown_to_pdf(&data, fonts, &|name| origin.picture(name)).map_err(|e| Error(e.0))?;
-            return Ok((Document::open(pdf)?, true));
+            return Ok((Document::from_markdown(&data, fonts, &|name| origin.picture(name))?, true));
         }
-        let mut data = data;
-        if pdfrond_office::is_locked(&data) {
-            data = pdfrond_office::unlock(&data, &key.password).map_err(|e| Error(e.0))?.ok_or_else(Error::password)?;
-        }
-        if pdfrond_office::kind(&data).is_none() {
+        if !pdfrond::office::is_locked(&data) && pdfrond::office::kind(&data).is_none() {
             // It may still be a damaged PDF.
             let other = |e: Error| if key.missing(&e).is_some() { e } else { Error("it is not a PDF, picture, Word, PowerPoint or Markdown file".into()) };
             return Ok((key.open(data).map_err(other)?, false));
         }
-        let pdf = pdfrond_office::to_pdf(&data, fonts).map_err(|e| Error(e.0))?;
-        return Ok((Document::open(pdf)?, true));
+        return Ok((Document::from_office(data, &key.password, fonts)?, true));
     }
     Ok((key.open(data)?, false))
 }

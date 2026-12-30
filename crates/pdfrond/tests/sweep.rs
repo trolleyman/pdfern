@@ -1,6 +1,6 @@
 //! Goes through the whole downloaded corpus, which takes minutes. To be run when what it tests changes:
-//! `cargo test --profile fast -p pdfrond-pdf --test sweep -- --ignored --nocapture`. With `KEEP` as a folder, files are left there.
-use pdfrond_pdf::{Bookmark, BookmarkPlace, Document, Facts, HeaderFooter, Level, Link, NewBookmark, Shrinker, Stamp, Target, Watermark};
+//! `cargo test --profile fast -p pdfrond --test sweep -- --ignored --nocapture`. With `KEEP` as a folder, files are left there.
+use pdfrond::{Bookmark, BookmarkPlace, Document, Facts, HeaderFooter, Level, Link, NewBookmark, Shrinker, Stamp, Target, Watermark};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -156,7 +156,7 @@ fn running_everywhere() {
         }
         let pages = some_pages(document);
         let look = |d: &Document| -> Vec<Vec<u8>> { pages.iter().map(|p| picture(d, *p, 0.5)).collect() };
-        let e = |e: pdfrond_pdf::Error| e.0;
+        let e = |e: pdfrond::Error| e.0;
         // Those that came with the file go, so this is what it is like without.
         let clean = document.with_header_footer(None, facts, None).map_err(e)?.with_watermark(None, facts, None).map_err(e)?;
         let before = look(&clean);
@@ -172,7 +172,7 @@ fn running_everywhere() {
             let chars = again.text(*page).unwrap_or_default();
             let wanted: Vec<String> = format!("{} of {}", page + 1, again.page_count()).chars().map(String::from).collect();
             let (w, h) = again.page_size(*page);
-            let is_there = |c: &pdfrond_pdf::TextChar| c.turn == 0 && c.y > h - 25.0 && c.y < h && c.x > w / 2.0 - 60.0 && c.x < w / 2.0 + 60.0;
+            let is_there = |c: &pdfrond::TextChar| c.turn == 0 && c.y > h - 25.0 && c.y < h && c.x > w / 2.0 - 60.0 && c.x < w / 2.0 + 60.0;
             if !chars.windows(wanted.len()).any(|part| part.iter().zip(&wanted).all(|(c, w)| c.text == *w && is_there(c))) {
                 return Err(format!("no number on page {}", page + 1));
             }
@@ -204,7 +204,7 @@ fn running_everywhere() {
 fn bookmarks_and_links_everywhere() {
     let (marked, linked) = (AtomicUsize::new(0), AtomicUsize::new(0));
     let place = |b: &Bookmark| (b.title.clone(), b.depth, b.open, b.target.clone());
-    let e = |e: pdfrond_pdf::Error| e.0;
+    let e = |e: pdfrond::Error| e.0;
     sweep(|name, document| {
         let old = document.bookmarks();
         if !old.is_empty() {

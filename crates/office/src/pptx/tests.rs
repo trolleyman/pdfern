@@ -1,5 +1,5 @@
 use crate::package::tests::relations;
-use pdfrond_pdf::{Document, Rendered};
+use pdfrond::{Document, Rendered};
 use std::io::Write;
 
 const NAMES: &str = r#"xmlns:a="urn:a" xmlns:p="urn:p" xmlns:r="urn:r""#;
