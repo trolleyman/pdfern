@@ -4526,6 +4526,7 @@ name = "pdfrond-pdf"
 version = "0.1.0"
 dependencies = [
  "aes 0.8.4",
+ "brotli-decompressor",
  "cbc 0.1.2",
  "getrandom 0.4.4",
  "harfrust 0.16.2",

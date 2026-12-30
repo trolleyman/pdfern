@@ -320,6 +320,7 @@ fn is_whole(file: &File, stream: &Stream) -> bool {
                 }
             }
         }
+        Some((name, _)) if name == "BrotliDecode" => crate::filter::brotli_to(file.bytes(stream).as_ref(), &mut |_| true),
         _ => true,
     }
 }

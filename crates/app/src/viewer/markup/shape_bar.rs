@@ -1,9 +1,11 @@
 //! What a shape or drawing looks like: a row for its fill, one for its outline, and a button that shows the line and opens a panel for it.
 use super::*;
 
-/// How long the line in the button is, and in the rows of the panel.
+/// How long the line in the button is.
 const SHOWN: f32 = 46.0;
-const ROW: f32 = 84.0;
+/// How long those in the panel are, so that they fill it: with nothing beside them, and with the ends of a line below.
+const ROW: f32 = 108.0;
+const WIDE_ROW: f32 = 176.0;
 /// Thicker lines than this are not shown any thicker, as they would not fit.
 const THICKEST: f32 = 14.0;
 
@@ -190,13 +192,15 @@ impl Viewer {
         let now = self.size_now(what, chosen);
         let (dash, ends) = self.line_look(what, chosen);
         let zoom = self.zoom;
+        let is_line = what == Measure::Edge && self.figure_now(chosen).is_some_and(Figure::is_line);
+        let long = if is_line { WIDE_ROW } else { ROW };
         let sizes = what.choices().iter().filter(|s| **s > 0.0).enumerate().map(|(i, size)| {
             let wide = (size * zoom).clamp(0.75, THICKEST);
-            let shown = lines(move |at| vec![vec![at((wide / 2.0, 8.0)), at((ROW - wide / 2.0, 8.0))]], wide, t.text);
+            let shown = lines(move |at| vec![vec![at((wide / 2.0, 8.0)), at((long - wide / 2.0, 8.0))]], wide, t.text);
             let row = div().id(("line-size", i)).h(px(24.0)).px(px(6.0)).flex().items_center().gap_2().rounded(px(5.0));
             row.map(|d| if *size == now { d.bg(t.pressed) } else { d.hover(|s| s.bg(t.hover)) })
                 .child(div().w(px(24.0)).text_right().child(what.label(*size)))
-                .child(div().relative().w(px(ROW)).h(px(16.0)).child(shown))
+                .child(div().relative().w(px(long)).h(px(16.0)).child(shown))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.use_size(what, chosen, *size, cx);
                     this.size_field.update(cx, |f, cx| f.set_text(what.label(*size), cx));
@@ -219,7 +223,6 @@ impl Viewer {
                 choice(("line-dash", i), path, name, false, d == dash).on_click(cx.listener(move |this, _, _, cx| this.use_dash(chosen, d, cx)))
             }))
         });
-        let is_line = what == Measure::Edge && self.figure_now(chosen).is_some_and(Figure::is_line);
         let ends = is_line.then(|| {
             let row = |which: usize| {
                 part(["Start", "End"][which]).children(End::ALL.into_iter().enumerate().map(|(i, end)| {

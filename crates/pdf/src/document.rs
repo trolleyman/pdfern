@@ -621,6 +621,7 @@ impl File {
         for (filter, params) in filters {
             data = match filter.as_str() {
                 "FlateDecode" | "Fl" => filter::unpredict(filter::flate(&data), &params),
+                "BrotliDecode" => filter::unpredict(filter::brotli(&data), &params),
                 "LZWDecode" | "LZW" => {
                     let early = params.raw("EarlyChange").int() != Some(0);
                     filter::unpredict(filter::lzw(&data, early), &params)
@@ -639,19 +640,23 @@ impl File {
     pub fn decode_to(&self, stream: &Stream, sink: filter::Sink) -> bool {
         let mut filters = self.filters(stream);
         let Some((last, params)) = filters.pop() else { return false };
-        let flate = match last.as_str() {
-            "FlateDecode" | "Fl" => true,
-            "RunLengthDecode" | "RL" => false,
-            _ => return false,
-        };
+        if !matches!(last.as_str(), "FlateDecode" | "Fl" | "BrotliDecode" | "RunLengthDecode" | "RL") {
+            return false;
+        }
         let (data, None) = self.undo_filters(stream, filters) else { return false };
-        match filter::Unpredict::new(&params) {
-            Some(mut rows) if flate => {
-                filter::flate_to(&data, &mut |part| rows.push(part, sink));
+        let unpack = |sink: filter::Sink| match last.as_str() {
+            "FlateDecode" | "Fl" => filter::flate_to(&data, sink),
+            "BrotliDecode" => {
+                filter::brotli_to(&data, sink);
+            }
+            _ => filter::run_length_to(&data, sink),
+        };
+        match filter::Unpredict::new(&params).filter(|_| !last.starts_with('R')) {
+            Some(mut rows) => {
+                unpack(&mut |part| rows.push(part, sink));
                 rows.flush(sink);
             }
-            _ if flate => filter::flate_to(&data, sink),
-            _ => filter::run_length_to(&data, sink),
+            None => unpack(sink),
         }
         true
     }

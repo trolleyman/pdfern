@@ -46,6 +46,29 @@ pub fn flate(data: &[u8]) -> Vec<u8> {
     out
 }
 
+/// What newer files can use in place of deflate. Returns whether the data goes on to its end without damage.
+pub fn brotli_to(data: &[u8], sink: Sink) -> bool {
+    use std::io::Read;
+    let mut reader = brotli_decompressor::Decompressor::new(data, 4096);
+    let mut part = vec![0; 1 << 15];
+    loop {
+        match reader.read(&mut part) {
+            Ok(0) => return true,
+            Ok(count) if sink(&part[..count]) => {}
+            _ => return false,
+        }
+    }
+}
+
+pub fn brotli(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len().saturating_mul(4).min(MAX_OUTPUT));
+    brotli_to(data, &mut |part| {
+        out.extend_from_slice(part);
+        out.len() < MAX_OUTPUT
+    });
+    out
+}
+
 pub fn lzw(data: &[u8], early: bool) -> Vec<u8> {
     let mut out: Vec<u8> = Vec::new();
     // Each entry is a range of `out`, so no string table is needed.
@@ -292,6 +315,15 @@ pub fn unpredict(data: Vec<u8>, params: &Dict) -> Vec<u8> {
 mod tests {
     use super::*;
     use crate::object::Object;
+
+    #[test]
+    fn brotli_gives_what_it_can() {
+        let hello = [0x0b, 0x02, 0x80, b'h', b'e', b'l', b'l', b'o', 0x03];
+        assert_eq!(brotli(&hello), b"hello");
+        assert!(brotli_to(&hello, &mut |_| true));
+        assert!(!brotli_to(&hello[..5], &mut |_| true), "a part is missing");
+        assert!(brotli(b"\xff\xff\xff").is_empty());
+    }
 
     #[test]
     fn parts_give_the_same_as_everything_at_once() {
