@@ -50,6 +50,8 @@ Toolbars:
 - [ ] For shapes, it is not clear that the second number is for the corners. Proposed: a line before "Corners", and one before the first number.
 - [ ] Each tool remembers its own colour, opacity and size, rather than sharing them. Now, highlights and comments share one colour, and all
   others another. Open: whether they are also kept for the next start.
+- [ ] With the tool for shapes, a click on a shape that is there chooses it, rather than starting a new one, and the cursor says so before.
+  Proposed: the same for the other tools that make something, with things of their own kind.
 - [ ] A little less room between a number and its minus and plus, wherever there are such
 
 File menu, where document details are in an odd place, the group from attachments to print has no clear sense, and some names do not say what
