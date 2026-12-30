@@ -50,8 +50,12 @@ Toolbars:
   certificate...", and on narrow windows whatever does not fit, instead of a second row.
 - [ ] At the top, the page, zoom and fit are on the right with the other buttons, with a line between fit and undo
 - [ ] For shapes, it is not clear that the second number is for the corners. Proposed: a line before "Corners", and one before the first number.
-- [ ] Each tool remembers its own colour, opacity and size, rather than sharing them. Now, highlights and comments share one colour, and all
+- [ ] Each tool remembers its own colour and size, rather than sharing them. Now, highlights and comments share one colour, and all
   others another. Open: whether they are also kept for the next start.
+- [ ] In the colour picker, "Another colour" is called "Custom colour"
+- [ ] Opacity belongs to the custom colour. The ready-made ones are always opaque, and choosing one leaves the opacity of the custom one alone.
+- [ ] The colour picker shows custom colours that were used before. Proposed: the last eight, with their opacity, the same for all tools and kept
+  for the next start.
 - [ ] With the tool for shapes, a click on a shape that is there chooses it, rather than starting a new one, and the cursor says so before.
   Proposed: the same for the other tools that make something, with things of their own kind.
 - [ ] Arrows can have another head and tail, and lines another style. Proposed: a list for each end (none, arrow, open arrow, circle, square, bar)
