@@ -2,6 +2,7 @@
 
 mod annotate;
 mod cff;
+mod attachments;
 mod clip;
 mod collect;
 mod color;
@@ -47,6 +48,7 @@ pub use content::{Item, ItemKind, Items, Rework};
 pub use details::{Details, Origin};
 pub use fields::{FieldChange, FieldKind, FieldSetup};
 pub use edit_text::{Looks, Passage, PassageRow, Restyle};
+pub use attachments::{Attachment, AttachmentId};
 pub use clip::Part;
 pub use flatten::Flattened;
 pub use forms::{Fill, FormField, Input, Typed, TypedRow};
