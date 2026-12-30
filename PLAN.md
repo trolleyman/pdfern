@@ -33,6 +33,7 @@ Agreed on 30 December 2026, in this order:
 - [x] Document details: author, subject and keywords can be changed next to the title. When and with what the file was made is shown. A
   button removes personal information.
 - [x] Tabs glide to their new places while one is dragged, as pages do in the sidebar
+- [x] Undo and redo say what they are about, such as "Undo move pages"
 - [ ] Flatten: forms, comments and signatures become part of the page
 - [ ] Split into several files: "Split..." in the menu asks for every few pages, bookmarks of the first level, or the largest size of a file,
   and says how many files that makes. Then it asks for a folder, and saves "Report 1.pdf" and so on there. On the web they come as one zip.

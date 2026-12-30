@@ -56,7 +56,7 @@ impl Viewer {
         if let (Some(typed), Some(document)) = (self.typed_details(cx), self.document.clone()) {
             match document.with_details(&typed) {
                 Ok(new) => {
-                    self.edit(new, cx);
+                    self.edit(new, "change details", cx);
                 }
                 Err(e) => self.say(format!("Could not change the details: {}", e.0), cx),
             }
@@ -76,7 +76,7 @@ impl Viewer {
                 }
                 match done {
                     Ok(Some(new)) => {
-                        this.edit(new, cx);
+                        this.edit(new, "remove personal information", cx);
                         this.say("Removed the author, dates, names on comments and photo metadata. It becomes permanent when you save.", cx);
                     }
                     Ok(None) => this.say("There is no personal information in the document properties, comments or photos.", cx),

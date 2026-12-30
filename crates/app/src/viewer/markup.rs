@@ -497,6 +497,22 @@ pub(super) fn read_picture(data: &[u8]) -> Option<Picture> {
     Picture::from_rgba(rgba.width(), rgba.height(), &rgba)
 }
 
+/// What something is called in the name of a step to undo.
+fn noun(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Mark(Mark::Highlight) => "highlight",
+        Kind::Mark(Mark::Underline) => "underline",
+        Kind::Mark(Mark::StrikeOut) => "strikethrough",
+        Kind::Comment => "comment",
+        Kind::Text => "text box",
+        Kind::Drawing => "drawing",
+        Kind::Picture => "picture",
+        Kind::Figure(figure) if figure.is_line() => "line",
+        Kind::Figure(_) => "shape",
+        Kind::Other => "annotation",
+    }
+}
+
 impl Viewer {
     pub(super) fn reset_markup(&mut self, cx: &mut Context<Self>) {
         self.forget_kept();
@@ -564,8 +580,10 @@ impl Viewer {
 
     fn change(&mut self, page: usize, id: usize, change: Change, cx: &mut Context<Self>) {
         let Some(document) = &self.document else { return };
+        let kind = document.annotations(page).iter().find(|a| a.id == id).map(|a| a.kind);
+        let what = kind.map_or(String::new(), |k| format!("change {}", noun(k)));
         match document.change_annotation(page, id, change) {
-            Ok(new) => self.edit(new, cx),
+            Ok(new) => self.edit(new, what, cx),
             Err(e) => self.say(failed(e), cx),
         }
     }
@@ -573,11 +591,20 @@ impl Viewer {
     fn add(&mut self, page: usize, new: New, opacity: f32, cx: &mut Context<Self>) -> Option<usize> {
         // In a review it matters whose they are.
         let is_comment = matches!(new, New::Comment { .. });
+        let what = match &new {
+            New::Mark { mark, .. } => format!("add {}", noun(Kind::Mark(*mark))),
+            New::Comment { .. } => "add comment".into(),
+            New::Text { .. } => "add text box".into(),
+            New::Drawing { .. } => "add drawing".into(),
+            New::Marker { .. } => "add highlight".into(),
+            New::Picture { .. } => "add picture".into(),
+            New::Figure { figure, .. } => format!("add {}", noun(Kind::Figure(*figure))),
+        };
         let added = self.document.as_ref()?.annotate(page, new).and_then(|new| see_through(new, page, opacity));
         let added = added.and_then(|(d, id)| Ok((if is_comment { self.sign_comment(d, page, id, true, cx)? } else { d }, id)));
         match added {
             Ok((document, id)) => {
-                self.edit(document, cx);
+                self.edit(document, what, cx);
                 Some(id)
             }
             Err(e) => {
@@ -654,7 +681,8 @@ impl Viewer {
             }
         }
         if let Some(new) = new {
-            self.edit(new, cx);
+            let what = format!("add {}", noun(Kind::Mark(mark)));
+            self.edit(new, what, cx);
             shown.into_iter().for_each(|(page, marks)| self.keep_until_drawn(page, marks));
             if self.markup.tool.is_none() {
                 // Its bar has the colours.
@@ -880,7 +908,7 @@ impl Viewer {
         self.drop_float();
         let Some(document) = &self.document else { return };
         match document.remove_annotation(page, a.id) {
-            Ok(new) => self.edit(new, cx),
+            Ok(new) => self.edit(new, format!("delete {}", noun(a.kind)), cx),
             Err(e) => self.say(failed(e), cx),
         }
     }
@@ -894,7 +922,7 @@ impl Viewer {
                 self.markup.chosen = None;
                 self.markup.cropping = false;
                 self.drop_float();
-                self.edit(new, cx);
+                self.edit(new, "delete all annotations", cx);
                 let (things, them) = if count == 1 { ("annotation", "it") } else { ("annotations", "them") };
                 self.say(format!("Deleted {count} {things}. Undo brings {them} back."), cx);
             }
@@ -1127,7 +1155,7 @@ impl Viewer {
                 }
                 match draft.put(self.document.as_ref()?, &text) {
                     Ok((new, id)) => {
-                        self.edit(new, cx);
+                        self.edit(new, if draft.old.is_some() { "edit text box" } else { "add text box" }, cx);
                         self.markup.chosen = Some((page, id));
                         self.float_has_id(id);
                         Some(Editing::Text(page, id))
@@ -1149,7 +1177,7 @@ impl Viewer {
                 if let (Some(old), Some(document)) = (old, self.document.clone()) {
                     let new = document.change_annotation(page, id, Change::Text(text));
                     match new.and_then(|new| self.sign_comment(new, page, id, old.text.trim().is_empty(), cx)) {
-                        Ok(new) => self.edit(new, cx),
+                        Ok(new) => self.edit(new, "edit comment", cx),
                         Err(e) => self.say(failed(e), cx),
                     }
                 }
@@ -1754,11 +1782,18 @@ impl Viewer {
             }
             _ => return,
         };
+        let what = match &self.markup.action {
+            Some(Action::Move(_, a)) => format!("move {}", noun(a.kind)),
+            Some(Action::Turn(a)) => format!("rotate {}", noun(a.kind)),
+            Some(Action::Resize(_, a)) if self.markup.cropping => format!("crop {}", noun(a.kind)),
+            Some(Action::Resize(_, a)) => format!("resize {}", noun(a.kind)),
+            _ => String::new(),
+        };
         // Whoever pulls at a side of a text box wants it to stay like that.
         let fixes = matches!(&self.markup.action, Some(Action::Resize(_, a)) if a.kind == Kind::Text && a.grows);
         let fixed = if fixes { base.change_annotation(on, id, Change::Grows(false)).map(Some) } else { Ok(None) };
         match fixed.and_then(|f| f.as_ref().unwrap_or(&base).change_annotation(on, id, change)) {
-            Ok(new) => self.preview(new, cx),
+            Ok(new) => self.preview(new, what, cx),
             Err(e) => self.say(failed(e), cx),
         }
     }
@@ -1783,12 +1818,13 @@ impl Viewer {
         }
         let middle = ((a.rect[0] + a.rect[2]) / 2.0 - from.0 + x, (a.rect[1] + a.rect[3]) / 2.0 - from.1 + y);
         let middle = (middle.0.clamp(0.0, w), middle.1.clamp(0.0, h));
+        let what = format!("move {}", noun(a.kind));
         match base.transfer(origin.0, origin.1, to, middle) {
             Ok((new, id)) => {
                 if now_on != to {
                     self.drop_float();
                 }
-                self.preview(new, cx);
+                self.preview(new, what, cx);
                 self.markup.chosen = Some((to, id));
             }
             Err(e) => self.say(failed(e), cx),
@@ -2316,9 +2352,10 @@ impl Viewer {
 
     /// Shows a change, which goes on if it is still being tried out.
     pub(super) fn show_change(&mut self, new: Result<Document, pdfrond_pdf::Error>, trying: bool, cx: &mut Context<Self>) {
+        let what = self.chosen().map_or("change items".into(), |(_, a)| format!("change {}", noun(a.kind)));
         match new {
-            Ok(new) if trying => self.preview(new, cx),
-            Ok(new) => self.edit(new, cx),
+            Ok(new) if trying => self.preview(new, what, cx),
+            Ok(new) => self.edit(new, what, cx),
             Err(e) => self.say(failed(e), cx),
         }
     }
@@ -2386,7 +2423,7 @@ impl Viewer {
         match document.restack(page, a.id, to) {
             Ok(Some((new, id))) => {
                 self.drop_float();
-                self.edit(new, cx);
+                self.edit(new, "change order", cx);
                 self.markup.chosen = Some((page, id));
             }
             Ok(None) => {}

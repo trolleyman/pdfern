@@ -125,7 +125,7 @@ impl Viewer {
         }
         match new {
             Some(new) => {
-                self.edit(new, cx);
+                self.edit(new, "recognise text", cx);
                 let pages = if pages == 1 { "1 page".to_string() } else { format!("{pages} pages") };
                 self.say(format!("Text recognised on {pages}."), cx);
             }

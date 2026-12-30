@@ -217,8 +217,13 @@ fn keys_here(text: &str, mac: bool) -> String {
 
 /// A square button with an icon, and its name in a tooltip.
 pub fn icon_button(name: &'static str, tip: &'static str, look: Look, t: Theme) -> Stateful<Div> {
+    icon_button_for(name, tip, tip.into(), look, t)
+}
+
+/// The same with a name that can change, and so needs an id.
+pub fn icon_button_for(name: &'static str, id: &'static str, tip: String, look: Look, t: Theme) -> Stateful<Div> {
     div()
-        .id(tip)
+        .id(id)
         .flex_none()
         .size(px(30.0))
         .rounded(px(6.0))
@@ -232,7 +237,7 @@ pub fn icon_button(name: &'static str, tip: &'static str, look: Look, t: Theme) 
         })
         // The toolbar can also be the title bar, and must not move the window from here.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .tooltip(self::tip(tip.into()))
+        .tooltip(self::tip(tip))
         .child(svg().path(name).size(px(20.0)).text_color(t.text))
 }
 

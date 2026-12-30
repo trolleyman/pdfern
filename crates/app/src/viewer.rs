@@ -47,7 +47,7 @@ use crate::frame;
 use crate::touch::{self, Hold};
 use crate::platform::{self, Chosen};
 use crate::settings::{Acceleration, Appearance, History, HomeEnd, SIDEBAR_WIDTH, SIDEBAR_WIDTHS, THUMB_COLUMNS, Settings, Sidebar, Smooth, Spelling, Zoom};
-use crate::style::{Look, Theme, bind, boxed, icon_button, options, text_button, tip};
+use crate::style::{Look, Theme, bind, boxed, icon_button, icon_button_for, options, text_button, tip};
 use gpui::{prelude::FluentBuilder, *};
 use pdfrond_pdf::{Bookmark, Document, Link, PageText, Target};
 use std::cell::Cell;
@@ -2608,6 +2608,7 @@ impl Viewer {
         let able = |on: bool| if on { Look::Normal } else { Look::Disabled };
         // What the menus have too goes first.
         let (wide, small) = (self.content.0 >= NARROW, self.is_small());
+        let [undone, redone] = self.steps();
         let bar = div()
             .h(px(TOOLBAR))
             .flex_none()
@@ -2649,7 +2650,8 @@ impl Viewer {
                     .when(!small && self.tab_bar.is_none(), |d| d.child(self.file_name(!wide || self.document.is_none())))
                     .children(self.document_title(t, cx).filter(|_| wide))
                     .when(wide && self.is_modified(cx), |d| d.child(
-                        div().flex().flex_none().text_color(t.faint).child(div().px_1().child("\u{b7}")).child(div().px_1().child("Edited")),
+                        // Without the gap of the group, the dot is in the middle.
+                        div().flex().flex_none().ml(px(-4.0)).text_color(t.faint).child(div().px_1().child("\u{b7}")).child(div().px_1().child("Edited")),
                     )),
             )
             // Without a document there are no pages to count or to zoom.
@@ -2685,17 +2687,13 @@ impl Viewer {
             .child(
                 group().flex_1().justify_end().child(group()
                     .child(
-                        icon_button("undo", "Undo (Ctrl+Z)", able(self.can_undo()), t)
+                        icon_button_for("undo", "undo", format!("{} (Ctrl+Z)", menu::step_name("Undo", &undone)), able(self.can_undo()), t)
                             .on_click(cx.listener(|this, _, _, cx| this.undo(cx))),
                     )
                     .child(
-                        icon_button("redo", "Redo (Ctrl+Shift+Z)", able(self.can_redo()), t)
+                        icon_button_for("redo", "redo", format!("{} (Ctrl+Shift+Z)", menu::step_name("Redo", &redone)), able(self.can_redo()), t)
                             .on_click(cx.listener(|this, _, _, cx| this.redo(cx))),
                     )
-                    .when(wide, |d| d.child(between()).child(
-                        icon_button("rotate", "Rotate page (Ctrl+])", look(false), t)
-                            .on_click(cx.listener(|this, _, _, cx| this.rotate(1, cx))),
-                    ))
                     .when(!small, |d| d.child(between()))
                     .child(
                         icon_button("search", "Find (Ctrl+F)", look(self.search.open), t)
@@ -3137,7 +3135,7 @@ impl Render for Viewer {
         self.clock += 1;
         #[cfg(target_os = "macos")]
         if window.is_window_active() {
-            menu::follow_pages(self.sizes.len() == 1, cx);
+            menu::follow(self.sizes.len() == 1, self.steps(), cx);
         }
         // Typing can end in many ways, and its field no longer shows then.
         self.leave_field(window, cx);

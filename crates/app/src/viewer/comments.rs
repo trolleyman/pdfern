@@ -489,7 +489,7 @@ impl Viewer {
         });
         match new {
             Ok((new, id)) => {
-                self.edit(new, cx);
+                self.edit(new, if old.is_some() { "edit reply" } else { "add reply" }, cx);
                 Some(id)
             }
             Err(e) => {
@@ -559,7 +559,7 @@ impl Viewer {
         let (Some(document), Some((_, comment))) = (self.document.clone(), self.markup.chosen_place()) else { return };
         match document.remove_answer(page, id, comment) {
             Ok((new, now)) => {
-                self.edit(new, cx);
+                self.edit(new, "delete reply", cx);
                 self.markup.follow_comment(page, now);
             }
             Err(e) => self.say(format!("Could not delete the answer: {}", e.0), cx),
@@ -571,7 +571,7 @@ impl Viewer {
         let Some(document) = self.document.clone() else { return };
         let (id, done) = (entry.comment.id, !entry.comment.is_done());
         match signed(cx, |by| document.set_done(page, id, done, by)) {
-            Ok(new) => self.edit(new, cx),
+            Ok(new) => self.edit(new, if done { "resolve comment" } else { "reopen comment" }, cx),
             Err(e) => self.say(format!("Could not change the comment: {}", e.0), cx),
         }
     }

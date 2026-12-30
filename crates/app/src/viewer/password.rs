@@ -84,7 +84,7 @@ impl Viewer {
             Ok(new) => {
                 let text = if panel.has_one { "The new password will be applied when you save." } else { "The password will be applied when you save." };
                 self.close_locking(window, cx);
-                self.edit(new, cx);
+                self.edit(new, "set password", cx);
                 self.say(text, cx);
             }
             Err(problem) => {
@@ -98,7 +98,7 @@ impl Viewer {
         self.close_locking(window, cx);
         if let Some(document) = &self.document {
             let new = document.without_password();
-            self.edit(new, cx);
+            self.edit(new, "remove password", cx);
             self.say("The password will be removed when you save.", cx);
         }
     }

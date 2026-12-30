@@ -22,6 +22,14 @@ enum Action {
     Turn,
 }
 
+fn noun(kind: ItemKind) -> &'static str {
+    match kind {
+        ItemKind::Text => "text",
+        ItemKind::Picture => "picture",
+        ItemKind::Shape => "shape",
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Arrange {
     /// What is on pages, for the version of the document that changes start from.
@@ -150,6 +158,12 @@ impl Viewer {
             Some(Action::Move(_)) => Rework::Move(new.center.0 - old.center.0, new.center.1 - old.center.1),
             _ => Rework::Shape(old, new),
         };
+        let verb = match self.arrange.action {
+            Some(Action::Resize(_)) => "resize",
+            Some(Action::Turn) => "rotate",
+            _ => "move",
+        };
+        let what = format!("{verb} {}", noun(chosen.kind));
         let moved = base.rework(chosen.page, &items, &chosen.steps, &change).and_then(|new| match change {
             // Its highlights and the like would mark the wrong words otherwise.
             Rework::Move(x, y) if chosen.kind == ItemKind::Text => {
@@ -158,7 +172,7 @@ impl Viewer {
             _ => Ok(new),
         });
         match moved {
-            Ok(new) => self.preview(new, cx),
+            Ok(new) => self.preview(new, what, cx),
             Err(e) => self.say(format!("Could not move this: {}", e.0), cx),
         }
     }
@@ -179,6 +193,7 @@ impl Viewer {
         let center = ((old.0 - from.0 + x).clamp(0.0, w), (old.1 - from.1 + y).clamp(0.0, h));
         let by = (center.0 - old.0, center.1 - old.1);
         let (Some(base), Some(items), Some(there)) = (self.base(), self.items(chosen.page), self.items(page)) else { return true };
+        let what = format!("move {}", noun(chosen.kind));
         let moved = base.transfer_items(chosen.page, &items, &chosen.steps, page, &there, by).and_then(|new| {
             let mut marks = if chosen.kind == ItemKind::Text { group::marks_on(&base, chosen.page, &[chosen.rect]) } else { vec![] };
             // From the last one, as those after one that goes get other numbers.
@@ -193,7 +208,7 @@ impl Viewer {
             Ok(new) => {
                 self.arrange.away = Some(page);
                 self.arrange.now = Some(Shape { center, ..chosen.shape });
-                self.preview(new, cx);
+                self.preview(new, what, cx);
             }
             Err(e) => self.say(format!("Could not move this: {}", e.0), cx),
         }
@@ -225,12 +240,13 @@ impl Viewer {
         }
         let Some(chosen) = self.arrange.chosen.take() else { return false };
         let (Some(base), Some(items)) = (self.base(), self.items(chosen.page)) else { return true };
+        let what = format!("delete {}", noun(chosen.kind));
         let removed = base.rework(chosen.page, &items, &chosen.steps, &Rework::Remove).and_then(|new| {
             let marks = if chosen.kind == ItemKind::Text { group::marks_on(&base, chosen.page, &[chosen.rect]) } else { vec![] };
             if marks.is_empty() { Ok(new) } else { new.remove_several(chosen.page, &marks) }
         });
         match removed {
-            Ok(new) => self.edit(new, cx),
+            Ok(new) => self.edit(new, what, cx),
             Err(e) => self.say(format!("Could not remove this: {}", e.0), cx),
         }
         true

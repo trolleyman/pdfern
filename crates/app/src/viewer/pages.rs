@@ -397,12 +397,18 @@ impl Viewer {
             let part = 1.0 - (1.0 - part).powi(3);
             let part = if flight.from.is_some() { 1.0 - part } else { part };
             let seen = -f32::from(area.size.height)..self.content.1 + f32::from(area.size.height);
+            // They go below what is above and under the list.
+            let top = f32::from(area.top() - corner.y);
+            let mut flying = vec![];
             for page in flight.pages.iter().copied().filter(|p| *p < self.sizes.len()) {
                 let (a, b) = (listed(page), stacked(page, at, 0));
                 if seen.contains(&a[1]) {
-                    out.push(sheet(page, std::array::from_fn(|i| a[i] + (b[i] - a[i]) * part), None));
+                    let [x, y, w, h] = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * part);
+                    flying.push(sheet(page, [x, y - top, w, h], None));
                 }
             }
+            let window = div().absolute().left_0().w_full().top(px(top)).h(area.size.height).overflow_hidden();
+            out.push(window.children(flying).into_any_element());
         }
         out
     }
@@ -411,10 +417,10 @@ impl Viewer {
         self.picked.pages.iter().copied().filter(|p| *p < self.sizes.len()).collect()
     }
 
-    fn change_pages(&mut self, new: Result<Document, pdfrond_pdf::Error>, cx: &mut Context<Self>) -> bool {
+    fn change_pages(&mut self, new: Result<Document, pdfrond_pdf::Error>, what: &'static str, cx: &mut Context<Self>) -> bool {
         match new {
             Ok(new) => {
-                self.edit(new, cx);
+                self.edit(new, what, cx);
                 true
             }
             Err(e) => {
@@ -474,7 +480,7 @@ impl Viewer {
         self.finish_markup(cx);
         let Some(document) = self.document.clone() else { return };
         let at = at.min(document.page_count());
-        if self.change_pages(document.insert_pages(other, at), cx) {
+        if self.change_pages(document.insert_pages(other, at), "add pages", cx) {
             self.picked.pages = (at..at + other.page_count()).collect();
             self.picked.anchor = at;
             self.go_to(at, cx);
@@ -501,13 +507,13 @@ impl Viewer {
             // An empty one takes their place, as there has to be a page.
             let ((w, h), count) = (document.page_size(0), document.page_count());
             let empty = Document::blank(w, h).and_then(|blank| document.insert_pages(&blank, count)?.delete_pages(&pages));
-            if self.change_pages(empty, cx) {
+            if self.change_pages(empty, "delete pages", cx) {
                 self.picked.pages = BTreeSet::from([0]);
                 self.picked.anchor = 0;
             }
             return;
         }
-        if self.change_pages(document.delete_pages(&pages), cx) {
+        if self.change_pages(document.delete_pages(&pages), if pages.len() == 1 { "delete page" } else { "delete pages" }, cx) {
             // The next page is chosen, so that several can be deleted one by one.
             let next = pages[0].min(self.sizes.len() - 1);
             self.picked.pages = BTreeSet::from([next]);
@@ -520,7 +526,7 @@ impl Viewer {
         let pages = self.picked_pages();
         let Some(document) = self.document.clone() else { return };
         if !pages.is_empty() {
-            self.change_pages(document.rotate_pages(&pages, turns), cx);
+            self.change_pages(document.rotate_pages(&pages, turns), if pages.len() == 1 { "rotate page" } else { "rotate pages" }, cx);
         }
     }
 
@@ -619,7 +625,7 @@ impl Viewer {
             self.put_pages_back(cx);
             return;
         }
-        if self.change_pages(document.move_pages(&pages, gap), cx) {
+        if self.change_pages(document.move_pages(&pages, gap), if pages.len() == 1 { "move page" } else { "move pages" }, cx) {
             self.picked.hold = None;
             self.let_fly();
         } else {
@@ -656,7 +662,7 @@ impl Viewer {
         let Some(document) = self.document.clone() else { return };
         let at = at.min(document.page_count());
         let (w, h) = document.page_size(at.saturating_sub(1));
-        if self.change_pages(Document::blank(w, h).and_then(|blank| document.insert_pages(&blank, at)), cx) {
+        if self.change_pages(Document::blank(w, h).and_then(|blank| document.insert_pages(&blank, at)), "add blank page", cx) {
             self.picked.pages = BTreeSet::from([at]);
             self.picked.anchor = at;
             self.go_to(at, cx);
@@ -739,7 +745,7 @@ impl Viewer {
                 let mut others = others.iter().rev();
                 let first = others.next().map(|other| document.insert_pages(other, at));
                 let Some(new) = first.map(|new| others.try_fold(new?, |new, other| new.insert_pages(other, at))) else { return };
-                if this.change_pages(new, cx) {
+                if this.change_pages(new, "add pages", cx) {
                     this.picked.pages = (at..at + count).collect();
                     this.picked.anchor = at;
                     this.go_to(at, cx);

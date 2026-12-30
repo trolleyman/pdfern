@@ -212,7 +212,7 @@ impl Viewer {
         panel.shown.extend(&pages);
         let Some(document) = (if anew { self.base() } else { self.document.clone() }) else { return };
         match self.with_running(&document, Some(&pages), cx) {
-            Ok(new) => self.preview(new, cx),
+            Ok(new) => self.preview(new, "", cx),
             Err(problem) => {
                 if let Some(panel) = &mut self.beside {
                     panel.problem = Some(problem);
@@ -227,10 +227,15 @@ impl Viewer {
         let new = if is_crop { self.with_crop(&document, cx) } else { self.with_running(&document, None, cx) };
         match new {
             Ok(new) => {
+                let what = match panel.form {
+                    Form::Lines(_) => "header and footer",
+                    Form::Mark(_) => "watermark",
+                    Form::Crop(_) => "crop pages",
+                };
                 let differs = (0..new.page_count()).any(|p| !new.same_page(&document, p));
                 self.beside = None;
                 self.cursor = None;
-                if differs { self.edit(new, cx) } else { self.abandon(cx) }
+                if differs { self.edit(new, what, cx) } else { self.abandon(cx) }
                 self.focus.focus(window, cx);
                 cx.notify();
             }

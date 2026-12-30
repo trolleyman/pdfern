@@ -279,6 +279,9 @@ impl Viewer {
                 self.put_picture(&picture, scale, cx);
             }
         }
+        if self.markup.chosen_place().is_some() {
+            self.name_step("add signature");
+        }
         cx.notify();
     }
 

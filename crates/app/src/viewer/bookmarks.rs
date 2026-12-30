@@ -121,9 +121,9 @@ impl Viewer {
     }
 
     /// Shows a change of the bookmarks, or says why there is none.
-    fn change_bookmarks(&mut self, new: Result<Document, pdfrond_pdf::Error>, cx: &mut Context<Self>) {
+    fn change_bookmarks(&mut self, new: Result<Document, pdfrond_pdf::Error>, what: &'static str, cx: &mut Context<Self>) {
         match new {
-            Ok(new) => self.edit(new, cx),
+            Ok(new) => self.edit(new, what, cx),
             Err(e) => self.say(format!("Could not change the bookmarks: {}", e.0), cx),
         }
     }
@@ -155,7 +155,7 @@ impl Viewer {
         match document.add_bookmark(NewBookmark { title, depth: 0, page, height }, place) {
             Ok((new, id)) => {
                 // Its title belongs to the same step to undo.
-                self.preview_sizes(new, cx);
+                self.preview_sizes(new, "add bookmark", cx);
                 self.start_typing_title(id, window, cx);
             }
             Err(e) => self.say(format!("Could not add the bookmark: {}", e.0), cx),
@@ -166,13 +166,13 @@ impl Viewer {
         self.finish_markup(cx);
         let Some(document) = self.document.clone() else { return };
         let (page, height) = self.view_place();
-        self.change_bookmarks(document.retarget_bookmark(id, page, height), cx);
+        self.change_bookmarks(document.retarget_bookmark(id, page, height), "change bookmark", cx);
     }
 
     pub(super) fn delete_bookmark(&mut self, id: u32, cx: &mut Context<Self>) {
         self.finish_markup(cx);
         let Some(document) = self.document.clone() else { return };
-        self.change_bookmarks(document.remove_bookmark(id), cx);
+        self.change_bookmarks(document.remove_bookmark(id), "delete bookmark", cx);
     }
 
     /// Makes bookmarks of the headings, which are found by reading the whole document.
@@ -210,7 +210,7 @@ impl Viewer {
                 match new {
                     Some(Ok((new, _))) => {
                         this.finish_markup(cx);
-                        this.edit(new, cx);
+                        this.edit(new, "create bookmarks", cx);
                         this.unfolded = this.bookmarks.iter().filter(|b| b.open).map(|b| b.id).collect();
                         this.say(if count == 1 { "Created 1 bookmark.".into() } else { format!("Created {count} bookmarks.") }, cx);
                     }
@@ -257,7 +257,7 @@ impl Viewer {
     /// Keeps the title that is being typed. The version with a new bookmark is still to be settled.
     pub(super) fn finish_naming(&mut self, cx: &mut Context<Self>) {
         if let (Some((id, title)), Some(document)) = (self.typed_name(cx), self.document.clone()) {
-            self.change_bookmarks(document.rename_bookmark(id, &title), cx);
+            self.change_bookmarks(document.rename_bookmark(id, &title), "rename bookmark", cx);
         }
         self.marking.naming = None;
     }
@@ -340,7 +340,7 @@ impl Viewer {
         let Some(place) = gap.map(|g| g.place).filter(|p| *p != place_of(&self.bookmarks, at)) else { return };
         self.finish_markup(cx);
         let Some(document) = self.document.clone() else { return };
-        self.change_bookmarks(document.move_bookmark(id, place), cx);
+        self.change_bookmarks(document.move_bookmark(id, place), "move bookmark", cx);
         self.unfolded.extend(place.inside);
     }
 

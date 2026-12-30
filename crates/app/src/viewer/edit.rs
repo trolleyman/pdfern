@@ -4,8 +4,11 @@ use super::*;
 /// The versions of the document. The one shown is `Viewer::document`.
 #[derive(Default)]
 pub(super) struct Versions {
-    undo: Vec<Arc<Document>>,
-    redo: Vec<Arc<Document>>,
+    /// Each with what was done between it and the next one, such as "add comment".
+    undo: Vec<(Arc<Document>, SharedString)>,
+    redo: Vec<(Arc<Document>, SharedString)>,
+    /// What the change is that is still going on.
+    doing: SharedString,
     /// The version before a change that is still going on, such as moving something.
     before: Option<Arc<Document>>,
     /// The folder, if known, of a picture that was opened as a document.
@@ -97,21 +100,35 @@ impl Viewer {
         !self.versions.redo.is_empty()
     }
 
+    /// What undoing takes back, and what redoing does again. Empty if there is nothing or it has no name.
+    pub(super) fn steps(&self) -> [SharedString; 2] {
+        [&self.versions.undo, &self.versions.redo].map(|v| v.last().map(|s| s.1.clone()).unwrap_or_default())
+    }
+
+    /// Gives the last change a better name.
+    pub(super) fn name_step(&mut self, what: &'static str) {
+        if let Some(last) = self.versions.undo.last_mut() {
+            last.1 = what.into();
+        }
+    }
+
     /// Starts over with a document that was just opened.
     pub(super) fn reset_versions(&mut self, stamp: Option<platform::Stamp>) {
         self.scans = None;
         self.versions = Versions { saved: self.document.clone(), stamp, ..Default::default() };
     }
 
-    pub(super) fn edit(&mut self, new: Document, cx: &mut Context<Self>) {
+    /// Changes the document. `what` is the name of the step, to go after "Undo".
+    pub(super) fn edit(&mut self, new: Document, what: impl Into<SharedString>, cx: &mut Context<Self>) {
         let before = self.versions.before.take();
         let old = self.show_version(new.into(), false, cx);
-        self.versions.undo.extend(before.or(old));
+        self.versions.undo.extend(before.or(old).map(|d| (d, what.into())));
         self.versions.redo.clear();
     }
 
     /// Shows a change that is still going on.
-    pub(super) fn preview(&mut self, new: Document, cx: &mut Context<Self>) {
+    pub(super) fn preview(&mut self, new: Document, what: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.versions.doing = what.into();
         let old = self.show_version(new.into(), true, cx);
         if self.versions.before.is_none() {
             self.versions.before = old;
@@ -119,7 +136,8 @@ impl Viewer {
     }
 
     /// The same for one that changes the size of pages.
-    pub(super) fn preview_sizes(&mut self, new: Document, cx: &mut Context<Self>) {
+    pub(super) fn preview_sizes(&mut self, new: Document, what: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.versions.doing = what.into();
         let old = self.show_version(new.into(), false, cx);
         if self.versions.before.is_none() {
             self.versions.before = old;
@@ -151,7 +169,8 @@ impl Viewer {
             self.search_again(&changed, &document.clone(), cx);
         }
         self.comments_changed(&changed, cx);
-        self.versions.undo.push(before);
+        let what = std::mem::take(&mut self.versions.doing);
+        self.versions.undo.push((before, what));
         self.versions.redo.clear();
         cx.notify();
     }
@@ -187,9 +206,9 @@ impl Viewer {
             return;
         }
         self.finish_markup(cx);
-        if let Some(version) = self.versions.undo.pop() {
+        if let Some((version, what)) = self.versions.undo.pop() {
             let old = self.go_to_version(version, cx);
-            self.versions.redo.extend(old);
+            self.versions.redo.extend(old.map(|d| (d, what)));
         }
     }
 
@@ -198,9 +217,9 @@ impl Viewer {
             return;
         }
         self.finish_markup(cx);
-        if let Some(version) = self.versions.redo.pop() {
+        if let Some((version, what)) = self.versions.redo.pop() {
             let old = self.go_to_version(version, cx);
-            self.versions.undo.extend(old);
+            self.versions.undo.extend(old.map(|d| (d, what)));
         }
     }
 
@@ -208,7 +227,7 @@ impl Viewer {
         self.finish_markup(cx);
         let Some(document) = &self.document else { return };
         match document.rotate_page(self.current_page(), turns) {
-            Ok(new) => self.edit(new, cx),
+            Ok(new) => self.edit(new, "rotate page", cx),
             Err(e) => self.say(format!("Could not rotate the page: {}", e.0), cx),
         }
     }
@@ -236,7 +255,7 @@ impl Viewer {
     /// Takes back the last change without a way to redo it, if it led to this version.
     pub(super) fn retract(&mut self, version: &Arc<Document>, cx: &mut Context<Self>) {
         if self.document.as_ref().is_some_and(|d| Arc::ptr_eq(d, version))
-            && let Some(before) = self.versions.undo.pop()
+            && let Some((before, _)) = self.versions.undo.pop()
         {
             self.show_version(before, false, cx);
         }

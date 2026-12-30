@@ -325,7 +325,7 @@ impl Viewer {
         match new {
             // Back to how it was is no step to undo.
             Ok(new) if new.field_setups(page) == base.field_setups(page) => self.abandon(cx),
-            Ok(new) => self.preview(new, cx),
+            Ok(new) => self.preview(new, "change field", cx),
             Err(e) => {
                 self.abandon(cx);
                 self.maker.refused = Some(e.0);
@@ -398,7 +398,7 @@ impl Viewer {
         };
         match new {
             Ok((new, id)) => {
-                self.preview(new, cx);
+                self.preview(new, "move field", cx);
                 self.maker.chosen = Some((to, id));
             }
             Err(e) => self.field_failed(e, cx),
@@ -427,7 +427,7 @@ impl Viewer {
                 if let (Some((page, id)), Some(document)) = (self.maker.chosen, self.document.clone())
                     && let Ok((Some(new), id)) = document.field_in_order(page, id)
                 {
-                    self.preview(new, cx);
+                    self.preview(new, "move field", cx);
                     self.maker.chosen = Some((page, id));
                     self.float_has_id(id);
                 }
@@ -479,7 +479,7 @@ impl Viewer {
         let Some(document) = self.document.clone() else { return };
         match document.add_field(page, setup) {
             Ok((new, id)) => {
-                self.edit(new, cx);
+                self.edit(new, "add field", cx);
                 self.choose_field(Some((page, id)), cx);
             }
             Err(e) => self.field_failed(e, cx),
@@ -491,7 +491,7 @@ impl Viewer {
         let (Some((page, setup)), Some(document)) = (self.chosen_setup(), self.document.clone()) else { return };
         match document.change_field(page, setup.id, &change) {
             Ok(new) => {
-                self.edit(new, cx);
+                self.edit(new, "change field", cx);
                 self.choose_field(Some((page, setup.id)), cx);
             }
             Err(e) => self.field_failed(e, cx),
@@ -511,7 +511,7 @@ impl Viewer {
                 self.maker.leave();
                 // Its page does not have it any more.
                 self.drop_float();
-                self.edit(new, cx);
+                self.edit(new, "delete field", cx);
             }
             Err(e) => self.field_failed(e, cx),
         }
@@ -573,7 +573,7 @@ impl Viewer {
                 match found {
                     _ if !this.document.as_ref().is_some_and(|d| Arc::ptr_eq(d, &before)) => {}
                     Ok((new, count)) => {
-                        this.edit(new, cx);
+                        this.edit(new, "find fields", cx);
                         let (fields, them) = if count == 1 { ("field", "it") } else { ("fields", "them") };
                         this.say(format!("Added {count} {fields}. Undo removes {them}."), cx);
                     }

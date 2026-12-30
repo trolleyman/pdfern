@@ -240,7 +240,7 @@ impl Viewer {
             self.say(note, cx);
         }
         match made {
-            Ok(new) => self.preview(new, cx),
+            Ok(new) => self.preview(new, "edit text", cx),
             Err(e) => self.say(format!("Could not change the text: {}", e.0), cx),
         }
         self.guide_text(cx);

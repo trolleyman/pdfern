@@ -136,7 +136,7 @@ impl Viewer {
                 let page = self.page_at(self.scroll.1);
                 let part = (self.scroll.1 - self.top(page)) / (self.sizes[page].1 * self.zoom).max(1.0);
                 let had_room = self.zoom <= self.width_zoom() * 1.001;
-                self.edit(new, cx);
+                self.edit(new, "change page size", cx);
                 if had_room && self.fit.is_none() {
                     self.zoom = self.zoom.min(self.width_zoom());
                 }

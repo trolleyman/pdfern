@@ -132,10 +132,20 @@ fn menus(single: bool) -> Menus {
 #[cfg(target_os = "macos")]
 static SINGLE: AtomicBool = AtomicBool::new(false);
 
+/// What the steps are that it can undo and redo.
+#[cfg(target_os = "macos")]
+static STEPS: std::sync::Mutex<[SharedString; 2]> = std::sync::Mutex::new([SharedString::new_static(""), SharedString::new_static("")]);
+
+/// Undo or Redo, with what that is about.
+pub(super) fn step_name(name: &str, what: &str) -> String {
+    if what.is_empty() { name.into() } else { format!("{name} {what}") }
+}
+
 /// Keeps the menu bar of macOS right for the document in front.
 #[cfg(target_os = "macos")]
-pub(super) fn follow_pages(single: bool, cx: &mut App) {
-    if SINGLE.swap(single, Ordering::Relaxed) != single {
+pub(super) fn follow(single: bool, steps: [SharedString; 2], cx: &mut App) {
+    let other = std::mem::replace(&mut *STEPS.lock().unwrap(), steps.clone()) != steps;
+    if SINGLE.swap(single, Ordering::Relaxed) != single || other {
         cx.defer(|cx| {
             let settings = Settings::of(cx);
             let menus = menu_bar(settings.columns, &settings.recent);
@@ -148,6 +158,7 @@ pub(super) fn follow_pages(single: bool, cx: &mut App) {
 #[cfg(target_os = "macos")]
 /// `columns` is how many pages are in a row now, and `recent` the files opened last.
 pub fn menu_bar(columns: usize, recent: &[std::path::PathBuf]) -> Vec<Menu> {
+    let [undone, redone] = STEPS.lock().unwrap().clone();
     let item = |entry: Option<Entry>| {
         let Some(entry) = entry else { return MenuItem::separator() };
         let os_action = match entry.name {
@@ -160,7 +171,12 @@ pub fn menu_bar(columns: usize, recent: &[std::path::PathBuf]) -> Vec<Menu> {
             _ => None,
         };
         let checked = columns_of(&*entry.action) == Some(columns);
-        MenuItem::Action { name: entry.name.into(), action: entry.action, os_action, checked, disabled: false }
+        let name = match entry.name {
+            "Undo" => step_name("Undo", &undone).into(),
+            "Redo" => step_name("Redo", &redone).into(),
+            other => other.into(),
+        };
+        MenuItem::Action { name, action: entry.action, os_action, checked, disabled: false }
     };
     let app = Menu::new("PDFrond").items([
         MenuItem::action("About PDFrond", ShowAbout),
@@ -365,6 +381,7 @@ impl Viewer {
         let names = panel().w(px(130.0)).children(names);
         // On a phone they go over the names, and there are no keys.
         let (left, small) = ((self.content.0 - 260.0).clamp(40.0, 134.0), self.is_small());
+        let [undone, redone] = self.steps();
         let entries = open.menu.and_then(|m| Some((m, all.get(m)?))).map(|(menu, (_, entries))| {
             let rows = entries.iter().enumerate().map(|(i, entry)| {
                 let Some(entry) = entry else {
@@ -373,7 +390,11 @@ impl Viewer {
                 let can = self.can_use(entry.needs, cx);
                 row(("entry", i), open.entry == Some(i), can)
                     .child(svg().path(entry.icon).size(px(18.0)).flex_none().text_color(t.text))
-                    .child(div().flex_1().whitespace_nowrap().child(entry.name))
+                    .child(div().flex_1().whitespace_nowrap().child(match entry.needs {
+                        Needs::Undo => step_name(entry.name, &undone),
+                        Needs::Redo => step_name(entry.name, &redone),
+                        _ => entry.name.into(),
+                    }))
                     .when(columns_of(&*entry.action) == Some(self.columns), |d| {
                         d.child(svg().path("check").size(px(16.0)).flex_none().text_color(t.accent))
                     })

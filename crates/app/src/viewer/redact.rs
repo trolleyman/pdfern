@@ -205,7 +205,7 @@ impl Viewer {
                 match done {
                     Ok((new, pages, fonts)) => {
                         this.redaction.areas.clear();
-                        this.edit(new, cx);
+                        this.edit(new, "redact", cx);
                         let also = if pages.is_empty() { String::new() } else { format!(" The same text is still on {}.", listed(&pages)) };
                         let fonts = match &fonts[..] {
                             [] => String::new(),

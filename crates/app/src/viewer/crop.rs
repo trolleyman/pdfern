@@ -80,7 +80,7 @@ impl Viewer {
         let cropped: Vec<usize> = (0..document.page_count()).filter(|p| document.margins(*p).iter().any(|m| *m > 0.01)).collect();
         if !cropped.is_empty() {
             match document.crop_pages(&cropped, [0.0; 4]) {
-                Ok(new) => self.preview_sizes(new, cx),
+                Ok(new) => self.preview_sizes(new, "", cx),
                 Err(e) => {
                     self.leave_beside(cx);
                     self.say(format!("Could not crop the pages: {}", e.0), cx);

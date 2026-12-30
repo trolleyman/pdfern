@@ -113,7 +113,7 @@ impl Viewer {
 
     fn change_links(&mut self, new: Result<Document, pdfrond_pdf::Error>, cx: &mut Context<Self>) {
         match new {
-            Ok(new) => self.edit(new, cx),
+            Ok(new) => self.edit(new, "remove link", cx),
             Err(e) => self.say(format!("Could not change the link: {}", e.0), cx),
         }
     }
@@ -285,12 +285,13 @@ impl Viewer {
         });
         match made {
             Ok(new) => {
+                let is_new = self.linking.panel.as_ref().is_some_and(|p| p.own.is_none());
                 self.close_linking(window, cx);
                 if self.is_linking() {
                     self.pick(None, cx);
                 }
                 if let Some(new) = new {
-                    self.edit(new, cx);
+                    self.edit(new, if is_new { "add link" } else { "change link" }, cx);
                 }
             }
             Err(problem) => {

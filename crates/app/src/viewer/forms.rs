@@ -28,7 +28,7 @@ impl Viewer {
     pub(super) fn fill(&mut self, page: usize, id: usize, fill: Fill, cx: &mut Context<Self>) {
         let Some(document) = &self.document else { return };
         match document.fill(page, id, fill) {
-            Ok(new) => self.edit(new, cx),
+            Ok(new) => self.edit(new, "fill in form", cx),
             Err(e) => self.say(format!("Could not fill this in: {}", e.0), cx),
         }
     }

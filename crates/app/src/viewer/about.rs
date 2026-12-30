@@ -133,7 +133,7 @@ impl Viewer {
     pub(super) fn keep_title(&mut self, cx: &mut Context<Self>) {
         if let (Some(title), Some(document)) = (self.typed_title(cx), self.document.clone()) {
             match document.with_title(&title) {
-                Ok(new) => self.edit(new, cx),
+                Ok(new) => self.edit(new, "change title", cx),
                 Err(e) => self.say(format!("Could not change the title: {}", e.0), cx),
             }
         }

@@ -179,10 +179,11 @@ impl Viewer {
             Form::Lines(_) => document.with_header_footer(None, facts, None),
             _ => document.with_watermark(None, facts, None),
         };
+        let what = if let Form::Lines(_) = panel.form { "remove header and footer" } else { "remove watermark" };
         self.beside = None;
         self.focus.focus(window, cx);
         match new {
-            Ok(new) => self.edit(new, cx),
+            Ok(new) => self.edit(new, what, cx),
             Err(e) => {
                 self.abandon(cx);
                 self.say(format!("Could not change the pages: {}", e.0), cx);
