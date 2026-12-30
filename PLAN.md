@@ -54,6 +54,7 @@ Toolbars:
   Proposed: the same for the other tools that make something, with things of their own kind.
 - [ ] Arrows can have another head and tail, and lines another style. Proposed: a list for each end (none, arrow, open arrow, circle, square, bar)
   and one for the line (solid, dashed, dotted), which all shapes have. The PDF format knows all of these.
+- [ ] An icon each for "Move to top", "Move up", "Move down" and "Move to bottom" in the menu for the order of things
 - [ ] A little less room between a number and its minus and plus, wherever there are such
 
 File menu, where document details are in an odd place, the group from attachments to print has no clear sense, and some names do not say what
