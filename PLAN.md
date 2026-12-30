@@ -28,7 +28,24 @@ Expected, but few would leave over them:
   a sample: ask Callum for a PDF that shows it.** Either Acrobat kept them as annotations, and PDFrond has to recognise them, or they are part
   of the page by then. Editing the text of a page helps with that, but a box that moves as one would be better.
 
-Only if people ask: comparing two PDFs, and checking whether a certificate can be trusted.
+Agreed on 30 December 2026, in this order:
+
+- [ ] Document details: author, subject and keywords can be changed next to the title. When and with what the file was made is shown. A
+  button removes personal information.
+- [ ] Flatten: forms, comments and signatures become part of the page
+- [ ] Split into several files: "Split..." in the menu asks for every few pages, bookmarks of the first level, or the largest size of a file,
+  and says how many files that makes. Then it asks for a folder, and saves "Report 1.pdf" and so on there. On the web they come as one zip.
+  The open document stays as it is.
+- [ ] Attachments: "Add attachment..." in the menu, and a tab in the sidebar once the file has one. Open, save, rename and delete. PDFs open
+  in a tab of PDFrond, and programs and scripts can only be saved.
+- [ ] Find and replace, from the menu and not the toolbar
+- [ ] Stamps: "Approved", "Paid", "Draft" and the like with name and date, and own pictures
+- [ ] Layers: a tab in the sidebar, only if the file has some. Showing and hiding them changes the view and what is printed, not the file.
+- [ ] An eraser for drawings
+
+With four or more tabs, the sidebar always shows icons.
+
+Only if people ask: Bates numbering, PDF/A, comparing two PDFs, and checking whether a certificate can be trusted.
 
 Left out: measuring, what print shops need, 3D and video, portfolios, accounts, a cloud and AI.
 
