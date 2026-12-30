@@ -100,9 +100,12 @@ pub fn render(
             let extend = file.get(dict, "Extend");
             let extend = |i: usize| extend.array().and_then(|a| file.resolve(a.get(i)?).bool()).unwrap_or(false);
             let (before, after) = (extend(0), extend(1));
-            let table: Vec<[u8; 4]> =
-                (0..=255).map(|i| color(&[domain[0] + i as f64 / 255.0 * (domain[1] - domain[0])])).collect();
-            let at = |t: f64| table[(t.clamp(0.0, 1.0) * 255.0).round() as usize];
+            // Each is only worked out once it is needed, as some pages have thousands of tiny ones.
+            let table = [const { std::cell::OnceCell::new() }; 256];
+            let at = |t: f64| {
+                let i = (t.clamp(0.0, 1.0) * 255.0).round() as usize;
+                *table[i].get_or_init(|| color(&[domain[0] + i as f64 / 255.0 * (domain[1] - domain[0])]))
+            };
             let allowed = move |t: f64| (t >= 0.0 || before) && (t <= 1.0 || after);
             let c = list("Coords");
             if let (2, [x0, y0, x1, y1]) = (kind, &c[..]) {

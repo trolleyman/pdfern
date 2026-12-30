@@ -669,6 +669,16 @@ impl File {
         let mut pages = Vec::new();
         let mut seen = HashSet::new();
         self.walk(root.raw("Pages"), &Dict::default(), &mut pages, &mut seen, 0);
+        if pages.is_empty() && self.rebuilt {
+            // The list of them is gone, but they may still be there. Their numbers mostly follow their order.
+            let mut all: Vec<u32> = self.xref.read().unwrap().keys().copied().collect();
+            all.sort();
+            for num in all {
+                if self.object(num).dict().is_some_and(|d| self.get(d, "Type").name() == Some("Page")) {
+                    self.walk(&Object::Ref(num, 0), &Dict::default(), &mut pages, &mut seen, 0);
+                }
+            }
+        }
         pages
     }
 

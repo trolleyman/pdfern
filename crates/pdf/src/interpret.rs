@@ -307,6 +307,59 @@ fn rect_path(r: [f32; 4]) -> Option<Path> {
     b.finish()
 }
 
+/// The whole pixels that a part of the canvas touches: left, top, width and height. None if there are none.
+fn pixels(r: [f32; 4], size: (u32, u32)) -> Option<IntRect> {
+    let (left, top) = (r[0].max(0.0).floor(), r[1].max(0.0).floor());
+    let (right, bottom) = (r[2].min(size.0 as f32).ceil(), r[3].min(size.1 as f32).ceil());
+    // Also not if one of them is not a number.
+    (right > left && bottom > top).then(|| IntRect::from_ltrb(left as i32, top as i32, right as i32, bottom as i32)).flatten()
+}
+
+/// What is left of a clip within a path, and within `edge` if that is given. All of it is inside of `rect`, so nothing else has to be drawn:
+/// some pages clip thousands of times to small parts.
+fn narrowed(current: Option<&Mask>, path: &Path, rule: FillRule, edge: Option<&Path>, rect: [f32; 4], size: (u32, u32)) -> Option<Mask> {
+    let mut out = Mask::new(size.0, size.1)?;
+    let Some(area) = pixels(rect, size) else { return Some(out) };
+    let (left, top, wide, high) = (area.x() as usize, area.y() as usize, area.width() as usize, area.height() as usize);
+    let place = Transform::from_translate(-(left as f32), -(top as f32));
+    let mut part = Mask::new(area.width(), area.height())?;
+    part.fill_path(path, rule, true, place);
+    // As tiny-skia multiplies.
+    let both = |a: u8, b: u8| {
+        let v = a as u32 * b as u32 + 128;
+        ((v + (v >> 8)) >> 8) as u8
+    };
+    if let Some(edge) = edge {
+        let mut frame = Mask::new(area.width(), area.height())?;
+        frame.fill_path(edge, FillRule::Winding, true, place);
+        part.data_mut().iter_mut().zip(frame.data()).for_each(|(a, b)| *a = both(*a, *b));
+    }
+    for (y, row) in part.data().chunks_exact(wide).enumerate().take(high) {
+        let at = (top + y) * size.0 as usize + left;
+        let new = &mut out.data_mut()[at..at + wide];
+        match current {
+            Some(m) => new.iter_mut().zip(row.iter().zip(&m.data()[at..at + wide])).for_each(|(n, (a, b))| *n = both(*b, *a)),
+            None => new.copy_from_slice(row),
+        }
+    }
+    Some(out)
+}
+
+/// The smallest part of a picture that has everything on it that can be seen.
+fn painted(map: &Pixmap) -> Option<IntRect> {
+    let wide = map.width() as usize;
+    let rows = || map.pixels().chunks_exact(wide);
+    let is_seen = |p: &PremultipliedColorU8| p.alpha() != 0;
+    let top = rows().position(|r| r.iter().any(is_seen))?;
+    let bottom = rows().rposition(|r| r.iter().any(is_seen))?;
+    let (mut left, mut right) = (wide, 0);
+    for row in rows().take(bottom + 1).skip(top) {
+        left = row[..left].iter().position(is_seen).unwrap_or(left);
+        right = right + row[right..].iter().rposition(is_seen).map_or(0, |i| i + 1);
+    }
+    IntRect::from_ltrb(left as i32, top as i32, right as i32, bottom as i32 + 1)
+}
+
 /// Whether a device path is just its own bounding rectangle.
 fn is_rect(path: &Path) -> bool {
     let b = path.bounds();
@@ -617,23 +670,10 @@ impl<'a> Interpreter<'a> {
         let rect = intersect(self.state.clip.rect, [b.left(), b.top(), b.right(), b.bottom()]);
         if self.canvas.is_some() && !(is_rect(&path) && self.state.clip.mask.is_none()) {
             let current = &self.state.clip;
-            let mask = match &current.mask {
-                Some(m) => {
-                    let mut m = (**m).clone();
-                    m.intersect_path(&path, rule, true, Transform::identity());
-                    Some(m)
-                }
-                None => Mask::new(self.size.0, self.size.1).map(|mut m| {
-                    m.fill_path(&path, rule, true, Transform::identity());
-                    let r = current.rect;
-                    if (r[0] > 0.0 || r[1] > 0.0 || r[2] < self.size.0 as f32 || r[3] < self.size.1 as f32)
-                        && let Some(r) = rect_path(r)
-                    {
-                        m.intersect_path(&r, FillRule::Winding, true, Transform::identity());
-                    }
-                    m
-                }),
-            };
+            let r = current.rect;
+            let edge = r[0] > 0.0 || r[1] > 0.0 || r[2] < self.size.0 as f32 || r[3] < self.size.1 as f32;
+            let edge = rect_path(r).filter(|_| edge && current.mask.is_none());
+            let mask = narrowed(current.mask.as_deref(), &path, rule, edge.as_ref(), rect, self.size);
             self.state.clip.mask = mask.map(Arc::new);
         }
         self.state.clip.rect = rect;
@@ -997,8 +1037,11 @@ impl<'a> Interpreter<'a> {
             let paint = PixmapPaint { opacity: self.state.fill_alpha, blend_mode: self.state.blend, quality: FilterQuality::Nearest };
             // The clip already applied inside the group, but only the soft mask knows about edges.
             let mask = if self.state.soft.is_some() { mask } else { None };
-            if let Some(canvas) = &mut self.canvas {
-                canvas.draw_pixmap(0, 0, layer.as_ref(), &paint, Transform::identity(), mask.as_deref());
+            // Often only a small part of it has something on it.
+            if let (Some(canvas), Some(area)) = (&mut self.canvas, painted(&layer)) {
+                let shader = Pattern::new(layer.as_ref(), SpreadMode::Pad, paint.quality, paint.opacity, Transform::identity());
+                let paint = Paint { shader, blend_mode: paint.blend_mode, anti_alias: false, force_hq_pipeline: false };
+                canvas.fill_rect(area.to_rect(), &paint, Transform::identity(), mask.as_deref());
             }
         }
     }
@@ -1059,7 +1102,19 @@ impl<'a> Interpreter<'a> {
         });
         self.state = saved;
         let kind = if luminosity { MaskType::Luminance } else { MaskType::Alpha };
-        let mut mask = layer.map(|l| Mask::from_pixmap(l.as_ref(), kind));
+        // The clip can only get smaller for as long as this is in use, so the rest is never asked for.
+        let mut mask = layer.and_then(|l| {
+            let mut mask = Mask::new(self.size.0, self.size.1)?;
+            if let Some(area) = pixels(self.state.clip.rect, self.size) {
+                let part = Mask::from_pixmap(l.as_ref().clone_rect(area)?.as_ref(), kind);
+                let (wide, all) = (area.width() as usize, self.size.0 as usize);
+                for (y, row) in part.data().chunks_exact(wide).enumerate() {
+                    let at = (area.y() as usize + y) * all + area.x() as usize;
+                    mask.data_mut()[at..at + wide].copy_from_slice(row);
+                }
+            }
+            Some(mask)
+        });
         if let (Some(m), Some(f)) = (&mut mask, transfer.filter(|f| !matches!(f, Function::Identity))) {
             let table: Vec<u8> = (0..256)
                 .map(|v| (f.eval(&[v as f64 / 255.0]).first().copied().unwrap_or(0.0).clamp(0.0, 1.0) * 255.0) as u8)
@@ -1827,5 +1882,49 @@ mod odd_files {
             "5 0 obj <</Type/XObject/Subtype/Form/BBox[0 0 9 9]/Resources<</XObject<</X 5 0 R>>>>/Length 17>> stream\n/X Do /X Do /X Do\nendstream endobj",
         );
         assert!(start.elapsed().as_secs() < 5);
+    }
+}
+
+#[cfg(test)]
+mod parts {
+    use super::*;
+
+    fn blob(points: &[(f32, f32)]) -> Path {
+        let mut b = PathBuilder::new();
+        b.move_to(points[0].0, points[0].1);
+        for p in points[1..].chunks_exact(2) {
+            b.quad_to(p[0].0, p[0].1, p[1].0, p[1].1);
+        }
+        b.close();
+        b.finish().unwrap()
+    }
+
+    #[test]
+    fn small_clips_are_like_whole_ones() {
+        let size = (90, 70);
+        let first = blob(&[(5.0, 5.0), (80.0, 2.0), (70.0, 60.0), (10.0, 68.0), (5.0, 20.0)]);
+        let second = blob(&[(30.5, 10.25), (95.0, 30.0), (50.0, 50.0), (20.0, 40.0), (25.0, 12.0)]);
+        let mut whole = Mask::new(size.0, size.1).unwrap();
+        whole.fill_path(&first, FillRule::Winding, true, Transform::identity());
+        whole.intersect_path(&second, FillRule::Winding, true, Transform::identity());
+        let bounds = |p: &Path| [p.bounds().left(), p.bounds().top(), p.bounds().right(), p.bounds().bottom()];
+        let mine = narrowed(None, &first, FillRule::Winding, None, bounds(&first), size).unwrap();
+        let both = intersect(bounds(&first), bounds(&second));
+        let mine = narrowed(Some(&mine), &second, FillRule::Winding, None, both, size).unwrap();
+        // Where a curve meets a pixel exactly, it can be rounded either way.
+        let apart = mine.data().iter().zip(whole.data()).filter(|(a, b)| a.abs_diff(**b) > 1).count();
+        assert!(apart < 10 && whole.data().iter().any(|v| *v == 255), "{apart}");
+        // Nothing is left outside.
+        assert!(narrowed(None, &first, FillRule::Winding, None, [50.0, 0.0, 40.0, 0.0], size).unwrap().data().iter().all(|v| *v == 0));
+    }
+
+    #[test]
+    fn finds_what_is_painted() {
+        let mut map = Pixmap::new(20, 10).unwrap();
+        assert!(painted(&map).is_none());
+        for (x, y) in [(3, 2), (15, 4), (7, 8)] {
+            map.pixels_mut()[y * 20 + x] = PremultipliedColorU8::from_rgba(1, 1, 1, 1).unwrap();
+        }
+        assert_eq!(painted(&map), IntRect::from_ltrb(3, 2, 16, 9));
     }
 }

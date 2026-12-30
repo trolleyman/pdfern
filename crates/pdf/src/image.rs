@@ -304,8 +304,20 @@ fn shrink(data: Vec<u8>, w: usize, h: usize, channels: usize, by: usize) -> (Vec
 }
 
 fn unpack(s: &Samples, components: usize) -> Vec<u16> {
-    let stride = (s.width * components * s.bits).div_ceil(8);
-    let mut out = Vec::with_capacity(s.width * s.height * components);
+    let count = s.width * components;
+    let stride = (count * s.bits).div_ceil(8);
+    let mut out = Vec::with_capacity(count * s.height);
+    if matches!(s.bits, 1 | 2 | 4 | 8) {
+        // Several in a byte, the first one highest. What is missing at the end is 0.
+        let (each, most) = (8 / s.bits, (1u16 << s.bits) - 1);
+        for y in 0..s.height {
+            let row = s.data.get(y * stride..).unwrap_or_default();
+            let all = row.iter().take(stride).flat_map(|b| (0..each).map(move |i| *b as u16 >> ((each - 1 - i) * s.bits) & most));
+            out.extend(all.take(count));
+            out.resize((y + 1) * count, 0);
+        }
+        return out;
+    }
     for y in 0..s.height {
         let row = s.data.get(y * stride..).unwrap_or_default();
         out.extend((0..s.width * components).map(|i| bits_at(row, i * s.bits, s.bits) as u16));
@@ -326,9 +338,27 @@ pub(crate) fn gray(
     let max = ((1u32 << s.bits) - 1) as f64;
     let step = s.components.max(1);
     let table = |v: u16| ((d0 + v as f64 / max * (d1 - d0)).clamp(0.0, 1.0) * 255.0).round() as u8;
-    let values = if s.bits == 8 && step == 1 && s.data.len() >= s.width * s.height {
-        let lut: Vec<u8> = (0..256).map(|v| table(v)).collect();
-        s.data[..s.width * s.height].iter().map(|v| lut[*v as usize]).collect()
+    let values = if s.bits <= 8 {
+        let lut: Vec<u8> = (0..=max as u16).map(table).collect();
+        if s.bits == 8 && step == 1 && s.data.len() >= s.width * s.height {
+            s.data[..s.width * s.height].iter().map(|v| lut[*v as usize]).collect()
+        } else if matches!(s.bits, 1 | 2 | 4) && step == 1 {
+            // Large scans have one bit for each pixel, so whole bytes are looked up at once.
+            let each = 8 / s.bits;
+            let bytes: Vec<[u8; 8]> = (0..256usize).map(|b| std::array::from_fn(|i| lut[b >> (8 - s.bits * (i % each + 1)) & max as usize])).collect();
+            let stride = s.width.div_ceil(each);
+            let mut out = Vec::with_capacity(stride * each * s.height);
+            for y in 0..s.height {
+                let row = s.data.get(y * stride..).unwrap_or_default();
+                row.iter().take(stride).for_each(|b| out.extend_from_slice(&bytes[*b as usize][..each]));
+                // What is missing at the end is 0.
+                out.truncate(y * s.width + s.width);
+                out.resize((y + 1) * s.width, lut[0]);
+            }
+            out
+        } else {
+            unpack(&s, step).iter().step_by(step).map(|v| lut[*v as usize]).collect()
+        }
     } else {
         unpack(&s, step).iter().step_by(step).map(|v| table(*v)).collect()
     };
@@ -499,5 +529,19 @@ mod tests {
         let mut cut = Shrink::new(7, 5, 2, 2);
         cut.push(&data[..20]);
         assert_eq!(cut.finish().0.len(), 24);
+    }
+
+    #[test]
+    fn small_samples_are_unpacked() {
+        for bits in [1, 2, 4, 8] {
+            // One byte is missing at the end.
+            let (width, height, components) = (5, 3, 3);
+            let stride = (width * components * bits as usize).div_ceil(8);
+            let data: Vec<u8> = (0..stride * height - 1).map(|i| (i * 73 + 41) as u8).collect();
+            let s = Samples { width, height, components, bits, data, space: None, alpha: None };
+            let slow = (0..height).flat_map(|y| (0..width * components).map(move |i| (y, i)));
+            let slow: Vec<u16> = slow.map(|(y, i)| bits_at(s.data.get(y * stride..).unwrap_or_default(), i * bits, bits) as u16).collect();
+            assert_eq!(unpack(&s, components), slow, "{bits}");
+        }
     }
 }
