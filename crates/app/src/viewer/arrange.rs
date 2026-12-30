@@ -83,6 +83,7 @@ fn as_annotation(c: &Chosen, shape: Shape) -> Annotation {
         // Handles would only be in the way on a thin line.
         locked: c.kind == ItemKind::Text || shape.size.0.min(shape.size.1) < 4.0,
         fixed_text: true,
+        strokes: Default::default(),
     }
 }
 

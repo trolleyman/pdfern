@@ -178,6 +178,7 @@ pub(super) fn as_annotation(id: usize, rect: [f32; 4], signed: bool) -> Annotati
         round: 0.0,
         locked: signed,
         fixed_text: true,
+        strokes: Default::default(),
     }
 }
 

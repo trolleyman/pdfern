@@ -142,7 +142,8 @@ pub struct Annotation {
     pub grows: bool,
     /// Of a text box: where each face begins, as bytes of the text. Before the first it is the plain one.
     pub faces: Vec<(usize, Face)>,
-    /// Of the lines of a drawing.
+    /// The lines of a drawing, and how wide they are.
+    pub strokes: Arc<Vec<Vec<(f32, f32)>>>,
     pub width: f32,
     /// From 0 for invisible to 1.
     pub opacity: f32,
@@ -162,6 +163,17 @@ impl Annotation {
         match self.kind {
             Kind::Mark(_) if !self.parts.is_empty() => self.parts.iter().any(inside),
             Kind::Text | Kind::Picture => self.shape.contains((x, y)),
+            // Between its lines, what is below can be reached.
+            Kind::Drawing if !self.strokes.is_empty() => {
+                let reach = self.width / 2.0 + 4.0;
+                let near = |a: (f32, f32), b: (f32, f32)| {
+                    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+                    let along = (((x - a.0) * dx + (y - a.1) * dy) / (dx * dx + dy * dy).max(1e-6)).clamp(0.0, 1.0);
+                    (a.0 + along * dx - x).hypot(a.1 + along * dy - y) <= reach
+                };
+                let on = |s: &Vec<(f32, f32)>| s.first().is_some_and(|p| near(*p, *p)) || s.windows(2).any(|p| near(p[0], p[1]));
+                inside(&[self.rect[0] - 4.0, self.rect[1] - 4.0, self.rect[2] + 4.0, self.rect[3] + 4.0]) && self.strokes.iter().any(on)
+            }
             Kind::Figure(figure) => {
                 let (px, py) = self.shape.to_local((x, y));
                 let (w, h) = (self.shape.size.0 / 2.0, self.shape.size.1 / 2.0);
@@ -1471,7 +1483,7 @@ impl Document {
             [r, g, b] => [r, g, b].map(|v| (v * 255.0).round() as u8),
             _ => [0; 3],
         };
-        let width = if matches!(kind, Kind::Drawing | Kind::Figure(_)) { self.strokes(page, a).1 } else { 0.0 };
+        let (strokes, width) = if matches!(kind, Kind::Drawing | Kind::Figure(_)) { self.strokes(page, a) } else { (vec![], 0.0) };
         let line = if let Kind::Figure(figure) = kind { Some(figure).filter(|f| f.is_line()) } else { None };
         let line = line.and_then(|figure| {
             let [x, y, u, v] = self.numbers::<4>(a, "L")?;
@@ -1491,6 +1503,7 @@ impl Document {
             author: text("T"),
             color,
             text_size,
+            strokes: Arc::new(strokes),
             width,
             fill: match &self.file.numbers(a.raw("IC"))[..] {
                 [r, g, b] if matches!(kind, Kind::Figure(_)) => Some([r, g, b].map(|v| (v * 255.0).round() as u8)),
@@ -2291,6 +2304,10 @@ mod tests {
     fn order_of_what_lies_on_top() {
         let blue = [0, 0, 255];
         let across = |y: f32| [vec![(20.0, y), (100.0, y)]];
+        let sloping = [vec![(20.0, 20.0), (180.0, 90.0)]];
+        let (thin, _) = blank(0).annotate(0, New::Drawing { strokes: &sloping, width: 2.0, color: RED }).unwrap();
+        let thin = &thin.annotations(0)[0];
+        assert!(thin.contains((100.0, 55.0)) && thin.contains((20.0, 20.0)) && !thin.contains((100.0, 35.0)) && !thin.contains((40.0, 80.0)));
         let (page, a) = blank(0).annotate(0, New::Drawing { strokes: &across(50.0), width: 10.0, color: RED }).unwrap();
         let (page, _) = page.annotate(0, New::Drawing { strokes: &across(90.0), width: 4.0, color: RED }).unwrap();
         let (page, c) = page.annotate(0, New::Drawing { strokes: &across(50.0), width: 10.0, color: blue }).unwrap();

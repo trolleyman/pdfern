@@ -40,7 +40,7 @@ Agreed on 30 December 2026, in this order:
   The open document stays as it is.
 - [x] Attachments: "Add attachment..." in the menu, and a tab in the sidebar once the file has one. Open, save, rename and delete. PDFs open
   in a tab of PDFrond, and programs and scripts can only be saved.
-- [ ] Find and replace, from the menu and not the toolbar
+- [x] Find and replace, from the menu and not the toolbar
 - [ ] Stamps: "Approved", "Paid", "Draft" and the like with name and date, and own pictures
 - [ ] Layers: a tab in the sidebar, only if the file has some. Showing and hiding them changes the view and what is printed, not the file.
 - [ ] An eraser for drawings
@@ -66,6 +66,7 @@ Small things, asked for on 30 December 2026:
 - [x] Messages slide in, and fade away by themselves after some seconds, but not while the mouse is over them
 - [x] The sidebar slides in and out
 - [x] What is in a tab stays in place when it comes to the front
+- [x] What lies below a drawing can be clicked between its lines
 - [x] Plainer words in the password dialogs, and an eye in the field that shows or hides the password
 - [ ] A tab that is dragged out of its window follows the mouse as a small picture (macOS and Windows), and other bars make room
   for it. Written, still to be tried by hand.

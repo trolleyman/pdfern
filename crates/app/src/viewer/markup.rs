@@ -1675,11 +1675,13 @@ impl Viewer {
             return true;
         }
 
-        // The lines of a drawing are thin, but once it is chosen it can be held anywhere in its frame.
+        // The lines of a drawing are thin, but once it is chosen it can be held anywhere in its frame where nothing else is.
         let framed = self.chosen().filter(|(on, a)| {
             *on == page && a.kind == Kind::Drawing && (a.rect[0]..=a.rect[2]).contains(&x) && (a.rect[1]..=a.rect[3]).contains(&y)
         });
-        let found = framed.map(|(_, a)| a).or_else(|| self.annotations(page).iter().rev().find(|a| a.contains((x, y))).cloned());
+        let direct = framed.clone().filter(|(_, a)| a.contains((x, y))).map(|(_, a)| a);
+        let direct = direct.or_else(|| self.annotations(page).iter().rev().find(|a| a.contains((x, y))).cloned());
+        let found = direct.or(framed.map(|(_, a)| a));
         let old = self.markup.chosen;
         self.markup.was_chosen = found.as_ref().map(|a| (page, a.id)) == old && old.is_some();
         self.markup.chosen = found.as_ref().map(|a| (page, a.id));
@@ -1947,6 +1949,7 @@ impl Viewer {
                     round: 0.0,
                     locked: false,
                     fixed_text: false,
+                    strokes: Default::default(),
                 };
                 self.start_draft(page, None, now, window, cx);
             }
