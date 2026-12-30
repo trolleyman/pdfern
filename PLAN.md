@@ -56,6 +56,11 @@ Small things, asked for on 30 December 2026:
 - [x] Pages that fly to their place go below the header of the sidebar
 - [x] No copy button below text chosen with the Move tool. The keys still copy it.
 - [x] The progress of exporting images and recognising text is in the bottom right corner
+- [x] Crash on a Mac with a Touch Bar when a window closes, such as when its only tab moves to another one. Fixed in
+  `vendor/accesskit_macos`, still to be tried by hand.
+- [ ] Copy copies whatever is selected, also several things on a page, and paste adds them as what they are
+- [ ] Cmd+K (Ctrl+K elsewhere) searches everything in the menu and does it. Adding a link moves to Cmd+Shift+K.
+- [ ] A tab that is dragged out of its window or into another one is shown on its way, rather than only moving once it is let go
 
 With four or more tabs, the sidebar always shows icons.
 

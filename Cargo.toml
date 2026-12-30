@@ -9,6 +9,8 @@ lto = "thin"
 # GPUI's renderer with a fix for windows that vanish when the graphics card runs out of memory. See the README there.
 [patch.crates-io]
 gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
+# And what describes windows to screen readers, with a fix for a crash when one closes on a Mac with a Touch Bar.
+accesskit_macos = { path = "vendor/accesskit_macos" }
 
 # For working on it: nearly as fast to run, and much quicker to build again. `cargo run --profile fast -p pdfrond-app`
 [profile.fast]
