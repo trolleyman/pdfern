@@ -67,7 +67,7 @@ use web_time::Instant;
 actions!(
     pdfrond,
     [
-        Open, Print, Find, FindNext, FindPrevious, CopyText, SelectAll, ZoomIn, ZoomOut, ActualSize, FitWidth, FitPage, OneColumn, TwoColumns, ThreeColumns, FourColumns, NewDocument, NewWindow, Quit, ToggleSidebar,
+        Open, Print, Find, FindNext, FindPrevious, FindReplace, CopyText, SelectAll, ZoomIn, ZoomOut, ActualSize, FitWidth, FitPage, OneColumn, TwoColumns, ThreeColumns, FourColumns, NewDocument, NewWindow, Quit, ToggleSidebar,
         LineUp, LineDown, ScrollLeft, ScrollRight, PageUp, PageDown, FirstPage, LastPage, Dismiss, Close, Back, Forward, Home, End, ToPage, DeleteAnnotations, Flatten, FindAction, ShowSettings,
         Highlight, Underline, TextBox, Markup, PastePicture, Remove, Save, SaveAs, SaveClean, SaveWord, SaveImages, SplitFile, AddAttachment, SetPassword, Compress, Undo, Redo, RotateRight, RotateLeft, Confirm,
         ShowAbout, ShowLicences, ShowSource, ShowDocument, Recognize, Redact, AddSignature, SignWithCertificate, AddPageNumbers, EditHeaderFooter, EditWatermark, CropPages, AddLink,
@@ -80,7 +80,7 @@ pub fn keys(cx: &App) -> Vec<KeyBinding> {
         ($context:expr, $($key:literal $action:ident),* $(,)?) => { vec![$(bind($key, Box::new($action), $context, cx)),*] };
     }
     let mut keys = bind![
-        None, "secondary-o" Open, "secondary-p" Print, "secondary-f" Find, "secondary-g" FindNext,
+        None, "secondary-o" Open, "secondary-p" Print, "secondary-f" Find, "secondary-alt-f" FindReplace, "secondary-g" FindNext,
         "secondary-shift-g" FindPrevious, "f3" FindNext, "shift-f3" FindPrevious, "secondary-=" ZoomIn,
         "secondary-+" ZoomIn, "secondary--" ZoomOut, "secondary-0" ActualSize, "secondary-1" ActualSize,
         "secondary-2" FitWidth, "secondary-3" FitPage, "secondary-b" ToggleSidebar, "f4" ToggleSidebar, "f6" Markup, "secondary-," ShowSettings,
@@ -230,6 +230,9 @@ struct Password {
 #[derive(Default)]
 struct Search {
     open: bool,
+    /// Whether there is a field for what to put there instead, and whether that goes on now.
+    replaces: bool,
+    replacing_now: bool,
     hits: BTreeMap<usize, Vec<Range<usize>>>,
     /// How far down its page each of them is.
     places: BTreeMap<usize, Vec<f32>>,
@@ -488,6 +491,7 @@ pub struct Viewer {
     alt_since: Option<Instant>,
     zoom_field: Entity<Field>,
     search_field: Entity<Field>,
+    replace_field: Entity<Field>,
     search: Search,
     selection: Option<(Place, Place)>,
     drag: Option<Drag>,
@@ -526,6 +530,7 @@ impl Viewer {
         });
         let zoom_field = cx.new(|cx| Field::new("Zoom in %", cx));
         let search_field = cx.new(|cx| Field::new("Find in document", cx));
+        let replace_field = cx.new(|cx| Field::new("Replace with", cx));
         let password_field = cx.new(|cx| {
             let mut field = Field::new("Password", cx);
             field.masked = true;
@@ -539,6 +544,7 @@ impl Viewer {
         let marking = bookmarks::Marking::new(cx);
         let subscriptions = vec![
             cx.subscribe_in(marking.field(), window, Self::bookmark_event),
+            cx.subscribe_in(&replace_field, window, Self::replace_event),
             cx.subscribe_in(answer_field, window, Self::answer_event),
             cx.subscribe_in(name_field, window, Self::name_event),
             cx.subscribe_in(markup.field(), window, Self::markup_event),
@@ -662,6 +668,7 @@ impl Viewer {
             alt_since: None,
             zoom_field,
             search_field,
+            replace_field,
             search: Search::default(),
             selection: None,
             drag: None,
@@ -2217,6 +2224,94 @@ impl Viewer {
         cx.notify();
     }
 
+    fn find_and_replace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.replaces = true;
+        self.find(window, cx);
+    }
+
+    fn replace_event(&mut self, _: &Entity<Field>, event: &FieldEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            FieldEvent::Tab { .. } => self.search_field.update(cx, |f, cx| f.take_focus(window, cx)),
+            FieldEvent::Changed => {}
+            FieldEvent::Enter { .. } => self.replace(false, cx),
+            FieldEvent::Escape => self.close_search(window, cx),
+        }
+    }
+
+    /// Replaces what is shown now and goes on to the next, or replaces all of them as one step to undo.
+    fn replace(&mut self, all: bool, cx: &mut Context<Self>) {
+        let Some((page, index)) = self.search.current.filter(|_| !self.search.replacing_now && (!all || self.search.running.is_none())) else { return };
+        if self.has_open_redactions(cx) {
+            return;
+        }
+        let shown = self.search.current;
+        self.finish_markup(cx);
+        let Some(document) = self.document.clone().filter(|_| self.search.current == shown) else { return };
+        let (query, with) = (self.search_field.read(cx).text().to_string(), self.replace_field.read(cx).text().to_string());
+        let pages: Vec<usize> = if all { self.search.hits.keys().copied().collect() } else { vec![page] };
+        self.search.replacing_now = true;
+        cx.notify();
+        let old = document.clone();
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let (mut new, mut done, mut failed): (Option<Arc<Document>>, _, _) = (None, 0, 0);
+            for page in pages {
+                let (now, query, with) = (new.clone().unwrap_or(document.clone()), query.clone(), with.clone());
+                let work = executor.spawn(async move { now.replace_on(page, &query, &with, (!all).then_some(index)) });
+                match work.await {
+                    Ok(replaced) => {
+                        done += replaced.done;
+                        failed += replaced.failed;
+                        new = replaced.document.map(Arc::new).or(new);
+                    }
+                    Err(_) => failed += 1,
+                }
+                if cfg!(target_family = "wasm") {
+                    executor.timer(std::time::Duration::from_millis(5)).await;
+                }
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.search.replacing_now = false;
+                cx.notify();
+                if !this.document.as_ref().is_some_and(|d| Arc::ptr_eq(d, &old)) {
+                    return this.say("The document has changed. Replace again", cx);
+                }
+                if let Some(new) = new.and_then(Arc::into_inner) {
+                    this.edit(new, if all { "replace all" } else { "replace" }, cx);
+                }
+                let many = |n: usize| if n == 1 { "1 match".to_string() } else { format!("{n} matches") };
+                match (all, failed) {
+                    (false, 0) => {
+                        // What was found after it, also if the new text is found as well.
+                        let more = pdfrond_pdf::count_of(&with, &query);
+                        this.next_after(page, index + more, cx);
+                    }
+                    (false, _) => {
+                        this.say("This text can't be replaced", cx);
+                        this.next_hit(true, cx);
+                    }
+                    (true, 0) => this.say(format!("Replaced {}", many(done)), cx),
+                    (true, _) => this.say(format!("Replaced {}. {} can't be edited", many(done), many(failed)), cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Shows the hit with this number on a page, or the next one after it.
+    fn next_after(&mut self, page: usize, index: usize, cx: &mut Context<Self>) {
+        self.search.current = match index.checked_sub(1) {
+            Some(before) => Some((page, before)),
+            None => page.checked_sub(1).map(|p| (p, usize::MAX)),
+        };
+        if self.search.count() == 0 {
+            self.search.current = None;
+        } else {
+            self.next_hit(true, cx);
+        }
+        cx.notify();
+    }
+
     fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search = Search::default();
         self.focus.focus(window, cx);
@@ -2225,6 +2320,7 @@ impl Viewer {
 
     fn search_event(&mut self, _: &Entity<Field>, event: &FieldEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
+            FieldEvent::Tab { .. } if self.search.replaces => self.replace_field.update(cx, |f, cx| f.take_focus(window, cx)),
             FieldEvent::Tab { .. } => {}
             FieldEvent::Changed => self.start_search(cx),
             FieldEvent::Enter { shift } => self.next_hit(!shift, cx),
@@ -2933,6 +3029,17 @@ impl Viewer {
             None if self.search.running.is_some() => "Searching...".into(),
             None => "Not found".into(),
         };
+        let can = self.search.current.is_some() && !self.search.replacing_now;
+        let replacing = self.search.replaces.then(|| {
+            let button = |id: &'static str, name: &'static str| text_button(id, name, false, t).when(!can, |d| d.opacity(0.4));
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(boxed(&self.replace_field, t).flex_1().min_w_0())
+                .child(button("replace-one", "Replace").on_click(cx.listener(|this, _, _, cx| this.replace(false, cx))))
+                .child(button("replace-all", "Replace all").on_click(cx.listener(|this, _, _, cx| this.replace(true, cx))))
+        });
         div()
             .absolute()
             .top(px(8.0))
@@ -2940,27 +3047,34 @@ impl Viewer {
             .w(px((self.view.0 - SCROLLBAR - 16.0).min(400.0)))
             .p(px(6.0))
             .flex()
-            .items_center()
-            .gap_1()
+            .flex_col()
+            .gap(px(6.0))
             .rounded(px(8.0))
             .bg(t.panel)
             .border_1()
             .border_color(t.line)
             .shadow_lg()
             .occlude()
-            .child(boxed(&self.search_field, t).flex_1().min_w_0())
-            .child(div().w(px(if self.is_small() { 72.0 } else { 92.0 })).flex_none().text_center().text_color(t.faint).child(status))
             .child(
-                icon_button("up", "Previous (Shift+Enter)", Look::Normal, t)
-                    .on_click(cx.listener(|this, _, _, cx| this.next_hit(false, cx))),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(boxed(&self.search_field, t).flex_1().min_w_0())
+                    .child(div().w(px(if self.is_small() { 72.0 } else { 92.0 })).flex_none().text_center().text_color(t.faint).child(status))
+                    .child(
+                        icon_button("up", "Previous (Shift+Enter)", Look::Normal, t)
+                            .on_click(cx.listener(|this, _, _, cx| this.next_hit(false, cx))),
+                    )
+                    .child(
+                        icon_button("down", "Next (Enter)", Look::Normal, t).on_click(cx.listener(|this, _, _, cx| this.next_hit(true, cx))),
+                    )
+                    .child(
+                        icon_button("close", "Close (Escape)", Look::Normal, t)
+                            .on_click(cx.listener(|this, _, window, cx| this.close_search(window, cx))),
+                    )
             )
-            .child(
-                icon_button("down", "Next (Enter)", Look::Normal, t).on_click(cx.listener(|this, _, _, cx| this.next_hit(true, cx))),
-            )
-            .child(
-                icon_button("close", "Close (Escape)", Look::Normal, t)
-                    .on_click(cx.listener(|this, _, window, cx| this.close_search(window, cx))),
-            )
+            .children(replacing)
     }
 
     fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3490,6 +3604,7 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &Print, _, cx| this.print(cx)))
             .on_action(cx.listener(|this, e: &OpenRecent, window, cx| this.open_recent(e.0.clone(), window, cx)))
             .on_action(cx.listener(|this, _: &Find, window, cx| this.find(window, cx)))
+            .on_action(cx.listener(|this, _: &FindReplace, window, cx| this.find_and_replace(window, cx)))
             .on_action(cx.listener(|this, _: &FindNext, _, cx| this.next_hit(true, cx)))
             .on_action(cx.listener(|this, _: &FindPrevious, _, cx| this.next_hit(false, cx)))
             .on_action(cx.listener(Self::copy))

@@ -66,6 +66,7 @@ pub(super) fn menus(single: bool) -> Menus {
         e("copy", "Copy", Document, CopyText),
         e("select-all", "Select all", Document, SelectAll),
         e("search", "Find...", Document, Find),
+        e("replace", "Find and replace...", Document, FindReplace),
     ];
     if cfg!(target_os = "macos") {
         // The text fields of the system's dialogs only know these keys if the menu does.
