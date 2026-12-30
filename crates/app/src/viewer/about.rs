@@ -10,9 +10,19 @@ pub(super) enum About {
     Licences,
     /// One of them, by its place in the list.
     Licence(usize),
+    /// What happens with the data of users.
+    Privacy,
     /// The file and its title.
     Document,
 }
+
+/// The same as on GitHub, as paragraphs. Those of links have a name and an address.
+static PRIVACY: LazyLock<Vec<(&str, Option<&str>)>> = LazyLock::new(|| {
+    let text = include_str!("../../../../PRIVACY.md");
+    let lines = text.lines().filter(|l| !l.is_empty() && !l.starts_with('#'));
+    let link = |line: &'static str| line.strip_prefix("- [")?.strip_suffix(')')?.split_once("](");
+    lines.map(|line| link(line).map_or((line, None), |(name, address)| (name, Some(address)))).collect()
+});
 
 /// Something that PDFrond contains.
 struct Licence {
@@ -231,6 +241,7 @@ impl Viewer {
                         .flex()
                         .gap_2()
                         .child(close("licences", "Licences", false, Some(About::Licences)))
+                        .child(close("privacy", "Privacy", false, Some(About::Privacy)))
                         .child(
                             text_button("source", "Source code", false, t)
                                 .on_click(|_, _, cx| cx.open_url(SOURCE)),
@@ -238,6 +249,28 @@ impl Viewer {
                         .child(div().flex_1())
                         .child(close("about-close", "Close", true, None)),
                 ),
+            About::Privacy => {
+                let back = icon_button("left", "Back", Look::Normal, t)
+                    .on_click(cx.listener(|this, _, window, cx| this.show_about(Some(About::App), window, cx)));
+                let lines = PRIVACY.iter().enumerate().map(|(i, (text, address))| match address {
+                    None => div().child(*text).into_any_element(),
+                    Some(address) => div()
+                        .id(("privacy-link", i))
+                        .text_color(t.accent)
+                        .cursor_pointer()
+                        .hover(|s| s.underline())
+                        .child(*text)
+                        .tooltip(tip((*address).into()))
+                        .on_click(|_, _, cx| cx.open_url(address))
+                        .into_any_element(),
+                });
+                let text = div().id("privacy-text").max_h(px((self.content.1 - 180.0).max(120.0))).overflow_y_scroll().flex().flex_col().gap(px(10.0));
+                Self::panel(t)
+                    .w(px((self.content.0 - 24.0).min(520.0)))
+                    .child(div().flex().items_center().gap_2().ml(px(-6.0)).child(back).child(Self::panel_title("Privacy")))
+                    .child(text.children(lines))
+                    .child(div().flex().justify_end().child(close("privacy-close", "Close", true, None)))
+            }
             About::Licences => {
                 let list = uniform_list("licences", LICENCES.len() + 2, cx.processor(Self::draw_licences));
                 self.list_panel("Licences", list, About::App, t, cx)
@@ -268,5 +301,21 @@ impl Viewer {
                 ),
         };
         Some(Self::over_pages().id("about").child(panel))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PRIVACY;
+
+    #[test]
+    fn privacy_can_be_read() {
+        assert!(PRIVACY[0].0.starts_with("PDFrond collects no data."));
+        let links: Vec<_> = PRIVACY.iter().filter_map(|l| l.1).collect();
+        assert!(links.len() == 2 && links.iter().all(|l| l.starts_with("https://") && !l.contains(['(', ')'])));
+        assert!(PRIVACY.iter().all(|l| !l.0.contains("](")));
+        // SignPath asks for exactly this.
+        let sentence = "This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.";
+        assert!(PRIVACY.iter().any(|l| l.0.contains(sentence)));
     }
 }

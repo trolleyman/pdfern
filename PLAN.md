@@ -12,7 +12,10 @@ Finished ones are ticked, and removed with the next release.
 It has to be safe to rely on:
 
 - [ ] Windows: printing is written, and GitHub starts the app there with each change. Needs somebody with Windows to try both.
-- [ ] Signing the installers: SignPath for Windows and an Apple developer account, both of which need the owner of the project
+- [ ] Signing the installers: SignPath for Windows and an Apple developer account, both of which need the owner of the project. For
+  [SignPath](https://signpath.org/terms), the privacy statement is `PRIVACY.md`, which the app shows too, at `/pdfrond/#privacy` on the web
+  once there is a release after v0.1.5. Still missing: a section "Code signing policy" in the README and on the releases, with who reviews
+  and approves.
 
 To be tried by a person: moving a tab to another window, the title bar of Windows, spelling on Windows and Linux, text recognition with
 real scans, bookmarks, links, comments, forms, headers and watermarks in Acrobat, both ways, a few exports in Word, and forms on turned pages in Preview. Known limits: Preview does not open files whose password

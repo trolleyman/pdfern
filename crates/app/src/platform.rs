@@ -38,6 +38,14 @@ pub struct Saved {
     pub stamp: Option<Stamp>,
 }
 
+/// Whether the address of the page asks for the statement about privacy, so that others can link to it.
+pub fn is_about_privacy() -> bool {
+    #[cfg(target_family = "wasm")]
+    return web_sys::window().and_then(|w| w.location().hash().ok()).is_some_and(|h| h == "#privacy");
+    #[cfg(not(target_family = "wasm"))]
+    false
+}
+
 /// Shows the file chooser for a single file.
 pub fn choose(files: Files, window: &Window, cx: &App) -> Task<Result<Option<Chosen>, SharedString>> {
     let chosen = choose_some(files, false, window, cx);

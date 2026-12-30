@@ -127,7 +127,7 @@ pub(super) fn menus(single: bool) -> Menus {
         e("layers", "Flatten", Document, super::Flatten),
         e("delete", "Delete annotations", Document, DeleteAnnotations),
     ];
-    let mut help = vec![e("search", "Search actions...", Nothing, FindAction), None, e("licence", "Licences", Nothing, ShowLicences), e("source", "Source code", Nothing, ShowSource)];
+    let mut help = vec![e("search", "Search actions...", Nothing, FindAction), None, e("licence", "Licences", Nothing, ShowLicences), e("lock", "Privacy", Nothing, ShowPrivacy), e("source", "Source code", Nothing, ShowSource)];
     if !cfg!(target_os = "macos") {
         help.insert(2, e("info", "About PDFrond", Nothing, ShowAbout));
     }

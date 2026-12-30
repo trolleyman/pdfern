@@ -72,7 +72,7 @@ actions!(
         Open, Print, Find, FindNext, FindPrevious, FindReplace, CopyText, SelectAll, ZoomIn, ZoomOut, ActualSize, FitWidth, FitPage, OneColumn, TwoColumns, ThreeColumns, FourColumns, NewDocument, NewWindow, Quit, ToggleSidebar,
         LineUp, LineDown, ScrollLeft, ScrollRight, PageUp, PageDown, FirstPage, LastPage, Dismiss, Close, Back, Forward, Home, End, ToPage, DeleteAnnotations, Flatten, FindAction, ShowSettings,
         Highlight, Underline, TextBox, Markup, PastePicture, Remove, Save, SaveAs, SaveClean, SaveWord, SaveImages, SplitFile, AddAttachment, SetPassword, Compress, Undo, Redo, RotateRight, RotateLeft, Confirm,
-        ShowAbout, ShowLicences, ShowSource, ShowDocument, Recognize, Redact, AddSignature, AddStamp, SignWithCertificate, AddPageNumbers, EditHeaderFooter, EditWatermark, CropPages, AddLink,
+        ShowAbout, ShowLicences, ShowPrivacy, ShowSource, ShowDocument, Recognize, Redact, AddSignature, AddStamp, SignWithCertificate, AddPageNumbers, EditHeaderFooter, EditWatermark, CropPages, AddLink,
         Bold, Italic, EditText, Hide, HideOthers, ShowAll, Minimize, ZoomWindow, FullScreen, NewTab, NextTab, PreviousTab, ReopenTab, CloseWindow, AddTextBox
     ]
 );
@@ -582,7 +582,7 @@ impl Viewer {
             certificate_field,
             title_field,
             titling: false,
-            about: None,
+            about: platform::is_about_privacy().then_some(about::About::Privacy),
             scans: None,
             licence_scroll: UniformListScrollHandle::new(),
             licences_at: UniformListScrollHandle::new(),
@@ -3578,6 +3578,7 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &Open, window, cx| this.choose(window, cx)))
             .on_action(cx.listener(|this, _: &ShowAbout, window, cx| this.show_about(Some(about::About::App), window, cx)))
             .on_action(cx.listener(|this, _: &ShowLicences, window, cx| this.show_about(Some(about::About::Licences), window, cx)))
+            .on_action(cx.listener(|this, _: &ShowPrivacy, window, cx| this.show_about(Some(about::About::Privacy), window, cx)))
             .on_action(cx.listener(|_, _: &ShowSource, _, cx| cx.open_url(about::SOURCE)))
             .on_action(cx.listener(|this, _: &ShowDocument, window, cx| this.show_document(window, cx)))
             .on_action(cx.listener(|this, _: &Recognize, window, cx| this.recognize(window, cx)))

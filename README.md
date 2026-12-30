@@ -62,6 +62,10 @@ Run the tests with `cargo test`, and the desktop tests with `scripts/test-deskto
 3. Replace that list with a summary of what changed for users, in your own words, and publish it:
    `gh release edit v0.1.2 --notes-file notes.md --draft=false`
 
+## Privacy
+
+PDFrond collects no data, and files never leave the computer. See the [privacy statement](PRIVACY.md).
+
 ## Licence
 
 [MIT](LICENSE), except:
