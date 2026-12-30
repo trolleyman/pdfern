@@ -80,6 +80,10 @@ Sidebar:
 - [ ] Highlights without any words are not listed or counted as comments. Proposed: only what has a text or an answer is.
 - [ ] The tabs look more like tabs, connected to what is below them. Proposed: Pages and Bookmarks always show, and a "..." has the others, such as
   comments, attachments and layers. The one that is open shows beside them.
+- [ ] Bookmarks that lead to a web address look like those that lead to a page. Proposed: an icon of a link, and the address on hovering.
+- [ ] Nothing says why some bookmarks are grey, which is as they lead nowhere, such as after their page was deleted. Proposed: a tooltip that says so.
+- [ ] Perhaps bookmarks go when their page is deleted. Callum is not sure. Proposed: they do, and undoing brings both back, but one that has
+  others inside which still lead somewhere stays.
 - [ ] Moving a bookmark is animated, so that it is plain what goes where. Proposed: as with pages, the others make room, and it glides there.
 
 With more than three tabs, the sidebar always shows icons.
