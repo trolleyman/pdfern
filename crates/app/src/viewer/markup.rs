@@ -3789,7 +3789,7 @@ impl Viewer {
             vec![
                 Slot::Pointer,
                 One("select", "Select page content", Tool::Arrange),
-                One("edit-text", "Add or edit text", Tool::Edit),
+                One("edit-text", "Edit text", Tool::Edit),
             ],
             vec![
                 One("highlight", "Highlight (Ctrl+H)", Tool::Mark(Mark::Highlight)),

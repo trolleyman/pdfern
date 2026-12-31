@@ -23,7 +23,7 @@ See [Testing](testing.md#comparing-with-other-renderers).
 
 ## The app
 
-- New text on a page can only have Western European letters. With others, "Add or edit text" makes a text box.
+- New text on a page can only have Western European letters. With others, "Edit text" makes a text box.
 - Text in a group that the page draws as one thing, which other programs often make, can be typed in but not turned by itself.
 - Text that is part of a page can be moved and turned, but not made larger or smaller with "Select page content". Its size can be changed with the tool for
   editing text.
