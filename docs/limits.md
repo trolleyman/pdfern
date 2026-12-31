@@ -26,7 +26,6 @@ See [Testing](testing.md#comparing-with-other-renderers).
 - Text that is part of a page can be moved and turned, but not made larger or smaller with the Move tool. Its size can be changed with the tool for
   editing text.
 - While a line is dragged out, it shows without its ends and dashes.
-- What a tool uses is remembered until the tab is closed. Only custom colours are kept for longer.
 - The app does not look for new versions.
 
 ## The web version

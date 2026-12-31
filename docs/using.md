@@ -30,7 +30,7 @@ They are at the bottom of the pages, or at one side, which is a setting. F6 hide
 | Form field | Add and change the fields of a form. Without this tool, forms are filled in. |
 | Links, redact, sign with a certificate | Behind "..." |
 
-Each tool has its own colour. The last colour in the row can be any: pick it, type it as `#1f5fbf` or `31, 95, 191`, or take it from the page.
+Each tool has its own colour, thickness and so on, which all documents share and which stay after a restart. Changing something that was only chosen, without its tool, leaves those alone. The last colour in the row can be any: pick it, type it as `#1f5fbf` or `31, 95, 191`, or take it from the page.
 
 Redacting is in two steps: mark what should go, then remove all of it at once. It is then really gone from the file, not only covered. Of an image, only the part
 in the marked area goes, together with all of its metadata.

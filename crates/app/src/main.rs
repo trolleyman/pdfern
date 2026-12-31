@@ -24,6 +24,7 @@ mod single;
 mod spelling;
 mod style;
 mod tabs;
+mod tool_options;
 mod touch;
 mod viewer;
 #[cfg(any(windows, test))]

@@ -89,6 +89,7 @@ pub struct Settings {
     pub author: String,
     /// Custom colours that were used before, the newest first, with how opaque they are in percent.
     pub colors: Vec<([u8; 3], u8)>,
+    pub tool_options: crate::tool_options::ToolOptions,
 }
 
 /// How many of those are kept.
@@ -137,6 +138,7 @@ impl Settings {
             recent: text.lines().filter_map(|l| l.strip_prefix("recent=")).map(PathBuf::from).filter(|f| f.is_absolute()).collect(),
             author: author.unwrap_or_default().trim().into(),
             colors: text.lines().filter_map(|l| read_color(l.strip_prefix("colour=")?)).take(MOST_COLORS).collect(),
+            tool_options: crate::tool_options::ToolOptions::read(text),
         }
     }
 
@@ -158,6 +160,7 @@ impl Settings {
             + &folder.map(|f| format!("folder={f}\n")).unwrap_or_default()
             + &self.recent.iter().filter_map(|p| p.to_str()).filter(|p| !p.contains(['\n', '\r'])).map(|p| format!("recent={p}\n")).collect::<String>()
             + &self.colors.iter().map(|([r, g, b], opacity)| format!("colour={r:02x}{g:02x}{b:02x} {opacity}\n")).collect::<String>()
+            + &self.tool_options.text()
             + &format!("author={}\n", self.author.replace(['\n', '\r'], " "))
     }
 
@@ -379,7 +382,7 @@ mod tests {
     fn reads_back_what_it_writes() {
         // Without a drive, a path on Windows is not a whole one.
         let path = |p: &str| PathBuf::from(if cfg!(windows) { format!("C:{p}") } else { p.into() });
-        let settings = Settings { appearance: Appearance::Dark, zoom: Zoom::Width, sidebar: Sidebar::Hidden, acceleration: Acceleration::Off, tools: Tools::Hidden, tools_side: ToolsSide::Left, smooth: Smooth::Off, history: History::Hidden, home_end: HomeEnd::Off, spelling: Spelling::Off, page_marks: PageMarks::Shown, columns: 3, sidebar_width: 312.0, folder: Some(path("/a folder/=b ")), recent: vec![path("/b=c.pdf"), path("/a.pdf ")], author: "Ada = Ben".into(), colors: vec![([30, 139, 216], 60), ([0, 0, 1], 100)] };
+        let settings = Settings { appearance: Appearance::Dark, zoom: Zoom::Width, sidebar: Sidebar::Hidden, acceleration: Acceleration::Off, tools: Tools::Hidden, tools_side: ToolsSide::Left, smooth: Smooth::Off, history: History::Hidden, home_end: HomeEnd::Off, spelling: Spelling::Off, page_marks: PageMarks::Shown, columns: 3, sidebar_width: 312.0, folder: Some(path("/a folder/=b ")), recent: vec![path("/b=c.pdf"), path("/a.pdf ")], author: "Ada = Ben".into(), colors: vec![([30, 139, 216], 60), ([0, 0, 1], 100)], tool_options: Default::default() };
         assert_eq!(Settings::read(&settings.text()), settings);
     }
 
@@ -387,7 +390,7 @@ mod tests {
     fn uses_defaults_for_what_it_does_not_know() {
         let settings = Settings::read("appearance=purple\nnonsense\nzoom=actual\nsidebar-width=1e9\ncolumns=0\nthumbnail-columns=99");
         let expected =
-            Settings { appearance: Appearance::System, zoom: Zoom::Actual, sidebar: Sidebar::Shown, acceleration: Acceleration::On, tools: Tools::Shown, tools_side: ToolsSide::Bottom, smooth: Smooth::On, history: History::Shown, home_end: HomeEnd::Document, spelling: Spelling::On, page_marks: PageMarks::Hidden, columns: 1, sidebar_width: SIDEBAR_WIDTH, folder: None, recent: vec![], author: String::new(), colors: vec![] };
+            Settings { appearance: Appearance::System, zoom: Zoom::Actual, sidebar: Sidebar::Shown, acceleration: Acceleration::On, tools: Tools::Shown, tools_side: ToolsSide::Bottom, smooth: Smooth::On, history: History::Shown, home_end: HomeEnd::Document, spelling: Spelling::On, page_marks: PageMarks::Hidden, columns: 1, sidebar_width: SIDEBAR_WIDTH, folder: None, recent: vec![], author: String::new(), colors: vec![], tool_options: Default::default() };
         assert_eq!(settings, expected);
     }
 }

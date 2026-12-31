@@ -1,19 +1,14 @@
 //! Marking up pages: the tools, and choosing, moving, resizing, turning and cropping what is on a page.
 mod shape_bar;
 
+pub(super) use crate::tool_options::STRONG;
+use crate::tool_options::{ToolOptions, LIGHT, Paint, Palette};
 use super::steps::{Did, Steps};
 use super::*;
 use std::time::Duration;
 use pdfrond::{Annotation, Change, Dash, End, Face, Family, Figure, Kind, LINE, Mark, New, PADDING, Picture, Rgb, Shape, Stack, TextRow, Typed, TypedRow};
 
 /// Colours to choose from, in the order of the rainbow. As many of each kind, so that the bar keeps its width.
-pub(super) type Palette = [Rgb; 8];
-/// For highlights and comments, over text: red, pink, orange, yellow, green, turquoise, blue and purple.
-const LIGHT: Palette =
-    [[255, 150, 140], [255, 176, 200], [255, 192, 120], [255, 214, 10], [155, 226, 138], [140, 226, 216], [156, 208, 255], [208, 184, 255]];
-/// For text and lines: black, white, red, orange, yellow, green, blue and purple.
-pub(super) const STRONG: Palette =
-    [[26, 26, 26], [255, 255, 255], [211, 48, 47], [232, 116, 20], [240, 190, 0], [46, 125, 79], [31, 95, 191], [122, 63, 160]];
 /// How close the mouse has to be to a handle, and how far the one for turning is from the frame, in window pixels.
 const REACH: f32 = 9.0;
 pub(super) const KNOB: f32 = 24.0;
@@ -358,21 +353,6 @@ impl Slot {
 const SLOT: f32 = 32.0;
 const BETWEEN: f32 = 11.0;
 
-/// The colour that a tool uses, and how opaque it is.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub(super) struct Paint {
-    color: Rgb,
-    opacity: f32,
-    /// The last one that is not among the ready-made ones, which are always opaque. It stays while one of those is used.
-    custom: Option<(Rgb, f32)>,
-}
-
-impl Paint {
-    fn new(color: Rgb) -> Paint {
-        Paint { color, opacity: 1.0, custom: None }
-    }
-}
-
 /// Whether a colour is not one of those that are always there.
 pub(super) fn is_custom(all: &Palette, c: Rgb, opacity: f32) -> bool {
     opacity < 0.995 || !all.contains(&c)
@@ -406,33 +386,15 @@ pub(super) struct Markup {
     /// Whether the tools are shown.
     pub(super) open: bool,
     pub(super) tool: Option<Tool>,
-    /// What each tool makes things with.
-    paints: [Paint; 7],
+    /// What the tools make things with.
+    pub(super) options: ToolOptions,
+    /// The one in the settings when this was last compared with it.
+    options_seen: ToolOptions,
     pub(super) picker: Option<super::color::Picker>,
     /// The next press takes a colour from the page: for what is chosen, or for the tool.
     pub(super) dropper: Option<bool>,
     /// The symbol of a comment, with its colour and size.
     symbol: Option<(Rgb, u32, Arc<RenderImage>)>,
-    text_size: f32,
-    face: Face,
-    pen: f32,
-    marker: f32,
-    /// Whether the highlighter draws freely also where there is text.
-    freehand: bool,
-    eraser: f32,
-    /// For figures: the last one, its line and corners, and what is inside.
-    figure: Figure,
-    edge: f32,
-    /// The last thickness that was not none.
-    last_edge: f32,
-    round: f32,
-    dash: Dash,
-    /// Of an arrow.
-    ends: [End; 2],
-    inside: Option<Rgb>,
-    inside_opacity: f32,
-    /// As in `Paint`.
-    inside_custom: Option<(Rgb, f32)>,
     /// The colours are for the inside of a figure rather than its line.
     for_inside: bool,
     /// Page and id.
@@ -484,25 +446,11 @@ impl Markup {
         Markup {
             open: Settings::of(cx).tools == crate::settings::Tools::Shown,
             tool: None,
-            paints: std::array::from_fn(|i| Paint::new(if matches!(i, 0 | 3) { LIGHT[3] } else { STRONG[2] })),
+            options: Settings::of(cx).tool_options.clone(),
+            options_seen: Settings::of(cx).tool_options.clone(),
             picker: None,
             dropper: None,
             symbol: None,
-            text_size: 12.0,
-            face: Face::default(),
-            pen: 2.0,
-            marker: 14.0,
-            freehand: false,
-            eraser: 12.0,
-            figure: Figure::Box,
-            edge: 2.0,
-            last_edge: 2.0,
-            round: 0.0,
-            dash: Dash::Solid,
-            ends: [End::None, End::Arrow],
-            inside: None,
-            inside_opacity: 1.0,
-            inside_custom: None,
             list: None,
             over_list: false,
             for_inside: false,
@@ -607,11 +555,11 @@ impl Markup {
 
     /// Each tool has its own.
     fn paint(&self, tool: Tool) -> Paint {
-        self.paints[Self::paint_of(tool)]
+        self.options.paints[Self::paint_of(tool)]
     }
 
     fn paint_mut(&mut self, tool: Tool) -> &mut Paint {
-        &mut self.paints[Self::paint_of(tool)]
+        &mut self.options.paints[Self::paint_of(tool)]
     }
 
     fn paint_of(tool: Tool) -> usize {
@@ -689,6 +637,24 @@ fn noun(kind: Kind) -> &'static str {
 }
 
 impl Viewer {
+    /// Keeps what the tools use in the settings, or takes over what another document changed there. Called before each frame.
+    pub(super) fn share_options(&mut self, cx: &mut Context<Self>) {
+        let stored = &Settings::of(cx).tool_options;
+        let options = &self.markup.options;
+        if *stored != self.markup.options_seen {
+            let stored = stored.clone();
+            self.markup.options = stored.clone();
+            self.markup.options_seen = stored;
+        } else if options != stored && !self.is_dragging_color() {
+            let (options, this) = (options.clone(), cx.weak_entity());
+            cx.defer(move |cx| {
+                if let Err(e) = Settings::change(cx, |s| s.tool_options = options) {
+                    let _ = this.update(cx, |this, cx| this.say(e, cx));
+                }
+            });
+        }
+    }
+
     pub(super) fn reset_markup(&mut self, cx: &mut Context<Self>) {
         self.forget_kept();
         self.drop_float();
@@ -1252,7 +1218,7 @@ impl Viewer {
     fn start_draft(&mut self, page: usize, old: Option<Annotation>, now: Annotation, window: &mut Window, cx: &mut Context<Self>) {
         let editing = old.as_ref().map_or(Editing::NewText(page), |a| Editing::Text(page, a.id));
         let (size, color, opacity, text, faces) = (now.text_size, now.color, now.opacity, now.text.clone(), now.faces.clone());
-        let next_face = old.is_none().then_some(self.markup.face);
+        let next_face = old.is_none().then_some(self.markup.options.face);
         let grows = now.grows;
         self.markup.draft = Some(Draft { page, old, place: None, grows, size, color, opacity, text: text.clone(), faces, next_face, known: None, steps: Steps::default(), selected: 0..0, blank: false, now, version: None, rows: vec![] });
         self.start_editing(editing, text, window, cx);
@@ -1523,7 +1489,7 @@ impl Viewer {
     fn erase(&mut self, page: usize, path: &[Spot], cx: &mut Context<Self>) {
         cx.notify();
         let Some(document) = &self.document else { return };
-        match document.erase(page, path, self.markup.eraser / 2.0) {
+        match document.erase(page, path, self.markup.options.eraser / 2.0) {
             Ok(Some(new)) => {
                 // It would show what goes now.
                 self.forget_kept();
@@ -1652,7 +1618,7 @@ impl Viewer {
 
     /// Adds a text box with text from the clipboard.
     fn paste_text(&mut self, text: String, cx: &mut Context<Self>) {
-        let (size, color) = (self.markup.text_size, self.markup.paint(Tool::Text).color);
+        let (size, color) = (self.markup.options.text_size, self.markup.paint(Tool::Text).color);
         let long = text.lines().map(|l| l.chars().count()).max().unwrap_or(0) > 60;
         let (page, (x, y), fit) = self.spot_for(if long { 360.0 } else { 120.0 }, size * 2.0);
         let half = if long { 180.0 } else { 60.0 } * fit;
@@ -1886,7 +1852,7 @@ impl Viewer {
             Some(Tool::Mark(Mark::Highlight)) if inside && self.marks_freely(page) => {
                 self.markup.chosen = None;
                 let paint = self.markup.paint(Tool::Mark(Mark::Highlight));
-                let look = Ink { width: self.markup.marker, color: paint.color, opacity: paint.opacity, marker: true };
+                let look = Ink { width: self.markup.options.marker, color: paint.color, opacity: paint.opacity, marker: true };
                 self.markup.strokes = Some(Strokes { page, lines: vec![vec![(x, y)]], undone: vec![], changes: 0, look });
                 self.markup.action = Some(Action::Draw);
                 self.drag = Some(Drag::Markup);
@@ -1964,7 +1930,7 @@ impl Viewer {
             }
             Some(Tool::Draw) if inside => {
                 let paint = self.markup.paint(Tool::Draw);
-                let look = Ink { width: self.markup.pen, color: paint.color, opacity: paint.opacity, marker: false };
+                let look = Ink { width: self.markup.options.pen, color: paint.color, opacity: paint.opacity, marker: false };
                 let strokes = self.markup.strokes.get_or_insert_with(|| Strokes { page, lines: vec![], undone: vec![], changes: 0, look });
                 strokes.lines.push(vec![(x, y)]);
                 strokes.undone.clear();
@@ -2306,7 +2272,7 @@ impl Viewer {
                 let grows = dragged * self.zoom <= 20.0;
                 let left = if grows { from.0.min(w - 30.0) } else { from.0.min(x) }.max(0.0);
                 let width = if grows { 30.0 } else { dragged.min(w - left).max(30.0) };
-                let height = 2.0 * PADDING + self.markup.text_size * LINE;
+                let height = 2.0 * PADDING + self.markup.options.text_size * LINE;
                 let top = (if dragged * self.zoom > 20.0 { from.1.min(y) } else { from.1 - height / 2.0 }).clamp(0.0, (h - height).max(0.0));
                 let shape = Shape::new([left, top, left + width, top + height]);
                 let now = Annotation {
@@ -2319,7 +2285,7 @@ impl Viewer {
                     text: String::new(),
                     author: String::new(),
                     color: self.markup.paint(Tool::Text).color,
-                    text_size: self.markup.text_size,
+                    text_size: self.markup.options.text_size,
                     grows,
                     faces: vec![],
                     width: 0.0,
@@ -2337,7 +2303,7 @@ impl Viewer {
                 self.start_draft(page, None, now, window, cx);
             }
             Some(Action::Figure(page, from, figure)) => {
-                let (width, color, fill, round) = (self.markup.edge, self.markup.paint(Tool::Figure(figure)).color, self.markup.inside, self.markup.round);
+                let (width, color, fill, round) = (self.markup.options.edge, self.markup.paint(Tool::Figure(figure)).color, self.markup.options.fill(), self.markup.options.round);
                 let rect = self.dragged_rect(page, from, window.modifiers().shift);
                 let small = (rect[2] - rect[0]).max(rect[3] - rect[1]) * self.zoom < 5.0;
                 let (w, h) = self.sizes[page];
@@ -2350,8 +2316,8 @@ impl Viewer {
                 } else {
                     figure.between(from, self.dragged_end(page, from, window.modifiers().shift), width)
                 };
-                let ends = if figure == Figure::Arrow { self.markup.ends } else { [End::None; 2] };
-                let new = New::Figure { figure, shape, width, color, fill, fill_opacity: self.markup.inside_opacity, round, dash: self.markup.dash, ends };
+                let ends = if figure == Figure::Arrow { self.markup.options.ends } else { [End::None; 2] };
+                let new = New::Figure { figure, shape, width, color, fill, fill_opacity: self.markup.options.inside.opacity, round, dash: self.markup.options.dash, ends };
                 self.markup.chosen = self.add(page, new, self.markup.paint(Tool::Figure(figure)).opacity, cx).map(|id| (page, id));
             }
             // One more click on a text box, without moving it.
@@ -2453,7 +2419,7 @@ impl Viewer {
 
     /// Whether the highlighter draws rather than marking text. On a page without text, such as a scan, there is nothing else that it could do.
     fn marks_freely(&self, page: usize) -> bool {
-        self.markup.freehand || self.texts.get(&page).is_some_and(|t| t.slice(0..t.len()).trim().is_empty())
+        self.markup.options.freehand || self.texts.get(&page).is_some_and(|t| t.slice(0..t.len()).trim().is_empty())
     }
 
     pub(super) fn markup_cursor(&mut self) -> Option<CursorStyle> {
@@ -2573,13 +2539,13 @@ impl Viewer {
         {
             let rect = self.dragged_rect(page, from, self.markup.shift);
             let end = self.dragged_end(page, from, self.markup.shift);
-            let points = if figure.is_line() { vec![from, end] } else { outline(figure, rect, self.markup.round) };
+            let points = if figure.is_line() { vec![from, end] } else { outline(figure, rect, self.markup.options.round) };
             let outline: Vec<Spot> = points.into_iter().map(|p| (p.0 * zoom, p.1 * zoom)).collect();
             let ink = color(self.markup.paint(Tool::Figure(figure)).color).opacity(self.markup.paint(Tool::Figure(figure)).opacity);
-            out.push(lines(move |at| vec![outline.iter().map(|p| at(*p)).collect()], self.markup.edge.max(0.5) * zoom, ink));
+            out.push(lines(move |at| vec![outline.iter().map(|p| at(*p)).collect()], self.markup.options.edge.max(0.5) * zoom, ink));
         }
         if self.is_erasing() && self.point_on_page(self.mouse).0 == page {
-            let ((x, y), (w, h), side) = (self.mouse_on(page), self.sizes[page], self.markup.eraser * zoom);
+            let ((x, y), (w, h), side) = (self.mouse_on(page), self.sizes[page], self.markup.options.eraser * zoom);
             if (0.0..=w).contains(&x) && (0.0..=h).contains(&y) {
                 let ring = div().absolute().left(px(x * zoom - side / 2.0)).top(px(y * zoom - side / 2.0)).size(px(side)).rounded_full();
                 out.push(ring.border_1().border_color(black().opacity(0.6)).bg(white().opacity(0.5)).into_any_element());
@@ -2816,16 +2782,29 @@ impl Viewer {
     /// The custom colour of what a bar is about.
     pub(super) fn custom_now(&mut self, chosen: bool) -> Option<(Rgb, f32)> {
         if self.colors_inside(chosen) {
-            return self.markup.inside_custom;
+            return self.markup.options.inside.custom;
         }
         let tool = self.painting(chosen);
         self.markup.paint(tool).custom
     }
 
-    /// The tool gets the colour for what it makes next.
-    fn remember_paint(&mut self, tool: Tool, c: Rgb, opacity: f32) {
+    /// Whether a change is also for what is made next: with the tool that makes such things, but not when something is only chosen.
+    fn keeps(&mut self, chosen: bool) -> bool {
+        let tool = self.markup.tool;
+        let is_new = self.markup.draft.as_ref().is_some_and(|d| d.old.is_none());
+        let fits = |a: &Annotation, markup: &Markup| {
+            let made_by = markup.tool_for(a.kind);
+            tool.is_some_and(|t| std::mem::discriminant(&t) == std::mem::discriminant(&made_by) && Markup::paint_of(t) == Markup::paint_of(made_by))
+        };
+        !chosen || is_new || self.chosen().is_some_and(|(_, a)| fits(&a, &self.markup))
+    }
+
+    /// The tool gets the colour for what it makes next, if `keeps`. A custom one is there to be used again in any case.
+    fn remember_paint(&mut self, tool: Tool, keeps: bool, c: Rgb, opacity: f32) {
         let paint = self.markup.paint_mut(tool);
-        (paint.color, paint.opacity) = (c, opacity);
+        if keeps {
+            (paint.color, paint.opacity) = (c, opacity);
+        }
         if is_custom(&Markup::palette(tool), c, opacity) {
             paint.custom = Some((c, opacity));
         }
@@ -2845,11 +2824,16 @@ impl Viewer {
     /// Fills a figure with a colour that is as opaque as that says, or takes its filling away.
     fn set_inside(&mut self, chosen: bool, c: Option<(Rgb, f32)>, trying: bool, cx: &mut Context<Self>) {
         cx.notify();
-        self.markup.inside = c.map(|c| c.0);
+        let keeps = self.keeps(chosen);
+        if keeps {
+            self.markup.options.filled = c.is_some();
+        }
         if let Some((c, opacity)) = c {
-            self.markup.inside_opacity = opacity;
+            if keeps {
+                (self.markup.options.inside.color, self.markup.options.inside.opacity) = (c, opacity);
+            }
             if is_custom(&STRONG, c, opacity) {
-                self.markup.inside_custom = Some((c, opacity));
+                self.markup.options.inside.custom = Some((c, opacity));
             }
         }
         let Some((page, a)) = self.chosen().filter(|_| chosen) else { return };
@@ -2867,7 +2851,7 @@ impl Viewer {
         cx.notify();
         if chosen && self.color_text(c, cx) {
             if !trying {
-                self.remember_paint(Tool::Text, c, 1.0);
+                self.remember_paint(Tool::Text, false, c, 1.0);
             }
             return;
         }
@@ -2881,11 +2865,12 @@ impl Viewer {
             // What is already drawn keeps its colour.
             self.finish_strokes(cx);
             let tool = self.painting(false);
-            if matches!(tool, Tool::Figure(_)) && self.markup.edge == 0.0 {
-                self.markup.edge = self.markup.last_edge;
+            if matches!(tool, Tool::Figure(_)) && self.markup.options.edge == 0.0 {
+                self.markup.options.edge = self.markup.options.last_edge;
             }
-            return self.remember_paint(tool, c, opacity);
+            return self.remember_paint(tool, true, c, opacity);
         }
+        let keeps = self.keeps(chosen);
         if let Some(draft) = &mut self.markup.draft {
             let selection = self.markup.field.read(cx).selection();
             let part = if selection.is_empty() { 0..draft.text.len() } else { selection.clone() };
@@ -2895,18 +2880,17 @@ impl Viewer {
             if own.is_none() {
                 (draft.color, draft.opacity) = (c, opacity);
                 draft.next_face = draft.next_face.map(|f| Face { color: None, ..f });
-                self.remember_paint(Tool::Text, c, opacity);
+                self.remember_paint(Tool::Text, keeps, c, opacity);
             }
             return self.redraft(cx);
         }
         let Some((page, a)) = self.chosen() else { return };
-        // The next one gets it too.
-        self.remember_paint(self.markup.tool_for(a.kind), c, opacity);
+        self.remember_paint(self.markup.tool_for(a.kind), keeps, c, opacity);
         // A colour for an outline that is not there brings it back.
         let gone = matches!(a.kind, Kind::Figure(_)) && a.width == 0.0;
-        let edge = self.markup.last_edge;
-        if gone {
-            self.markup.edge = edge;
+        let edge = self.markup.options.last_edge;
+        if gone && keeps {
+            self.markup.options.edge = edge;
         }
         let faded = |new: Result<Document, pdfrond::Error>| {
             let new = if gone { new?.change_annotation(page, a.id, Change::Width(edge)) } else { new };
@@ -2946,7 +2930,7 @@ impl Viewer {
             return self.group_opacity();
         }
         if self.colors_inside(chosen) {
-            return if chosen { self.chosen().map_or(1.0, |(_, a)| a.fill_opacity) } else { self.markup.inside_opacity };
+            return if chosen { self.chosen().map_or(1.0, |(_, a)| a.fill_opacity) } else { self.markup.options.inside.opacity };
         }
         if chosen {
             return self.chosen().map_or(1.0, |(_, a)| a.opacity);
@@ -2961,7 +2945,7 @@ impl Viewer {
             return self.group_color();
         }
         if self.colors_inside(chosen) {
-            let inside = if chosen { self.chosen().and_then(|(_, a)| a.fill) } else { self.markup.inside };
+            let inside = if chosen { self.chosen().and_then(|(_, a)| a.fill) } else { self.markup.options.fill() };
             return Some(inside.unwrap_or([255; 3]));
         }
         if chosen {
@@ -3043,21 +3027,23 @@ impl Viewer {
     /// The face that a bar shows: that of what is selected or chosen, or what is typed next.
     fn face_now(&mut self, chosen: bool, cx: &App) -> Face {
         if !chosen {
-            return self.markup.face;
+            return self.markup.options.face;
         }
         if let Some(draft) = &self.markup.draft {
             let selection = self.markup.field.read(cx).selection();
             let at = if selection.is_empty() { selection.start.saturating_sub(1) } else { selection.start };
             return draft.next_face.filter(|_| selection.is_empty()).unwrap_or(Face::at(&draft.faces, at));
         }
-        self.chosen().map_or(self.markup.face, |(_, a)| Face::at(&a.faces, 0))
+        self.chosen().map_or(self.markup.options.face, |(_, a)| Face::at(&a.faces, 0))
     }
 
     fn change_face(&mut self, chosen: bool, change: impl Fn(Face) -> Face, cx: &mut Context<Self>) {
         cx.notify();
         let now = self.face_now(chosen, cx);
-        // New text boxes get it too.
-        self.markup.face = change(now);
+        if self.keeps(chosen) {
+            // The colour is that of the tool.
+            self.markup.options.face = Face { color: None, ..change(now) };
+        }
         if !chosen {
             return;
         }
@@ -3143,7 +3129,7 @@ impl Viewer {
             let look = if now == which { Look::On } else { Look::Normal };
             icon_button(icon, tip, look, t).on_click(cx.listener(move |this, _, _, cx| {
                 this.finish_markup(cx);
-                this.markup.figure = which;
+                this.markup.options.figure = which;
                 this.markup.tool = Some(Tool::Figure(which));
                 cx.notify();
             }))
@@ -3169,7 +3155,9 @@ impl Viewer {
     }
 
     fn use_dash(&mut self, chosen: bool, dash: Dash, cx: &mut Context<Self>) {
-        self.markup.dash = dash;
+        if self.keeps(chosen) {
+            self.markup.options.dash = dash;
+        }
         if let Some((page, a)) = self.chosen().filter(|_| chosen) {
             self.change(page, a.id, Change::Dash(dash), cx);
         }
@@ -3177,15 +3165,15 @@ impl Viewer {
 
     fn use_ends(&mut self, chosen: bool, ends: [End; 2], cx: &mut Context<Self>) {
         let figure = Figure::with_ends(ends);
-        if figure == Figure::Arrow {
-            self.markup.ends = ends;
+        if figure == Figure::Arrow && self.keeps(chosen) {
+            self.markup.options.ends = ends;
         }
         if let Some((page, a)) = self.chosen().filter(|_| chosen) {
             return self.change(page, a.id, Change::Ends(ends), cx);
         }
         // A line with an end is an arrow, and the other way around.
         if let Some(Tool::Figure(_)) = self.markup.tool {
-            (self.markup.figure, self.markup.tool) = (figure, Some(Tool::Figure(figure)));
+            (self.markup.options.figure, self.markup.tool) = (figure, Some(Tool::Figure(figure)));
         }
     }
 
@@ -3205,14 +3193,14 @@ impl Viewer {
             (Measure::Field, _) => self.field_text_size(),
             (Measure::Text, Some((_, a))) => a.text_size,
             (Measure::Pen | Measure::Marker, Some((_, a))) => a.width,
-            (Measure::Marker, None) => self.markup.marker,
+            (Measure::Marker, None) => self.markup.options.marker,
             (Measure::Edge, Some((_, a))) => a.width,
             (Measure::Round, Some((_, a))) => a.round,
-            (Measure::Edge, None) => self.markup.edge,
-            (Measure::Round, None) => self.markup.round,
-            (Measure::Text, None) => self.markup.text_size,
-            (Measure::Pen, None) => self.markup.pen,
-            (Measure::Eraser, _) => self.markup.eraser,
+            (Measure::Edge, None) => self.markup.options.edge,
+            (Measure::Round, None) => self.markup.options.round,
+            (Measure::Text, None) => self.markup.options.text_size,
+            (Measure::Pen, None) => self.markup.options.pen,
+            (Measure::Eraser, _) => self.markup.options.eraser,
         }
     }
 
@@ -3227,19 +3215,21 @@ impl Viewer {
         if !chosen {
             self.finish_strokes(cx);
         }
+        let keeps = self.keeps(chosen);
         match what {
-            Measure::Text => self.markup.text_size = size,
-            Measure::Pen if !chosen => self.markup.pen = size,
-            Measure::Marker if !chosen => self.markup.marker = size,
-            Measure::Eraser => self.markup.eraser = size,
+            _ if !keeps => {}
+            Measure::Text => self.markup.options.text_size = size,
+            Measure::Pen => self.markup.options.pen = size,
+            Measure::Marker => self.markup.options.marker = size,
+            Measure::Eraser => self.markup.options.eraser = size,
             Measure::Edge => {
-                self.markup.edge = size;
+                self.markup.options.edge = size;
                 if size > 0.0 {
-                    self.markup.last_edge = size;
+                    self.markup.options.last_edge = size;
                 }
             }
-            Measure::Round => self.markup.round = size,
-            Measure::Pen | Measure::Marker | Measure::Field => {}
+            Measure::Round => self.markup.options.round = size,
+            Measure::Field => {}
         }
         if !chosen {
             return;
@@ -3525,11 +3515,11 @@ impl Viewer {
                     self.figure_rows(figure, chosen, (true, room), more.unwrap_or_else(div), t, cx)
                 } else {
                     let row = div().flex().flex_wrap().items_center().gap(px(2.0)).child(self.colors(all, Some(now), chosen, true, t, cx));
-                    let on = self.markup.freehand;
+                    let on = self.markup.options.freehand;
                     let freehand = (tool == Tool::Mark(Mark::Highlight)).then(|| {
                         let button = div().id("freehand").h(px(30.0)).px(px(8.0)).flex().items_center().rounded(px(6.0)).tooltip(tip("Draw freely, also over text".into()));
                         button.map(|d| if on { d.bg(t.pressed) } else { d.hover(|s| s.bg(t.hover)) }).child("Freehand").on_click(cx.listener(|this, _, _, cx| {
-                            this.markup.freehand = !this.markup.freehand;
+                            this.markup.options.freehand = !this.markup.options.freehand;
                             cx.notify();
                         }))
                     });
@@ -3589,7 +3579,7 @@ impl Viewer {
                 One("text", "Text box (T)", Tool::Text),
                 One("pen", "Draw", Tool::Draw),
                 One("eraser", "Erase", Tool::Erase),
-                One("shapes", "Shape", Tool::Figure(self.markup.figure)),
+                One("shapes", "Shape", Tool::Figure(self.markup.options.figure)),
             ],
             vec![
                 Panel("picture", "Image", Self::insert_picture),

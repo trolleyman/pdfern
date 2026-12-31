@@ -3584,6 +3584,7 @@ impl Render for Viewer {
                 f.take_focus(window, cx);
             });
         }
+        self.share_options(cx);
         self.update_float(window);
         self.update_text(cx);
         self.show_beside(cx);

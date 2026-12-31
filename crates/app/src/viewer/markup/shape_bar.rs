@@ -72,7 +72,7 @@ impl Viewer {
         if !inside {
             return self.size_now(Measure::Edge, chosen) > 0.0;
         }
-        if chosen { self.chosen().is_some_and(|(_, a)| a.fill.is_some()) } else { self.markup.inside.is_some() }
+        if chosen { self.chosen().is_some_and(|(_, a)| a.fill.is_some()) } else { self.markup.options.filled }
     }
 
     /// The thinnest that a line can be. Without an outline, a figure has to have a fill, or it could not be seen.
@@ -171,8 +171,8 @@ impl Viewer {
         if let Some((_, a)) = self.chosen().filter(|_| chosen) {
             return (a.dash, a.ends);
         }
-        let ends = if self.figure_now(false) == Some(Figure::Arrow) { self.markup.ends } else { [End::None; 2] };
-        (self.markup.dash, ends)
+        let ends = if self.figure_now(false) == Some(Figure::Arrow) { self.markup.options.ends } else { [End::None; 2] };
+        (self.markup.options.dash, ends)
     }
 
     fn line_panel(&mut self, chosen: bool, t: Theme, cx: &mut Context<Self>) -> Div {
