@@ -10,8 +10,7 @@ written but nobody has used it, and the crash on a Mac with a Touch Bar.
 
 ## From feedback
 
-The numbers are only names for them. What is left, in this order: 12 and 13 on Windows, 8, 10
-and 11. A release fits after 12 and 13.
+The numbers are only names for them. What is left, in this order: 12 and 13 on Windows, then 11. A release fits after 12 and 13.
 
 - [x] **1. Opacity of a fill.** The picker shows it, but `set_color` drops it. A shape has only one opacity now, so the fill needs one of its own, which
   is kept in the file and read back. That of the outline stays separate.
@@ -25,14 +24,15 @@ and 11. A release fits after 12 and 13.
   fonts that a box has are loaded. That is a tenth of the work. It could not be made to lag in a test here, so whoever found it slow should try again.
 - [x] **7. Eraser**: a click deletes the whole stroke, not the whole drawing, and dragging rubs out bit by bit. The stroke under the mouse is
   highlighted, so that one sees what a click takes.
-- [ ] **8. Signatures, stamps and images in the same kind of menu**: a list, level for the tools at the bottom and upright at the sides, with a `+` at
+- [x] **8. Signatures, stamps and images in the same kind of menu**: a list, level for the tools at the bottom and upright at the sides, with a `+` at
   the end to draw, make or open one. What is chosen follows the mouse, faintly, and a click places it. Images list the last ones by their
-  paths, without those that are gone. Pasted ones and the web version have no path, so they are not in it. With none, the button opens a file.
-- [x] **9. Options beside the tools when those are at the left or right**, not at the bottom. All in one panel without a list for the line style, as there
-  is room to show it. In a very narrow window, and for forms, links and redacting, they stay at the bottom.
-- [ ] **10. Cursors that say what a click does.** GPUI only has those of the system, so first small pictures beside the cursor: a chain for a new link,
-  the comment where it will be, a black box for redacting, a dropper with the colour below it, a "T" for a text box, and a dot as thick as
-  the pen or highlighter. Cursors of our own need changes to GPUI for each system, only if the pictures lag too much.
+  paths, without those that are gone. With none, the button opens a file.
+- [x] **9. Options beside the tools when those are at the left or right**: the same bar as at the bottom, from top to bottom and one button wide. The
+  fonts, the style of a line and its ends each have a button with a list, and shapes have a column for the fill and one for the outline. The colours of an outline are rings and those of a fill dots,
+  at the bottom too. In a very narrow window, and for forms, links and redacting, they stay at the bottom.
+- [x] **10. Cursors that say what a click does.** Small pictures beside the cursor, as GPUI only has those of the system: a chain for a new link, the
+  comment where it will be, a black box for redacting, a dropper with the colour below it, a "T" for a text box, and a dot as thick as the
+  pen or highlighter. Cursors of our own need changes to GPUI for each system, only if the pictures lag too much.
 - [ ] **11. Updates.** A small file on trolleyman.org says which version is the newest, and the download comes from GitHub.
   - Windows: "Restart to update" downloads the installer, checks it, and runs it with `/P /R /NS`: only a progress bar, then the app again,
     and no new shortcuts. It closes the app without asking, so unsaved changes come first.

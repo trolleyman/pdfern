@@ -1,10 +1,5 @@
-//! What a shape or drawing looks like: a row for its fill, one for its outline, and a button that shows the line and opens a panel for its dashes and ends.
+//! What a shape looks like: a row or column for its fill, one for its outline, and buttons with lists for its line and the ends of that.
 use super::*;
-
-/// How long the line in the button is.
-const SHOWN: f32 = 46.0;
-/// Thicker lines than this are not shown any thicker, as they would not fit.
-const THICKEST: f32 = 14.0;
 
 fn dash_look(dash: Dash) -> (&'static str, &'static str) {
     match dash {
@@ -25,42 +20,9 @@ fn end_look(end: End) -> (&'static str, &'static str) {
     }
 }
 
-/// The strokes of a level line from one place to another, `wide` thick, with its dashes and ends.
-fn strokes(from: Spot, to: Spot, wide: f32, dash: Dash, ends: [End; 2]) -> Vec<Vec<Spot>> {
-    let y = from.1;
-    // Round ends make each dash longer by the thickness.
-    let (on, off) = match dash {
-        Dash::Solid => (to.0 - from.0, 0.0),
-        Dash::Dashed => (2.0 * wide + 2.0, 2.0 * wide + 3.0),
-        Dash::Dotted => (0.0, 2.0 * wide + 1.5),
-    };
-    let mut out = vec![];
-    let mut x = from.0;
-    while x <= to.0 && out.len() < 100 {
-        out.push(vec![(x, y), ((x + on).min(to.0), y)]);
-        if off == 0.0 {
-            break;
-        }
-        x += on + off;
-    }
-    let size = 3.5 + wide;
-    for (end, at, way) in [(ends[0], from.0, 1.0), (ends[1], to.0, -1.0)] {
-        let p = |along: f32, across: f32| (at + along * way * size, y + across * size);
-        out.extend(match end {
-            End::None => None,
-            End::Arrow => Some(vec![p(0.0, 0.0), p(1.0, -0.6), p(1.0, 0.6), p(0.0, 0.0), p(0.8, 0.0)]),
-            End::Open => Some(vec![p(1.0, -0.7), p(0.0, 0.0), p(1.0, 0.7)]),
-            End::Circle => Some((0..=12).map(|i| (i as f32 / 12.0 * std::f32::consts::TAU).sin_cos()).map(|(s, c)| p(0.45 * c, 0.45 * s)).collect()),
-            End::Square => Some(vec![p(-0.4, -0.4), p(0.4, -0.4), p(0.4, 0.4), p(-0.4, 0.4), p(-0.4, -0.4)]),
-            End::Bar => Some(vec![p(0.0, -0.7), p(0.0, 0.7)]),
-        });
-    }
-    out
-}
-
 impl Viewer {
     /// The figure that a bar is about: the chosen one, or what the tool makes.
-    fn figure_now(&mut self, chosen: bool) -> Option<Figure> {
+    pub(super) fn figure_now(&mut self, chosen: bool) -> Option<Figure> {
         if chosen {
             return self.chosen().and_then(|(_, a)| if let Kind::Figure(f) = a.kind { Some(f) } else { None });
         }
@@ -84,7 +46,7 @@ impl Viewer {
     /// No fill, or no outline.
     fn none_choice(&mut self, inside: bool, chosen: bool, t: Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         let (is_none, needed) = (!self.has_part(inside, chosen), !self.has_part(!inside, chosen));
-        let strike = lines(|at| vec![vec![at((2.5, 11.5)), at((11.5, 2.5))]], 1.5, rgb(0xd3302f).into());
+        let strike = lines(|at| vec![vec![at((1.5, 8.5)), at((8.5, 1.5))]], 1.5, rgb(0xd3302f).into());
         let circle = div().size_full().rounded_full().bg(white()).border_1().border_color(t.line).relative().child(strike);
         let ring = if is_none { t.accent } else { gpui::transparent_black() };
         let none = div().id("no-color").flex_none().size(px(20.0)).ml(px(4.0)).rounded_full().border_2().border_color(ring).p(px(2.0)).child(circle);
@@ -104,87 +66,63 @@ impl Viewer {
     }
 
     /// The colours for the inside or for the outline of a figure.
-    fn part_colors(&mut self, inside: bool, chosen: bool, up: bool, t: Theme, cx: &mut Context<Self>) -> Div {
+    fn part_colors(&mut self, inside: bool, chosen: bool, opens: Opens, t: Theme, cx: &mut Context<Self>) -> Div {
         // What is asked about colours goes by this.
         let before = std::mem::replace(&mut self.markup.for_inside, inside);
         let has = self.has_part(inside, chosen);
         let now = self.color_now(chosen).filter(|_| has);
-        let colors = self.colors(STRONG, now, chosen, up, t, cx);
+        let colors = self.colors(STRONG, now, chosen, opens, t, cx);
         self.markup.for_inside = before;
         colors
     }
 
     /// Everything about how a figure looks. `tail` is what else can be done with it, which stays in its place at the end of the first row.
-    pub(super) fn figure_rows(&mut self, figure: Figure, chosen: bool, (up, room): (bool, f32), tail: Div, t: Theme, cx: &mut Context<Self>) -> Div {
+    pub(super) fn figure_rows(&mut self, figure: Figure, chosen: bool, (opens, room): (Opens, f32), tail: Div, t: Theme, cx: &mut Context<Self>) -> Div {
         let row = || div().w_full().flex().flex_wrap().items_center().gap(px(2.0));
-        let line = self.line_button(chosen, t, cx);
-        let thickness = self.size_control(Measure::Edge, chosen, (up, room), t, cx);
+        let line = self.line_buttons(chosen, opens, t, cx);
+        let thickness = self.size_control(Measure::Edge, chosen, (opens, room), t, cx);
         let line = div().flex().flex_none().items_center().gap(px(2.0)).child(line).child(thickness);
         if figure.is_line() {
-            let colors = self.part_colors(false, chosen, up, t, cx);
+            let colors = self.part_colors(false, chosen, opens, t, cx);
             return row().child(colors).child(between(t)).child(line).child(div().flex_1()).child(tail);
         }
-        let name = |name: &'static str| div().flex_none().w(px(58.0)).pl(px(6.0)).whitespace_nowrap().text_color(t.faint).child(name);
         let round = (figure == Figure::Box).then(|| {
-            let round = self.size_control(Measure::Round, chosen, (up, room), t, cx);
+            let round = self.size_control(Measure::Round, chosen, (opens, room), t, cx);
             div().flex().items_center().child(between(t)).child(div().px(px(5.0)).text_color(t.faint).child("Corners")).child(round)
         });
-        let (fill, no_fill) = (self.part_colors(true, chosen, up, t, cx), self.none_choice(true, chosen, t, cx));
-        let (outline, no_outline) = (self.part_colors(false, chosen, up, t, cx), self.none_choice(false, chosen, t, cx));
-        // With ids, as both rows have the same colours.
-        let first = row().id("fill-row").child(name("Fill")).child(no_fill).child(fill).children(round).child(div().flex_1()).child(tail);
-        let second = row().id("outline-row").child(name("Outline")).child(no_outline).child(outline).child(between(t)).child(line);
+        let (fill, no_fill) = (self.part_colors(true, chosen, opens, t, cx), self.none_choice(true, chosen, t, cx));
+        let (outline, no_outline) = (self.part_colors(false, chosen, opens, t, cx), self.none_choice(false, chosen, t, cx));
+        // Dots for the fill, and rings for the outline. With ids, as both rows have the same colours.
+        let first = row().id("fill-row").child(no_fill).child(fill).children(round).child(div().flex_1()).child(tail);
+        let second = row().id("outline-row").child(no_outline).child(outline).child(between(t)).child(line);
         div().w_full().flex().flex_col().gap(px(2.0)).child(first).child(second)
     }
 
-    /// The same upright, for beside the tools, with everything about the line as there is room for it.
-    pub(super) fn figure_column(&mut self, figure: Figure, chosen: bool, room: f32, t: Theme, cx: &mut Context<Self>) -> Div {
-        let column = || div().w_full().flex().flex_col().gap(px(4.0));
-        let head = |name: &'static str| div().w_full().h(px(22.0)).pl(px(6.0)).pr(px(4.0)).flex().items_center().justify_between().text_color(t.faint).child(name);
-        let thickness = self.size_control(Measure::Edge, chosen, (true, room), t, cx);
-        let styles = self.line_choices(chosen, true, t, cx);
-        let outline = self.part_colors(false, chosen, true, t, cx).flex_wrap();
+    /// The same upright, for beside the tools: the fill with the corners, and beside that the outline with its line. Both end level.
+    pub(super) fn figure_columns(&mut self, figure: Figure, chosen: bool, (opens, room): (Opens, f32), t: Theme, cx: &mut Context<Self>) -> Div {
+        // All of one width, so that what is below each other lines up.
+        let column = || div().min_w(px(34.0)).flex().flex_col().items_center().gap(px(2.0));
+        let thickness = self.size_control(Measure::Edge, chosen, (opens, room), t, cx);
+        let outline = self.part_colors(false, chosen, opens, t, cx);
+        let line = self.line_buttons(chosen, opens, t, cx);
+        let line = column().child(line).child(thickness);
         if figure.is_line() {
-            return column().child(outline).child(thickness).child(styles);
+            return column().child(outline).child(across(t)).child(line);
         }
+        let (fill, no_fill) = (self.part_colors(true, chosen, opens, t, cx), self.none_choice(true, chosen, t, cx).ml_0());
+        let no_outline = self.none_choice(false, chosen, t, cx).ml_0();
+        // With ids, as both have the same colours.
+        let first = column().id("fill-column").pt(px(4.0)).child(no_fill).child(fill);
+        let second = column().id("outline-column").pt(px(4.0)).child(no_outline).child(outline);
+        let two = || div().flex().justify_center().gap(px(4.0));
         let round = (figure == Figure::Box).then(|| {
-            let round = self.size_control(Measure::Round, chosen, (true, room), t, cx);
-            div().w_full().child(head("Corners")).child(round)
+            let round = self.size_control(Measure::Round, chosen, (opens, room), t, cx);
+            let icon = svg().path("corner").size(px(18.0)).text_color(t.faint);
+            // As high as the button for the line.
+            let icon = div().id("corners").size(px(30.0)).flex().items_center().justify_center().child(icon).tooltip(crate::style::tip("Corners".into()));
+            column().child(icon).child(round)
         });
-        let (fill, no_fill) = (self.part_colors(true, chosen, true, t, cx).flex_wrap(), self.none_choice(true, chosen, t, cx));
-        let no_outline = self.none_choice(false, chosen, t, cx);
-        let first = column().id("fill-part").child(head("Fill").child(no_fill)).child(fill);
-        let second = column().id("outline-part").child(head("Outline").child(no_outline)).child(outline).child(thickness);
-        column().child(first).child(second).child(styles).children(round)
-    }
-
-    /// Shows the line of a figure as it is, and opens the panel for its style. The wheel over it makes it thicker or thinner.
-    fn line_button(&mut self, chosen: bool, t: Theme, cx: &mut Context<Self>) -> Div {
-        let open = self.markup.list == Some(List::Line);
-        let now = self.size_now(Measure::Edge, chosen);
-        let (dash, ends) = self.line_look(chosen);
-        let ink = self.line_ink(chosen);
-        let wide = (now * self.zoom).clamp(0.75, THICKEST);
-        let shown = lines(move |at| strokes((7.0, 10.0), (SHOWN - 7.0, 10.0), wide, dash, ends).iter().map(|l| l.iter().map(|p| at(*p)).collect()).collect(), wide, ink);
-        let button = div()
-            .id("line-button")
-            .h(px(30.0))
-            .px(px(3.0))
-            .flex()
-            .items_center()
-            .rounded(px(6.0))
-            .map(|d| if open { d.bg(t.pressed) } else { d.hover(|s| s.bg(t.hover)).tooltip(crate::style::tip("Line style".into())) })
-            .child(div().relative().flex_none().overflow_hidden().w(px(SHOWN)).h(px(20.0)).map(|d| if now > 0.0 { d.child(shown) } else { d.text_center().text_color(t.faint).child("None") }))
-            .child(svg().path("down").size(px(12.0)).flex_none().text_color(t.faint))
-            .on_hover(cx.listener(|this, over: &bool, _, _| this.markup.over_list = *over))
-            .on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| this.wheel_size(Measure::Edge, chosen, e, cx)))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.close_picker(cx);
-                this.close_sizes(window, cx);
-                this.markup.list = (this.markup.list != Some(List::Line)).then_some(List::Line);
-            }));
-        let panel = open.then(|| self.line_panel(chosen, t, cx));
-        div().relative().flex_none().child(button).children(panel)
+        column().child(two().child(first).child(second)).child(across(t)).child(two().children(round).child(line))
     }
 
     /// The dashes and ends of what a bar is about.
@@ -196,84 +134,82 @@ impl Viewer {
         (self.markup.options.dash, ends)
     }
 
-    /// The dashes and ends to choose from. Upright, their names are above them.
-    fn line_choices(&mut self, chosen: bool, upright: bool, t: Theme, cx: &mut Context<Self>) -> Div {
+    /// What an arrow starts with, its line and what it ends with, in this order. Other shapes only have a line. Each has a list to choose from.
+    fn line_buttons(&mut self, chosen: bool, opens: Opens, t: Theme, cx: &mut Context<Self>) -> Div {
         let (dash, ends) = self.line_look(chosen);
         // A plain line has no ends to choose, or it would be an arrow.
         let has_ends = self.figure_now(chosen) == Some(Figure::Arrow);
-        let picture = |path: &'static str, back: bool| {
-            let picture = svg().path(path).size(px(20.0)).flex_none().text_color(t.text);
-            if back { picture.with_transformation(Transformation::rotate(percentage(0.5))) } else { picture }
-        };
-        let choice = |id: (&'static str, usize), path: &'static str, tip: &'static str, back: bool, on: bool| {
-            let one = div().id(id).size(px(28.0)).flex().items_center().justify_center().rounded(px(6.0)).tooltip(crate::style::tip(tip.into()));
-            one.map(|d| if on { d.bg(t.pressed) } else { d.hover(|s| s.bg(t.hover)) }).child(picture(path, back))
-        };
-        let part = |name: &'static str| {
-            let name = div().flex_none().w(if upright { relative(1.0) } else { px(40.0).into() }).pl(px(6.0)).text_color(t.faint).child(name);
-            div().flex().when(upright, |d| d.flex_wrap()).items_center().when(!upright, |d| d.gap(px(2.0))).child(name)
-        };
-        let dashes = part("Style").children(Dash::ALL.into_iter().enumerate().map(|(i, d)| {
-            let (path, name) = dash_look(d);
-            choice(("line-dash", i), path, name, false, d == dash).on_click(cx.listener(move |this, _, _, cx| this.use_dash(chosen, d, cx)))
-        }));
-        let ends = has_ends.then(|| {
-            let row = |which: usize| {
-                part(["Start", "End"][which]).children(End::ALL.into_iter().enumerate().map(|(i, end)| {
-                    let ((path, name), mut new) = (end_look(end), ends);
-                    new[which] = end;
-                    choice((["line-start", "line-end"][which], i), path, name, which == 0, end == ends[which])
-                        .on_click(cx.listener(move |this, _, _, cx| this.use_ends(chosen, new, cx)))
-                }))
-            };
-            div().flex().flex_col().child(row(0)).child(row(1))
-        });
-        div().flex().flex_col().child(dashes).children(ends)
-    }
-
-    fn line_panel(&mut self, chosen: bool, t: Theme, cx: &mut Context<Self>) -> Div {
-        let choices = self.line_choices(chosen, false, t, cx);
-        let panel = div()
-            .p(px(6.0))
-            .flex()
-            .flex_col()
-            .rounded(px(8.0))
-            .bg(t.panel)
-            .border_1()
-            .border_color(t.line)
-            .shadow_lg()
-            .occlude()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                // A click on the button closes it too, by itself.
-                if !this.markup.over_list {
-                    this.markup.list = None;
-                    cx.notify();
-                }
-            }))
-            .child(choices);
-        // Where there is room, above the button or below it.
-        let place = anchored().anchor(Anchor::BottomLeft).snap_to_window_with_margin(px(8.0)).child(panel);
-        div().absolute().left(px(-8.0)).top(px(-4.0)).child(deferred(place))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Dash, End, strokes};
-
-    #[test]
-    fn lines_stay_within_their_place() {
-        for dash in Dash::ALL {
-            for wide in [0.75, 3.0, 14.0] {
-                let all = strokes((5.0, 10.0), (40.0, 10.0), wide, dash, [End::None; 2]);
-                assert!(!all.is_empty() && all.iter().flatten().all(|p| (5.0..=40.0).contains(&p.0) && p.1 == 10.0), "{dash:?} {wide}");
-            }
+        let (path, name) = dash_look(dash);
+        let middle = self.line_button(LinePart::Middle, (path, name), chosen, opens, t, cx);
+        let row = div().flex().when(opens.is_upright(), |d| d.flex_col()).items_center().gap(px(2.0));
+        if !has_ends {
+            return row.child(middle);
         }
-        assert_eq!(strokes((5.0, 10.0), (40.0, 10.0), 2.0, Dash::Solid, [End::None; 2]), [[(5.0, 10.0), (40.0, 10.0)]]);
-        // The tip of an arrow is where the line ends.
-        let arrow = strokes((5.0, 10.0), (40.0, 10.0), 2.0, Dash::Solid, [End::None, End::Arrow]);
-        assert_eq!((arrow.len(), arrow[1][0]), (2, (40.0, 10.0)));
-        assert!(arrow[1].iter().all(|p| p.0 <= 40.0));
+        let first = self.line_button(LinePart::Start, end_look(ends[0]), chosen, opens, t, cx);
+        let last = self.line_button(LinePart::End, end_look(ends[1]), chosen, opens, t, cx);
+        row.child(first).child(middle).child(last)
+    }
+
+    fn line_button(&mut self, part: LinePart, (path, name): (&'static str, &'static str), chosen: bool, opens: Opens, t: Theme, cx: &mut Context<Self>) -> Div {
+        // The pictures of ends are of the right one.
+        let picture = move |path: &'static str| {
+            let picture = svg().path(path).size(px(20.0)).flex_none().text_color(t.text);
+            if part == LinePart::Start { picture.with_transformation(Transformation::rotate(percentage(0.5))) } else { picture }
+        };
+        let open = self.markup.list == Some(List::Line(part));
+        let id = ["line-start", "line-middle", "line-end"][part as usize];
+        let hint = format!("{}: {}", ["Start", "Line", "End"][part as usize], name.to_lowercase());
+        let button = div()
+            .id(id)
+            .h(px(30.0))
+            .px(px(5.0))
+            .flex()
+            .flex_none()
+            .items_center()
+            .rounded(px(6.0))
+            .map(|d| if open { d.bg(t.pressed) } else { d.hover(|s| s.bg(t.hover)).tooltip(crate::style::tip(hint)) })
+            .child(picture(path))
+            // Upright, it is as wide as the other buttons.
+            .when(!opens.is_upright(), |d| d.child(svg().path("down").size(px(10.0)).flex_none().text_color(t.faint)))
+            .on_hover(cx.listener(|this, over: &bool, _, _| this.markup.over_list = *over))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.close_picker(cx);
+                this.close_sizes(window, cx);
+                let other = this.markup.list != Some(List::Line(part));
+                this.markup.list = other.then_some(List::Line(part));
+                cx.notify();
+            }));
+        let list = open.then(|| {
+            let (dash, ends) = self.line_look(chosen);
+            let row = |i: usize, (path, name): (&'static str, &'static str), on: bool| {
+                let row = div().id(("line-choice", i)).h(px(28.0)).px_2().flex().items_center().gap_2().rounded(px(5.0));
+                row.map(|d| if on { d.bg(t.pressed) } else { d.hover(|s| s.bg(t.hover)) }).child(picture(path)).child(div().whitespace_nowrap().child(name))
+            };
+            let rows: Vec<_> = if part == LinePart::Middle {
+                Dash::ALL.into_iter().enumerate().map(|(i, d)| row(i, dash_look(d), d == dash).on_click(cx.listener(move |this, _, _, cx| {
+                    this.markup.list = None;
+                    this.use_dash(chosen, d, cx);
+                    cx.notify();
+                }))).collect()
+            } else {
+                let which = (part == LinePart::End) as usize;
+                End::ALL.into_iter().enumerate().map(|(i, end)| {
+                    let mut new = ends;
+                    new[which] = end;
+                    row(i, end_look(end), end == ends[which]).on_click(cx.listener(move |this, _, _, cx| {
+                        this.markup.list = None;
+                        this.use_ends(chosen, new, cx);
+                        cx.notify();
+                    }))
+                }).collect()
+            };
+            let panel = self.list_panel_of(t, cx).children(rows);
+            match opens {
+                Opens::Left | Opens::Right => opens.beside(6.0, panel),
+                Opens::Up => div().absolute().left_0().bottom(px(34.0)).child(deferred(panel)),
+                Opens::Down => div().absolute().left_0().top(px(34.0)).child(deferred(panel)),
+            }
+        });
+        div().relative().flex_none().child(button).children(list)
     }
 }

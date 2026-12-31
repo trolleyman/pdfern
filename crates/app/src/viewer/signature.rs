@@ -1,6 +1,7 @@
 //! Signatures to put on pages, drawn or from a picture. They are kept for the next time.
 use super::markup::{Spot, lines};
 use super::*;
+use super::shelf::{Thing, around};
 use crate::settings::signatures as store;
 use pdfrond::{New, Rgb};
 use std::cell::Cell;
@@ -31,13 +32,10 @@ pub(super) enum Signature {
 }
 
 pub(super) struct Signing {
-    saved: Vec<Signature>,
-    /// One that is being made. Otherwise the saved ones show.
-    new: Option<Signature>,
-    /// Whether the new one comes from a picture.
+    /// The one that is being made.
+    new: Signature,
+    /// Whether it comes from a picture.
     by_picture: bool,
-    /// Which one is asked about before it is removed.
-    removing: Option<usize>,
     /// Whether the mouse is drawing.
     drawing: bool,
     /// Where the pad is in the window.
@@ -95,12 +93,48 @@ impl Signature {
                 lines(move |at| strokes.iter().map(|s| s.iter().map(|p| at(*p)).collect()).collect(), (PEN * k).max(1.0), markup::color(INK))
             }
             Signature::Picture(png, image) => {
-                // Its size is at the start of the file.
-                let side = |at: usize| png.get(at..at + 4).map_or(1.0, |b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]).max(1) as f32);
-                let (pw, ph) = (side(16), side(20));
+                let (pw, ph) = picture_size(png);
                 let k = (w / pw).min(h / ph);
                 let picture = img(image.clone()).flex_none().w(px(pw * k)).h(px(ph * k));
                 div().size_full().flex().items_center().justify_center().child(picture).into_any_element()
+            }
+        }
+    }
+
+    /// The size of a picture in pixels.
+    pub(super) fn pixels(&self) -> Option<Spot> {
+        if let Signature::Picture(png, _) = self { Some(picture_size(png)) } else { None }
+    }
+
+    /// How large it is on a page at first, in points.
+    pub(super) fn size(&self) -> Spot {
+        match self {
+            Signature::Drawn(strokes) => {
+                let [_, _, w, h] = Self::bounds(strokes);
+                ((w + PEN) * ON_PAGE / PAD.0, (h + PEN) * ON_PAGE / PAD.0)
+            }
+            Signature::Picture(png, _) => {
+                let (w, h) = picture_size(png);
+                let scale = (ON_PAGE * 0.8 / w).min(ON_PAGE * 0.4 / h);
+                (w * scale, h * scale)
+            }
+        }
+    }
+
+    /// Calls `f` with it as something to add to a page, `fit` as large as at first.
+    pub(super) fn with_new<R>(&self, middle: Spot, fit: f32, f: impl FnOnce(New) -> R) -> Option<R> {
+        match self {
+            Signature::Drawn(strokes) => {
+                let [left, top, w, h] = Self::bounds(strokes);
+                let scale = ON_PAGE / PAD.0 * fit;
+                let on_page = |p: &Spot| (middle.0 + (p.0 - left - w / 2.0) * scale, middle.1 + (p.1 - top - h / 2.0) * scale);
+                let strokes: Vec<Vec<Spot>> = strokes.iter().map(|s| s.iter().map(on_page).collect()).collect();
+                Some(f(New::Drawing { strokes: &strokes, width: tidy_width(PEN * scale), color: INK }))
+            }
+            Signature::Picture(png, _) => {
+                let picture = markup::read_picture(png)?;
+                let scale = self.size().0 * fit / picture.width as f32;
+                Some(f(New::Picture { shape: around(&picture, middle, scale), picture: &picture }))
             }
         }
     }
@@ -125,6 +159,12 @@ impl Signature {
             }
         }
     }
+}
+
+/// The size of a PNG file, which is at its start.
+fn picture_size(png: &[u8]) -> Spot {
+    let side = |at: usize| png.get(at..at + 4).map_or(1.0, |b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]).max(1) as f32);
+    (side(16), side(20))
 }
 
 /// Takes the paper away from a picture of a signature, and what is around it. As a PNG file.
@@ -188,21 +228,14 @@ impl Viewer {
         ((self.content.0 - 56.0) / PAD.0).clamp(0.3, 1.0)
     }
 
-    pub(super) fn sign(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.document.is_none() {
-            return;
-        }
-        self.pick(None, cx);
-        let saved = Signature::saved();
-        let new = saved.is_empty().then(|| Signature::Drawn(vec![]));
-        self.signing = Some(Signing { saved, new, by_picture: false, removing: None, drawing: false, pad: Default::default() });
-        // So that Escape closes it.
-        self.focus.focus(window, cx);
+    pub(super) fn make_signature(&mut self, cx: &mut Context<Self>) {
+        self.signing = Some(Signing { new: Signature::Drawn(vec![]), by_picture: false, drawing: false, pad: Default::default() });
         cx.notify();
     }
 
     pub(super) fn close_signing(&mut self, cx: &mut Context<Self>) {
         self.signing = None;
+        self.leave_empty_shelf(cx);
         cx.notify();
     }
 
@@ -217,7 +250,7 @@ impl Viewer {
             let picture = cx.background_executor().spawn(async move { cut_out(&chosen.data).ok_or(chosen.name) }).await;
             let _ = this.update(cx, |this, cx| {
                 match (picture, &mut this.signing) {
-                    (Ok(png), Some(signing)) => (signing.new, signing.by_picture) = (Some(Signature::picture(png)), true),
+                    (Ok(png), Some(signing)) => (signing.new, signing.by_picture) = (Signature::picture(png), true),
                     (Err(name), _) => this.say(format!("No signature found in {name}"), cx),
                     _ => {}
                 }
@@ -229,67 +262,22 @@ impl Viewer {
 
     fn clear_signature(&mut self, cx: &mut Context<Self>) {
         if let Some(signing) = &mut self.signing {
-            signing.new = Some(Signature::Drawn(vec![]));
+            signing.new = Signature::Drawn(vec![]);
         }
         cx.notify();
     }
 
-    fn remove_signature(&mut self, at: usize, cx: &mut Context<Self>) {
-        let Some(signing) = &mut self.signing else { return };
-        signing.removing = None;
-        if at < signing.saved.len() {
-            signing.saved.remove(at);
-        }
-        if signing.saved.is_empty() {
-            signing.new = Some(Signature::Drawn(vec![]));
-        }
-        let left: Vec<Vec<u8>> = signing.saved.iter().map(Signature::data).collect();
-        if let Err(e) = store::save(&left) {
-            self.say(format!("Could not remove the signature: {e}"), cx);
-        }
-        cx.notify();
-    }
-
-    /// Saves the new one, and puts it on the page.
+    /// Saves the new one, which then follows the mouse to where it should go.
     fn add_new_signature(&mut self, cx: &mut Context<Self>) {
-        let Some(signing) = self.signing.take_if(|s| s.new.as_ref().is_some_and(|n| !n.is_blank())) else { return };
-        let Some(new) = signing.new else { return };
-        self.add_signature(&new, cx);
-        let all: Vec<Vec<u8>> = signing.saved.iter().chain([&new]).map(Signature::data).collect();
-        if let Err(e) = store::save(&all) {
-            self.say(format!("Could not save the signature: {e}"), cx);
-        }
-    }
-
-    fn add_signature(&mut self, signature: &Signature, cx: &mut Context<Self>) {
-        self.signing = None;
-        match signature {
-            Signature::Drawn(strokes) => {
-                let [left, top, w, h] = Signature::bounds(strokes);
-                let scale = ON_PAGE / PAD.0;
-                let (page, middle, fit) = self.spot_for((w + PEN) * scale, (h + PEN) * scale);
-                let scale = scale * fit;
-                let on_page = |p: &Spot| (middle.0 + (p.0 - left - w / 2.0) * scale, middle.1 + (p.1 - top - h / 2.0) * scale);
-                let strokes: Vec<Vec<Spot>> = strokes.iter().map(|s| s.iter().map(on_page).collect()).collect();
-                self.add_chosen(page, New::Drawing { strokes: &strokes, width: tidy_width(PEN * scale), color: INK }, cx);
-            }
-            Signature::Picture(png, _) => {
-                let Some(picture) = markup::read_picture(png) else { return };
-                let scale = (ON_PAGE * 0.8 / picture.width as f32).min(ON_PAGE * 0.4 / picture.height as f32);
-                self.put_picture(&picture, scale, cx);
-            }
-        }
-        if self.markup.chosen_place().is_some() {
-            self.name_step("add signature");
-        }
-        cx.notify();
+        let Some(signing) = self.signing.take_if(|s| !s.new.is_blank()) else { return };
+        self.put_on_shelf(Thing::Signature(signing.new), cx);
     }
 
     fn draw_signature(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
         let scale = self.pad_scale();
         let Some(signing) = &mut self.signing else { return };
         let p = on_pad(e.position, &signing.pad, scale);
-        if let Some(Signature::Drawn(strokes)) = &mut signing.new
+        if let Signature::Drawn(strokes) = &mut signing.new
             && let Some(stroke) = strokes.last_mut()
             && stroke.last().is_none_or(|l| (l.0 - p.0).hypot(l.1 - p.1) > 1.5)
         {
@@ -301,7 +289,7 @@ impl Viewer {
     /// Takes back the last line of a signature that is being drawn.
     pub(super) fn undo_stroke(&mut self, cx: &mut Context<Self>) {
         if let Some(signing) = &mut self.signing
-            && let Some(Signature::Drawn(strokes)) = &mut signing.new
+            && let Signature::Drawn(strokes) = &mut signing.new
         {
             signing.drawing = false;
             strokes.pop();
@@ -319,114 +307,14 @@ impl Viewer {
     pub(super) fn signature_panel(&self, t: Theme, cx: &mut Context<Self>) -> Option<Div> {
         let signing = self.signing.as_ref()?;
         let panel = Self::panel(t).w(px(PAD.0 * self.pad_scale() + 40.0));
-        let panel = match &signing.new {
-            Some(new) => self.new_signature(signing, new, panel, t, cx),
-            None => self.saved_signatures(signing, panel, t, cx),
-        };
+        let panel = self.new_signature(signing, panel, t, cx);
         let panel = panel.occlude();
         let drawing = signing.drawing;
         Some(Self::over_pages().child(panel).when(drawing, |d| d.child(super::color::follow(cx, Self::draw_signature, Self::end_stroke))))
     }
 
-    /// The saved ones as cards. A click puts one on the page.
-    fn saved_signatures(&self, signing: &Signing, panel: Div, t: Theme, cx: &mut Context<Self>) -> Div {
-        let cards = signing.saved.iter().enumerate().map(|(i, signature)| {
-            let group = SharedString::from(format!("signature-{i}"));
-            let asking = signing.removing == Some(i);
-            let remove = div()
-                .id(("signature-remove", i))
-                .absolute()
-                .top(px(3.0))
-                .right(px(3.0))
-                .size(px(22.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(5.0))
-                .bg(t.panel)
-                .invisible()
-                .group_hover(group.clone(), |s| s.visible())
-                .child(svg().path("delete").size(px(14.0)).text_color(t.text))
-                .tooltip(tip("Remove".into()))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    if let Some(signing) = &mut this.signing {
-                        signing.removing = Some(i);
-                    }
-                    cx.notify();
-                }));
-            let ask = div()
-                .absolute()
-                .size_full()
-                .bg(t.panel)
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap_1()
-                .child("Remove it?")
-                .child(
-                    div()
-                        .flex()
-                        .gap_1()
-                        .child(small_button(("signature-keep", i), "Keep", t).on_click(cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            if let Some(signing) = &mut this.signing {
-                                signing.removing = None;
-                            }
-                            cx.notify();
-                        })))
-                        .child(small_button(("signature-gone", i), "Remove", t).on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.remove_signature(i, cx);
-                        }))),
-                );
-            card(("signature", i), t)
-                .group(group)
-                .hover(|s| s.border_color(t.accent))
-                .child(signature.draw(CARD))
-                .map(|d| if asking { d.child(ask) } else { d.child(remove) })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let chosen = this.signing.as_ref().filter(|s| s.removing.is_none()).and_then(|s| s.saved.get(i).cloned());
-                    if let Some(chosen) = chosen {
-                        this.add_signature(&chosen, cx);
-                    }
-                }))
-        });
-        let new = div()
-            .id("signature-new")
-            .w(px(CARD.0))
-            .h(px(CARD.1))
-            .rounded(px(6.0))
-            .border_1()
-            .border_dashed()
-            .border_color(t.faint)
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap_1()
-            .text_color(t.faint)
-            .hover(|s| s.bg(t.hover))
-            .child(svg().path("plus").size(px(18.0)).text_color(t.faint))
-            .child("New")
-            .on_click(cx.listener(|this, _, _, cx| {
-                if let Some(signing) = &mut this.signing {
-                    (signing.new, signing.by_picture, signing.removing) = (Some(Signature::Drawn(vec![])), false, None);
-                }
-                cx.notify();
-            }));
-        panel
-            .child(Self::panel_title("Signatures"))
-            .child(div().id("signatures").max_h(px(330.0)).overflow_y_scroll().flex().flex_wrap().gap(px(9.0)).children(cards).child(new))
-            .child(
-                div().flex().items_center().justify_between().child(div().text_color(t.faint).child(if cfg!(target_family = "wasm") { "Saved in this browser" } else { "Saved on this computer" })).child(
-                    text_button("signature-cancel", "Cancel", false, t).on_click(cx.listener(|this, _, _, cx| this.close_signing(cx))),
-                ),
-            )
-    }
-
-    fn new_signature(&self, signing: &Signing, new: &Signature, panel: Div, t: Theme, cx: &mut Context<Self>) -> Div {
+    fn new_signature(&self, signing: &Signing, panel: Div, t: Theme, cx: &mut Context<Self>) -> Div {
+        let new = &signing.new;
         let (blank, k) = (new.is_blank(), self.pad_scale());
         let hint = |text: &'static str| {
             div().size_full().flex().items_center().justify_center().child(div().text_color(black().opacity(0.45)).child(text)).into_any_element()
@@ -465,32 +353,24 @@ impl Viewer {
                     let scale = this.pad_scale();
                     let Some(signing) = &mut this.signing else { return };
                     let p = on_pad(e.position, &signing.pad, scale);
-                    if let Some(Signature::Drawn(strokes)) = &mut signing.new {
+                    if let Signature::Drawn(strokes) = &mut signing.new {
                         strokes.push(vec![p]);
                         signing.drawing = true;
                         cx.notify();
                     }
                 }))
             });
-        let back = (!signing.saved.is_empty()).then(|| {
-            icon_button("left", "Back", Look::Normal, t).on_click(cx.listener(|this, _, _, cx| {
-                if let Some(signing) = &mut this.signing {
-                    signing.new = None;
-                }
-                cx.notify();
-            }))
-        });
         let this = cx.entity();
         let tabs = options(&[(false, "Draw"), (true, "Picture")], signing.by_picture, t, move |by_picture, _, cx| {
             this.update(cx, |this, cx| {
                 if let Some(signing) = this.signing.as_mut().filter(|s| s.by_picture != by_picture) {
-                    (signing.new, signing.by_picture) = (Some(Signature::Drawn(vec![])), by_picture);
+                    (signing.new, signing.by_picture) = (Signature::Drawn(vec![]), by_picture);
                     cx.notify();
                 }
             });
         });
         panel
-            .child(div().flex().items_center().gap_2().when(back.is_some(), |d| d.ml(px(-6.0))).children(back).child(Self::panel_title("New signature")))
+            .child(Self::panel_title("New signature"))
             .child(tabs)
             .child(area)
             .child(
@@ -508,7 +388,7 @@ impl Viewer {
                     .child(div().flex_1())
                     .child(text_button("signature-cancel", "Cancel", false, t).on_click(cx.listener(|this, _, _, cx| this.close_signing(cx))))
                     .child(
-                        text_button("signature-add", "Save and add", true, t)
+                        text_button("signature-add", "Save and place", true, t)
                             .when(blank, |d| d.opacity(0.4))
                             .on_click(cx.listener(|this, _, _, cx| this.add_new_signature(cx))),
                     ),

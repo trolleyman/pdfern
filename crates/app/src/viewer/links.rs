@@ -58,7 +58,7 @@ impl Viewer {
     }
 
     /// The link on a page at a point in the version that shows now. What is known from drawing can still be of the last one.
-    fn link_there(&self, page: usize, at: Spot) -> Option<Link> {
+    pub(super) fn link_there(&self, page: usize, at: Spot) -> Option<Link> {
         self.document.as_ref()?.links(page).into_iter().rev().find(|l| holds(l.rect, at))
     }
 

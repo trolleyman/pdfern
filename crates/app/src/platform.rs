@@ -52,6 +52,18 @@ pub fn choose(files: Files, window: &Window, cx: &App) -> Task<Result<Option<Cho
     cx.spawn(async move |_| Ok(chosen.await?.into_iter().next()))
 }
 
+/// What is in a file, or `None` for whatever reason.
+#[cfg(not(target_family = "wasm"))]
+pub fn read_plain(path: &std::path::Path) -> Option<Vec<u8>> {
+    std::fs::read(path).ok()
+}
+
+/// There are no paths on the web.
+#[cfg(target_family = "wasm")]
+pub fn read_plain(_: &std::path::Path) -> Option<Vec<u8>> {
+    None
+}
+
 /// Why a file could not be read or written, without the numbers of the system.
 #[cfg(not(target_family = "wasm"))]
 fn reason(e: &std::io::Error) -> String {

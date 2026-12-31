@@ -25,7 +25,7 @@ They are at the bottom of the pages, or at one side, which is a setting. F6 hide
 | Text box | Click and type, or drag out how wide it should be. |
 | Draw, erase | What is drawn without a longer pause is one drawing. One can be split into its strokes, and several with the same look can become one. A click with the eraser takes the stroke that lights up, and dragging only what it touches. |
 | Shape | Boxes, ovals, triangles, lines and arrows. With Shift, sides are equal and lines are straight. |
-| Image, signature, stamp | Signatures and stamps are kept for the next time. |
+| Image, signature, stamp | Choose one, and click where it should go. Signatures and stamps are kept for the next time, and the last images are listed as long as their files are there. The `+` opens or makes a new one. |
 | Form field | Add and change the fields of a form. Without this tool, forms are filled in. |
 | Links, redact, sign with a certificate | Behind "..." |
 

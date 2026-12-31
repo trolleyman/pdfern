@@ -20,6 +20,7 @@ mod form_maker;
 mod forms;
 mod group;
 mod images;
+mod hints;
 mod layers;
 mod links;
 mod markup;
@@ -35,6 +36,7 @@ mod details;
 mod password;
 mod popup;
 mod running;
+mod shelf;
 mod signature;
 mod tab;
 mod spelling;
@@ -449,6 +451,8 @@ pub struct Viewer {
     /// The panel that saves a compressed copy.
     compressing: Option<compress::Compressing>,
     stamping: Option<stamps::Stamping>,
+    /// What the tools for signatures, stamps and images offer.
+    shelf: Option<shelf::Shelf>,
     splitting: Option<split::Splitting>,
     imaging: Option<images::Imaging>,
     finder: Option<finder::Finder>,
@@ -534,6 +538,8 @@ pub struct Viewer {
     autoscrolled: Option<Instant>,
     /// Scrolling that goes on after a press of the wheel button.
     wheel_scroll: Option<wheel_button::WheelScroll>,
+    /// Whether the mouse is over the pages rather than something above or beside them.
+    over_pages: bool,
     pub bench: Option<Bench>,
     /// How high the bar with the tabs above this is, if there is one.
     pub tab_bar: Option<f32>,
@@ -648,6 +654,7 @@ impl Viewer {
             locking: None,
             compressing: None,
             stamping: None,
+            shelf: None,
             splitting: None,
             imaging: None,
             finder: None,
@@ -712,6 +719,7 @@ impl Viewer {
             dropping: vec![],
             autoscrolled: None,
             wheel_scroll: None,
+            over_pages: false,
             bench: None,
             tab_bar: None,
             _subscriptions: subscriptions,
@@ -1839,7 +1847,7 @@ impl Viewer {
                 let over = inside && self.texts.get(&page).is_some_and(|t| t.is_over(x, y));
                 let link = if inside && self.markup.tool.is_none() { self.link_at(e.position).cloned() } else { None };
                 let cursor = if inside { self.markup_cursor() } else { None };
-                if self.is_arranging() || self.is_erasing() || self.is_editing_text() || self.is_linking() {
+                if self.is_arranging() || self.is_erasing() || self.is_editing_text() || self.is_placing() || self.has_hint() {
                     // For the outline of what is under the mouse, or of the eraser.
                     cx.notify();
                 }
@@ -2680,11 +2688,13 @@ impl Viewer {
         markup.extend(self.draw_arranging(page, t));
         markup.extend(self.draw_typing_over(page, t));
         markup.extend(self.draw_group(page, t));
+        markup.extend(self.draw_ghost(page, cx));
         markup.extend(self.draw_making(page, t));
         markup.extend(self.draw_redactions(page));
         markup.extend(self.draw_linking(page, t));
         markup.extend(self.draw_certifying(page, t));
         markup.extend(self.draw_crop(page, t, cx));
+        markup.extend(self.draw_hint(page, t));
         let fields = self.draw_fields(page);
         div()
             .absolute()
@@ -3451,6 +3461,10 @@ impl Viewer {
                 _ if self.over_text || matches!(self.drag, Some(Drag::Select(..))) => d.cursor(self.cursor_of_text(self.point_on_page(self.mouse).0)),
                 _ => d,
             })
+            .on_hover(cx.listener(|this, over: &bool, _, cx| {
+                this.over_pages = *over;
+                cx.notify();
+            }))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::right_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::wheel_down))
@@ -3734,7 +3748,7 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &Redact, _, cx| this.pick(Some(markup::Tool::Redact), cx)))
             .on_action(cx.listener(|this, _: &FindAction, window, cx| this.open_finder(window, cx)))
             .on_action(cx.listener(|this, _: &AddLink, window, cx| this.add_link(window, cx)))
-            .on_action(cx.listener(|this, _: &AddSignature, window, cx| this.sign(window, cx)))
+            .on_action(cx.listener(|this, _: &AddSignature, window, cx| this.open_shelf(shelf::Stock::Signature, window, cx)))
             .on_action(cx.listener(|this, _: &SignWithCertificate, window, cx| this.sign_with_certificate(window, cx)))
             .on_action(cx.listener(|this, _: &Close, window, cx| this.unless_modified(edit::After::Close, window, cx)))
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save(false, None, window, cx)))
@@ -3834,7 +3848,7 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &SetPassword, window, cx| this.open_locking(window, cx)))
             .on_action(cx.listener(|this, _: &AddAttachment, window, cx| this.add_attachment(window, cx)))
             .on_action(cx.listener(|this, _: &SplitFile, window, cx| this.open_splitting(window, cx)))
-            .on_action(cx.listener(|this, _: &AddStamp, window, cx| this.open_stamps(window, cx)))
+            .on_action(cx.listener(|this, _: &AddStamp, window, cx| this.open_shelf(shelf::Stock::Stamp, window, cx)))
             .on_action(cx.listener(|this, _: &Compress, _, cx| this.open_compressing(cx)))
             .on_action(cx.listener(|this, _: &AddPageNumbers, window, cx| this.open_header_footer(true, window, cx)))
             .on_action(cx.listener(|this, _: &EditHeaderFooter, window, cx| this.open_header_footer(false, window, cx)))

@@ -605,7 +605,7 @@ impl Viewer {
                 .child(label)
                 .tooltip(crate::style::tip(tip.into()))
         };
-        let colors = self.colors(markup::STRONG, Some(now.color.unwrap_or_default()), true, above, t, cx);
+        let colors = self.colors(markup::STRONG, Some(now.color.unwrap_or_default()), true, markup::Opens::of(above), t, cx);
         let step = |by: f32| cx.listener(move |this, _: &ClickEvent, _, cx| this.step_text_size(by, cx));
         let size = format!("{}", (now.size * 10.0).round() / 10.0);
         let line = || div().w(px(1.0)).h(px(18.0)).mx(px(3.0)).bg(t.line);

@@ -244,6 +244,22 @@ def main():
         check("highlight words from between lines", (b"/Highlight" in marks, b"/Ink" in marks), (True, False))
         d.stop_app()
 
+        # A new stamp, which then follows the mouse until a click.
+        shutil.copy(ORIGINAL, PAPER)
+        d.start(APP, PAPER)
+        time.sleep(1.5)
+        d.move(*at(600, 500))
+        time.sleep(1)
+        w = d.window()
+        d.click(*at((SIDE + w["w"]) / 2 + 181, w["h"] - TABS - 35))
+        d.type("paid")
+        d.key("enter")
+        d.click(*at((SIDE + w["w"]) / 2, 165))
+        d.key("ctrl-s")
+        time.sleep(1)
+        check("place a new stamp", b"/Stamp" in open(PAPER, "rb").read()[len(original):], True)
+        d.stop_app()
+
         # The title goes into the gap above the abstract.
         shutil.copy(ORIGINAL, PAPER)
         d.start(APP, PAPER)

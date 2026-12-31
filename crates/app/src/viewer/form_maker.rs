@@ -704,7 +704,7 @@ impl Viewer {
             .child(delete);
 
         let size = matches!(setup.kind, FieldKind::Text | FieldKind::List).then(|| {
-            let size = self.size_control(Measure::Field, true, (true, room), t, cx);
+            let size = self.size_control(Measure::Field, true, (super::markup::Opens::Up, room), t, cx);
             div().flex().items_center().gap(px(3.0)).pl(px(6.0)).child(label("Text size")).child(size)
         });
         let second = match setup.kind {

@@ -235,7 +235,7 @@ impl Viewer {
     }
 
     /// Above or below the button that opened it.
-    pub(super) fn color_picker(&self, chosen: bool, up: bool, t: Theme, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn color_picker(&self, chosen: bool, opens: markup::Opens, t: Theme, cx: &mut Context<Self>) -> Option<Div> {
         let picker = self.markup.picker.as_ref().filter(|p| p.chosen == chosen)?;
         let (hue, strength, light, held) = (picker.hue, picker.strength, picker.light, picker.held);
         let area = |part: Part, h: f32, place: Rc<Cell<Point<Pixels>>>, cx: &mut Context<Self>| {
@@ -329,6 +329,10 @@ impl Viewer {
             )
             .children(before);
         let panel = panel.when(held.is_some(), |d| d.child(follow(cx, |this, e, cx| this.pick_at(e.position, cx), Self::picked)));
+        if opens.is_upright() {
+            return Some(opens.beside(80.0, panel));
+        }
+        let up = opens == markup::Opens::Up;
         let corner = if up { Anchor::BottomLeft } else { Anchor::TopLeft };
         let place = div().absolute().left(px(-100.0)).map(|d| if up { d.bottom(px(30.0)) } else { d.top(px(30.0)) });
         Some(place.child(deferred(anchored().anchor(corner).snap_to_window_with_margin(px(8.0)).child(panel))))

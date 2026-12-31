@@ -44,6 +44,8 @@ pub(super) enum Tool {
     Link,
     /// Dragging the place of a certificate signature.
     Certify,
+    /// Putting a signature, stamp or image where the mouse is.
+    Place(super::shelf::Stock),
 }
 
 /// What the mouse is doing while its button is down.
@@ -322,10 +324,19 @@ pub(super) struct Typing {
 /// The lists that buttons in the bars open.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum List {
-    /// How a line looks.
-    Line,
+    /// How a line looks, or what is at one of its ends.
+    Line(LinePart),
     /// Tools without a button of their own.
     More,
+    /// The fonts, in an upright bar.
+    Font,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum LinePart {
+    Start,
+    Middle,
+    End,
 }
 
 /// Something in the bar at the bottom.
@@ -347,8 +358,30 @@ impl Slot {
     }
 }
 
-/// How wide the options of a tool are when they are beside the tools.
-const BESIDE: f32 = 180.0;
+/// Where the lists of a bar open. Those of an upright one, beside the tools, open to a side.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Opens {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+impl Opens {
+    pub(super) fn of(up: bool) -> Opens {
+        if up { Opens::Up } else { Opens::Down }
+    }
+
+    pub(super) fn is_upright(self) -> bool {
+        matches!(self, Opens::Left | Opens::Right)
+    }
+
+    /// A place beside a button of an upright bar for a list.
+    pub(super) fn beside(self, above: f32, list: impl IntoElement) -> Div {
+        let (place, anchor) = if self == Opens::Left { (div().right(px(38.0)), Anchor::TopRight) } else { (div().left(px(38.0)), Anchor::TopLeft) };
+        place.absolute().top(px(-above)).child(deferred(anchored().anchor(anchor).snap_to_window_with_margin(px(8.0)).child(list)))
+    }
+}
 
 /// How wide a button in that bar is with the room after it, and a line between groups.
 const SLOT: f32 = 32.0;
@@ -554,6 +587,17 @@ impl Markup {
         self.draft.as_ref().is_some_and(|d| d.blank)
     }
 
+    /// The colour that a tool uses, and how opaque that is.
+    pub(super) fn ink_of(&self, tool: Tool) -> (Rgb, f32) {
+        let paint = self.paint(tool);
+        (paint.color, paint.opacity)
+    }
+
+    /// How thick the lines of the pen or the highlighter are.
+    pub(super) fn line_of(&self, tool: Tool) -> f32 {
+        if tool == Tool::Draw { self.options.pen } else { self.options.marker }
+    }
+
     /// Each tool has its own.
     fn paint(&self, tool: Tool) -> Paint {
         self.options.paints[Self::paint_of(tool)]
@@ -597,6 +641,11 @@ impl Markup {
 
 pub(super) fn color(c: Rgb) -> Hsla {
     rgb((c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32).into()
+}
+
+/// Where a new comment goes for a press at a point of a page of this size.
+pub(super) fn comment_place((x, y): Spot, (w, h): Spot) -> Spot {
+    ((x - 5.0).clamp(0.0, (w - 20.0).max(0.0)), (y - 18.0).clamp(0.0, (h - 20.0).max(0.0)))
 }
 
 /// What an error means for the user.
@@ -1036,7 +1085,10 @@ impl Viewer {
             m.cropping = false;
         } else if m.chosen.is_some() {
             m.chosen = None;
-        } else if m.tool.is_some() {
+        } else if self.drop_thing(cx) {
+            return true;
+        } else if self.markup.tool.is_some() {
+            let m = &mut self.markup;
             m.tool = None;
         } else {
             return false;
@@ -1639,23 +1691,6 @@ impl Viewer {
         self.add_chosen(page, New::Text { shape, text: &text, faces: &[], size, color, grows: !long }, cx);
     }
 
-    pub(super) fn insert_picture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let chosen = platform::choose(platform::Files::Pictures, window, cx);
-        cx.spawn(async move |this, cx| {
-            let chosen = match chosen.await {
-                Ok(Some(file)) => file,
-                Ok(None) => return,
-                Err(e) => return drop(this.update(cx, |this, cx| this.say(e, cx))),
-            };
-            let picture = cx.background_executor().spawn(async move { read_picture(&chosen.data).ok_or(chosen.name) }).await;
-            let _ = this.update(cx, |this, cx| match picture {
-                Ok(picture) => this.place_picture(&picture, cx),
-                Err(name) => this.say(format!("Can't read {name}"), cx),
-            });
-        })
-        .detach();
-    }
-
     // The mouse
 
     pub(super) fn on_view(&self, page: usize, (x, y): Spot) -> Spot {
@@ -1886,7 +1921,7 @@ impl Viewer {
             // One that is there already is opened below.
             Some(Tool::Comment) if inside && !on_comment => {
                 // The tip of the bubble goes to the mouse.
-                let at = ((x - 5.0).clamp(0.0, (w - 20.0).max(0.0)), (y - 18.0).clamp(0.0, (h - 20.0).max(0.0)));
+                let at = comment_place((x, y), (w, h));
                 self.markup.chosen = None;
                 self.start_editing(Editing::NewComment(page, at), String::new(), window, cx);
                 return true;
@@ -1963,6 +1998,12 @@ impl Viewer {
                 return true;
             }
             Some(Tool::Comment) if inside => {}
+            Some(Tool::Place(_)) => {
+                if inside {
+                    self.place_thing(page, (x, y), cx);
+                }
+                return true;
+            }
             Some(_) => return true,
             None => {}
         }
@@ -2445,7 +2486,7 @@ impl Viewer {
     }
 
     /// Whether the highlighter draws rather than marking text. On a page without text, such as a scan, there is nothing else that it could do.
-    fn marks_freely(&self, page: usize) -> bool {
+    pub(super) fn marks_freely(&self, page: usize) -> bool {
         self.markup.options.freehand || self.texts.get(&page).is_some_and(|t| t.slice(0..t.len()).trim().is_empty())
     }
 
@@ -2568,7 +2609,7 @@ impl Viewer {
             let ink = color(self.markup.paint(Tool::Figure(figure)).color).opacity(self.markup.paint(Tool::Figure(figure)).opacity);
             out.push(lines(move |at| vec![outline.iter().map(|p| at(*p)).collect()], self.markup.options.edge.max(0.5) * zoom, ink));
         }
-        if self.is_erasing() && self.point_on_page(self.mouse).0 == page {
+        if self.is_erasing() && self.over_pages && self.point_on_page(self.mouse).0 == page {
             let ((x, y), (w, h), side) = (self.mouse_on(page), self.sizes[page], self.markup.options.eraser * zoom);
             if (0.0..=w).contains(&x) && (0.0..=h).contains(&y) {
                 if !matches!(self.markup.action, Some(Action::Erase(_, _, true)))
@@ -2592,7 +2633,7 @@ impl Viewer {
     }
 
     /// The symbol of a comment, drawn as it will be on the page.
-    fn comment_picture(&mut self, color: Rgb) -> Option<Arc<RenderImage>> {
+    pub(super) fn comment_picture(&mut self, color: Rgb) -> Option<Arc<RenderImage>> {
         let side = (20.0 * self.zoom * self.pixels).round().clamp(1.0, 2000.0) as u32;
         if let Some((_, _, image)) = self.markup.symbol.as_ref().filter(|s| (s.0, s.1) == (color, side)) {
             return Some(image.clone());
@@ -3012,7 +3053,7 @@ impl Viewer {
     }
 
     /// A button with a menu for what lies on top of what.
-    fn stack_control(&mut self, up: bool, t: Theme, cx: &mut Context<Self>) -> Div {
+    fn stack_control(&mut self, opens: Opens, t: Theme, cx: &mut Context<Self>) -> Div {
         let open = self.markup.stacking;
         let button = icon_button("layers", "Order", if open { Look::On } else { Look::Normal }, t)
             .on_hover(cx.listener(|this, over: &bool, _, _| this.markup.over_stacking = *over))
@@ -3048,7 +3089,10 @@ impl Viewer {
                     }
                 }))
                 .children(rows);
-            let place = div().absolute().right_0().map(|d| if up { d.bottom(px(34.0)) } else { d.top(px(34.0)) });
+            if opens.is_upright() {
+                return opens.beside(100.0, panel);
+            }
+            let place = div().absolute().right_0().map(|d| if opens == Opens::Up { d.bottom(px(34.0)) } else { d.top(px(34.0)) });
             place.child(deferred(panel))
         });
         div().relative().child(button).children(list)
@@ -3110,11 +3154,16 @@ impl Viewer {
         true
     }
 
+    fn choose_font(&mut self, chosen: bool, family: Family, cx: &mut Context<Self>) {
+        self.markup.list = None;
+        self.change_face(chosen, move |f| Face { family, ..f }, cx);
+    }
+
     /// Buttons for the font, and for bold and italic.
-    fn face_control(&mut self, chosen: bool, upright: bool, t: Theme, cx: &mut Context<Self>) -> Div {
+    fn face_control(&mut self, chosen: bool, opens: Opens, t: Theme, cx: &mut Context<Self>) -> Div {
         let now = self.face_now(chosen, cx);
-        // Upright, the last two are on a row of their own.
-        let row = || div().flex().when(upright, |d| d.flex_wrap()).items_center().gap(px(2.0));
+        let upright = opens.is_upright();
+        let row = || div().flex().when(upright, |d| d.flex_col()).items_center().gap(px(2.0));
         let button = |id: &'static str, label: &'static str, tip: &'static str, on: bool| {
             div()
                 .id(id)
@@ -3130,13 +3179,30 @@ impl Viewer {
                 .tooltip(crate::style::tip(tip.into()))
         };
         let families = [(Family::Sans, "sans", "Sans", "Helvetica"), (Family::Serif, "serif", "Serif", "Times"), (Family::Mono, "mono", "Mono", "Courier")];
-        let families = families.into_iter().map(|(family, id, label, tip)| {
-            button(id, label, tip, now.family == family)
-                .on_click(cx.listener(move |this, _, _, cx| this.change_face(chosen, move |f| Face { family, ..f }, cx)))
-        });
+        let in_font = |d: Stateful<Div>, name: &'static str| d.font_family(name);
+        let fonts: Vec<AnyElement> = if upright {
+            // There is only room for one, so the others are in a list.
+            let open = self.markup.list == Some(List::Font);
+            let own = system_font(now.family);
+            let shown = in_font(button("font", "Aa", if open { "" } else { "Font" }, open), own).text_size(px(15.0));
+            let shown = shown.on_hover(cx.listener(|this, over: &bool, _, _| this.markup.over_list = *over)).on_click(cx.listener(|this, _, _, cx| {
+                this.markup.list = (this.markup.list != Some(List::Font)).then_some(List::Font);
+                cx.notify();
+            }));
+            let list = open.then(|| {
+                let rows = families.map(|(family, id, label, _)| {
+                    let row = in_font(div().id(id), system_font(family)).h(px(30.0)).px_3().flex().items_center().rounded(px(5.0)).text_size(px(15.0));
+                    row.map(|d| if now.family == family { d.bg(t.pressed) } else { d.hover(|s| s.bg(t.hover)) }).child(label).on_click(cx.listener(move |this, _, _, cx| this.choose_font(chosen, family, cx)))
+                });
+                opens.beside(4.0, self.list_panel_of(t, cx).min_w(px(100.0)).children(rows))
+            });
+            vec![div().relative().child(shown).children(list).into_any_element()]
+        } else {
+            families.map(|(family, id, label, tip)| button(id, label, tip, now.family == family).on_click(cx.listener(move |this, _, _, cx| this.choose_font(chosen, family, cx))).into_any_element()).into()
+        };
         row()
-            .children(families)
-            .child(if upright { div().w_full() } else { between(t) })
+            .children(fonts)
+            .when(!upright, |d| d.child(between(t)))
             .child(
                 button("bold", "B", "Bold (Ctrl+B)", now.bold)
                     .font_weight(FontWeight::BOLD)
@@ -3357,7 +3423,7 @@ impl Viewer {
     }
 
     /// A size with buttons to change it, and a list to choose from. The list has at most `room` above or below.
-    pub(super) fn size_control(&mut self, what: Measure, chosen: bool, (up, room): (bool, f32), t: Theme, cx: &mut Context<Self>) -> Div {
+    pub(super) fn size_control(&mut self, what: Measure, chosen: bool, (opens, room): (Opens, f32), t: Theme, cx: &mut Context<Self>) -> Div {
         let now = self.size_now(what, chosen);
         let open = self.markup.sizes == Some((what, chosen));
         let step = |by: f32| cx.listener(move |this, _: &ClickEvent, _, cx| this.step_size(what, chosen, by, cx));
@@ -3422,30 +3488,42 @@ impl Viewer {
                 }))
                 .child(boxed(&self.size_field, t).flex_none().mb(px(5.0)))
                 .children(rows);
-            let place = div().absolute().left(px(-20.0)).map(|d| if up { d.bottom(px(34.0)) } else { d.top(px(34.0)) });
+            if opens.is_upright() {
+                return opens.beside(120.0, panel);
+            }
+            let place = div().absolute().left(px(-20.0)).map(|d| if opens == Opens::Up { d.bottom(px(34.0)) } else { d.top(px(34.0)) });
             place.child(deferred(panel))
         });
         // How thick the line is on the page, as it is shown now. A figure has a picture of its line for that.
-        let dot = matches!(what, Measure::Pen | Measure::Marker).then(|| {
+        let mut dot = matches!(what, Measure::Pen | Measure::Marker).then(|| {
             let wide = px((now * self.zoom).clamp(1.0, DOT));
             let ink = self.line_ink(chosen);
             div().size(px(DOT)).mx(px(2.0)).flex_none().flex().items_center().justify_center().child(div().size(wide).rounded_full().bg(ink))
         });
         div()
             .flex()
+            // Upright, more is at the top.
+            .when(opens.is_upright(), |d| d.flex_col_reverse())
             .items_center()
             .gap(px(2.0))
             .on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| this.wheel_size(what, chosen, e, cx)))
-            .children(dot)
+            .when(!opens.is_upright(), |d| d.children(dot.take()))
             .child(icon_button("minus", smaller, Look::Normal, t).on_click(step(-1.0)))
             .child(div().relative().child(button).children(list))
             .child(icon_button("plus", larger, Look::Normal, t).on_click(step(1.0)))
+            .children(dot)
     }
 
     /// A row of colours to choose from, the last of which can be any.
-    pub(super) fn colors(&mut self, all: Palette, now: Option<Rgb>, chosen: bool, up: bool, t: Theme, cx: &mut Context<Self>) -> Div {
+    pub(super) fn colors(&mut self, all: Palette, now: Option<Rgb>, chosen: bool, opens: Opens, t: Theme, cx: &mut Context<Self>) -> Div {
         // A figure has a row for its inside and one for its line, and a press says which it is for.
         let inside = self.markup.for_inside;
+        // Those of an outline have a hole, as an outline has.
+        let hollow = !inside && self.figure_now(chosen).is_some_and(|f| !f.is_line());
+        let hole = |white: bool| {
+            let hole = div().size(px(6.0)).rounded_full().bg(t.panel).when(white, |d| d.border_1().border_color(t.line));
+            div().absolute().inset_0().flex().items_center().justify_center().child(hole)
+        };
         let opacity = self.opacity_now(chosen);
         let own = now.filter(|c| is_custom(&all, *c, opacity)).map(|c| (c, opacity));
         // The custom one stays there while another is in use.
@@ -3458,7 +3536,7 @@ impl Viewer {
             .border_color(if own.is_some() { t.accent } else { gpui::transparent_black() })
             .p(px(2.0))
             .child(if let Some((c, opacity)) = custom {
-                super::color::swatch(c, opacity).size_full().rounded_full().into_any_element()
+                super::color::swatch(c, opacity).relative().size_full().rounded_full().when(hollow, |d| d.child(hole(false))).into_any_element()
             } else {
                 div().size_full().rounded_full().border_1().border_color(t.faint).flex().items_center().justify_center()
                     .child(svg().path("plus").size(px(10.0)).text_color(t.text)).into_any_element()
@@ -3472,8 +3550,8 @@ impl Viewer {
                 this.markup.for_inside = inside;
                 this.toggle_picker(chosen, custom, window, cx);
             }));
-        let any = div().relative().child(any).children(self.color_picker(chosen, up, t, cx).filter(|_| self.picks_inside() == inside));
-        let row = div().flex().items_center().gap(px(5.0)).px(px(4.0));
+        let any = div().relative().child(any).children(self.color_picker(chosen, opens, t, cx).filter(|_| self.picks_inside() == inside));
+        let row = div().flex().items_center().gap(px(5.0)).map(|d| if opens.is_upright() { d.flex_col().py(px(4.0)) } else { d.px(px(4.0)) });
         row.children(all.into_iter().enumerate().map(|(i, c)| {
             div()
                 .id(("color", i))
@@ -3483,7 +3561,7 @@ impl Viewer {
                 .border_color(if Some(c) == now && own.is_none() { t.accent } else { gpui::transparent_black() })
                 .p(px(2.0))
                 // White would not show on a light bar.
-                .child(div().size_full().rounded_full().bg(color(c)).when(c == [255; 3], |d| d.border_1().border_color(t.line)))
+                .child(div().relative().size_full().rounded_full().bg(color(c)).when(c == [255; 3], |d| d.border_1().border_color(t.line)).when(hollow, |d| d.child(hole(c == [255; 3]))))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.close_picker(cx);
                     this.markup.for_inside = inside;
@@ -3495,7 +3573,7 @@ impl Viewer {
 
     /// The colours for several things at once.
     pub(super) fn group_colors(&mut self, now: Rgb, up: bool, t: Theme, cx: &mut Context<Self>) -> Div {
-        self.colors(STRONG, Some(now), true, up, t, cx)
+        self.colors(STRONG, Some(now), true, Opens::of(up), t, cx)
     }
 
     /// The bar of tools at the bottom of the pages, and above it what goes with the one in use.
@@ -3523,25 +3601,26 @@ impl Viewer {
                     Tool::Draw => Some(Measure::Pen),
                     _ => None,
                 };
-                let size = size.map(|what| self.size_control(what, chosen, (true, room), t, cx));
+                let size = size.map(|what| self.size_control(what, chosen, (Opens::Up, room), t, cx));
                 // On two rows, as one would be too wide for many windows.
-                let faces = (tool == Tool::Text).then(|| self.face_control(chosen, false, t, cx));
+                let faces = (tool == Tool::Text).then(|| self.face_control(chosen, Opens::Up, t, cx));
                 let figure = if let Tool::Figure(figure) = tool { Some(figure) } else { None };
                 // What is chosen can be another one than what the tool makes.
                 let own = self.chosen().filter(|_| chosen).and_then(|(_, a)| if let Kind::Figure(f) = a.kind { Some(f) } else { None });
                 let figure = own.or(figure);
-                let more = matches!(tool, Tool::Text | Tool::Figure(_)).then(|| div().flex().flex_none().items_center().child(between(t)).child(self.order_and_delete(chosen, t, cx)));
+                let more = matches!(tool, Tool::Text | Tool::Figure(_)).then(|| div().flex().flex_none().items_center().child(between(t)).child(self.order_and_delete(chosen, Opens::Up, false, t, cx)));
                 let row = if let Some(figure) = figure {
-                    self.figure_rows(figure, chosen, (true, room), more.unwrap_or_else(div), t, cx)
+                    self.figure_rows(figure, chosen, (Opens::Up, room), more.unwrap_or_else(div), t, cx)
                 } else {
-                    let row = div().flex().flex_wrap().items_center().gap(px(2.0)).child(self.colors(all, Some(now), chosen, true, t, cx));
-                    let freehand = (tool == Tool::Mark(Mark::Highlight)).then(|| self.freehand_switch(t, cx));
+                    let row = div().flex().flex_wrap().items_center().gap(px(2.0)).child(self.colors(all, Some(now), chosen, Opens::Up, t, cx));
+                    let freehand = (tool == Tool::Mark(Mark::Highlight)).then(|| self.freehand_switch(false, t, cx));
                     let row = row.when(size.is_some() || freehand.is_some(), |d| d.child(between(t))).children(freehand);
                     row.children(size).children(more)
                 };
                 Some(bar(t).flex_col().items_start().max_w(px(self.view.0 - 16.0)).children(faces).child(row))
             }
-            Some(Tool::Erase) => Some(bar(t).child(self.size_control(Measure::Eraser, false, (true, room), t, cx))),
+            Some(Tool::Erase) => Some(bar(t).child(self.size_control(Measure::Eraser, false, (Opens::Up, room), t, cx))),
+            Some(Tool::Place(_)) => self.shelf_bar(false, t, cx),
             Some(Tool::Field) => self.field_bar(room - 50.0, t, cx),
             Some(Tool::Redact) => Some(self.redact_bar(t, cx)),
             Some(Tool::Link) => Some(self.link_bar(t)),
@@ -3567,71 +3646,82 @@ impl Viewer {
 
     /// Whether the options of the tool in use are in a column beside the tools, for which there has to be room.
     pub(super) fn has_options_beside(&self, cx: &App) -> bool {
-        let tool = matches!(self.markup.tool, Some(Tool::Mark(_) | Tool::Comment | Tool::Text | Tool::Draw | Tool::Erase | Tool::Figure(_)));
+        let tool = matches!(self.markup.tool, Some(Tool::Mark(_) | Tool::Comment | Tool::Text | Tool::Draw | Tool::Erase | Tool::Figure(_) | Tool::Place(_)));
         tool && self.view.0 >= 420.0 && Settings::of(cx).tools_side != ToolsSide::Bottom
     }
 
+    /// The same as in the bar at the bottom and in the same order, from top to bottom.
     fn options_beside(&mut self, chosen: bool, t: Theme, cx: &mut Context<Self>) -> Div {
         let Some(tool) = self.markup.tool else { return div() };
-        // The lists open upwards, from about the middle.
-        let room = self.view.1 / 2.0 - 60.0;
-        let line = || div().w_full().h(px(1.0)).my(px(3.0)).bg(t.line);
-        let panel = bar(t).id("options-beside").flex_col().items_start().gap(px(4.0)).when(tool != Tool::Erase, |d| d.w(px(BESIDE))).max_h(px(self.view.1 - 16.0));
+        let left = Settings::of(cx).tools_side == ToolsSide::Left;
+        let opens = if left { Opens::Right } else { Opens::Left };
+        if let Tool::Place(_) = tool {
+            return div().children(self.shelf_bar(true, t, cx));
+        }
+        let room = self.view.1 - 60.0;
         // In a low window the last ones can be scrolled to.
-        let panel = panel.overflow_y_scroll();
-        let panel = match tool {
-            Tool::Erase => panel.child(self.size_control(Measure::Eraser, false, (true, room), t, cx)),
-            Tool::Figure(figure) => {
-                let own = self.chosen().filter(|_| chosen).and_then(|(_, a)| if let Kind::Figure(f) = a.kind { Some(f) } else { None });
-                let kinds = div().flex().children(self.figure_buttons(figure, t, cx));
-                let looks = self.figure_column(own.unwrap_or(figure), chosen, room, t, cx);
-                panel.child(kinds).child(line()).child(looks).child(line()).child(self.order_and_delete(chosen, t, cx))
-            }
-            _ => {
-                let (all, now) = (Markup::palette(tool), self.color_now(chosen).unwrap_or(self.markup.paint(tool).color));
-                let colors = self.colors(all, Some(now), chosen, true, t, cx).flex_wrap();
-                let marks = tool == Tool::Mark(Mark::Highlight);
-                let size = match tool {
-                    Tool::Text => Some(Measure::Text),
-                    Tool::Draw => Some(Measure::Pen),
-                    _ if marks && self.marks_freely(self.current_page()) => Some(Measure::Marker),
-                    _ => None,
-                };
-                let size = size.map(|what| self.size_control(what, chosen, (true, room), t, cx));
-                let faces = (tool == Tool::Text).then(|| self.face_control(chosen, true, t, cx));
-                let freehand = marks.then(|| self.freehand_switch(t, cx));
-                let more = (tool == Tool::Text).then(|| self.order_and_delete(chosen, t, cx));
-                let panel = panel.children(faces).child(colors).children(freehand).children(size);
-                panel.when(more.is_some(), |d| d.child(line())).children(more)
-            }
+        let column = bar(t).id("options-beside").flex_col().max_h(px(self.view.1 - 16.0)).overflow_y_scroll();
+        if let Tool::Figure(figure) = tool {
+            let own = self.chosen().filter(|_| chosen).and_then(|(_, a)| if let Kind::Figure(f) = a.kind { Some(f) } else { None });
+            let kinds = bar(t).flex_col().children(self.figure_buttons(figure, t, cx));
+            let looks = self.figure_columns(own.unwrap_or(figure), chosen, (opens, room), t, cx);
+            let looks = column.child(looks).child(across(t)).child(self.order_and_delete(chosen, opens, own.unwrap_or(figure).is_line(), t, cx));
+            let both = div().flex().items_center().gap(px(8.0));
+            return if left { both.child(kinds).child(looks) } else { both.child(looks).child(kinds) };
+        }
+        let marks = tool == Tool::Mark(Mark::Highlight);
+        let size = match tool {
+            Tool::Text => Some(Measure::Text),
+            Tool::Draw => Some(Measure::Pen),
+            Tool::Erase => Some(Measure::Eraser),
+            _ if marks && self.marks_freely(self.current_page()) => Some(Measure::Marker),
+            _ => None,
         };
-        div().child(panel)
+        let faces = (tool == Tool::Text).then(|| self.face_control(chosen, opens, t, cx));
+        let colors = (tool != Tool::Erase).then(|| {
+            let now = self.color_now(chosen).unwrap_or(self.markup.paint(tool).color);
+            self.colors(Markup::palette(tool), Some(now), chosen, opens, t, cx)
+        });
+        let freehand = marks.then(|| self.freehand_switch(true, t, cx));
+        let size = size.map(|what| self.size_control(what, chosen, (opens, room), t, cx));
+        let more = (tool == Tool::Text).then(|| self.order_and_delete(chosen, opens, true, t, cx));
+        // With a line between all of them.
+        let parts = [faces.map(|d| d.into_any_element()), colors.map(|d| d.into_any_element()), freehand.map(|d| d.into_any_element()), size.map(|d| d.into_any_element()), more.map(|d| d.into_any_element())];
+        let parts = parts.into_iter().flatten().enumerate().flat_map(|(i, part)| [(i > 0).then(|| across(t).into_any_element()), Some(part)]).flatten();
+        div().child(column.children(parts))
     }
 
-    fn freehand_switch(&self, t: Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// In an upright bar it is a picture, as the word is too wide.
+    fn freehand_switch(&self, upright: bool, t: Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         let on = self.markup.options.freehand;
-        let button = div().id("freehand").h(px(30.0)).px(px(8.0)).flex().items_center().rounded(px(6.0)).tooltip(tip("Draw freely, also over text".into()));
-        button.map(|d| if on { d.bg(t.pressed) } else { d.hover(|s| s.bg(t.hover)) }).child("Freehand").on_click(cx.listener(|this, _, _, cx| {
+        let button = if upright {
+            icon_button("pen", "Freehand: draw also over text", if on { Look::On } else { Look::Normal }, t)
+        } else {
+            let button = div().id("freehand").h(px(30.0)).px(px(8.0)).flex().items_center().rounded(px(6.0)).tooltip(tip("Draw freely, also over text".into()));
+            button.map(|d| if on { d.bg(t.pressed) } else { d.hover(|s| s.bg(t.hover)) }).child("Freehand")
+        };
+        button.on_click(cx.listener(|this, _, _, cx| {
             this.markup.options.freehand = !this.markup.options.freehand;
             cx.notify();
         }))
     }
 
-    /// For what is chosen. They are always there, so that choosing something moves nothing.
-    fn order_and_delete(&mut self, chosen: bool, t: Theme, cx: &mut Context<Self>) -> Div {
-        let stack = if chosen { self.stack_control(true, t, cx) } else { div().child(icon_button("layers", "Order", Look::Disabled, t)) };
+    /// For what is chosen, below each other if `upright`. They are always there, so that choosing something moves nothing.
+    fn order_and_delete(&mut self, chosen: bool, opens: Opens, upright: bool, t: Theme, cx: &mut Context<Self>) -> Div {
+        let stack = if chosen { self.stack_control(opens, t, cx) } else { div().child(icon_button("layers", "Order", Look::Disabled, t)) };
         let delete = icon_button("delete", "Delete (Del)", if chosen { Look::Normal } else { Look::Disabled }, t);
         let delete = delete.on_click(cx.listener(|this, _, window, cx| {
             if this.fits_tool() {
                 this.delete_chosen(window, cx);
             }
         }));
-        div().flex().flex_none().items_center().gap(px(2.0)).child(stack).child(delete)
+        div().flex().when(upright, |d| d.flex_col()).flex_none().items_center().gap(px(2.0)).child(stack).child(delete)
     }
 
     /// The tools in their groups. Those that have no room go in the list at the end, before those that are always there.
     fn slots(&self, upright: bool) -> (Vec<Vec<Slot>>, Vec<Slot>) {
-        use Slot::{Panel, Tool as One};
+        use super::shelf::Stock;
+        use Slot::Tool as One;
         let mut groups = vec![
             vec![
                 Slot::Pointer,
@@ -3651,9 +3741,9 @@ impl Viewer {
                 One("shapes", "Shape", Tool::Figure(self.markup.options.figure)),
             ],
             vec![
-                Panel("picture", "Image", Self::insert_picture),
-                Panel("sign", "Signature", Self::sign),
-                Panel("stamp", "Stamp", Self::open_stamps),
+                One("picture", "Image", Tool::Place(Stock::Image)),
+                One("sign", "Signature", Tool::Place(Stock::Signature)),
+                One("stamp", "Stamp", Tool::Place(Stock::Stamp)),
             ],
             vec![One("form", "Form field", Tool::Field)],
         ];
@@ -3686,6 +3776,7 @@ impl Viewer {
             Slot::Panel(..) => false,
         };
         let act = |slot: Slot, this: &mut Self, window: &mut Window, cx: &mut Context<Self>| match slot {
+            Slot::Tool(_, _, Tool::Place(stock)) => this.open_shelf(stock, window, cx),
             Slot::Tool(_, _, tool) => this.pick(Some(tool), cx),
             Slot::Pointer => this.pick(None, cx),
             Slot::Panel(_, _, open) => open(this, window, cx),
@@ -3805,7 +3896,7 @@ impl Viewer {
         // Under the mouse it stays where it is, also when what it is for gets larger.
         let id = a.as_ref().filter(|_| self.markup.editing != Some(Editing::NewText(page))).map_or(usize::MAX, |a| a.id);
         let place = CardPlace { of: (page, id), at, scroll: self.scroll, zoom: self.zoom };
-        let held = self.markup.over_card || self.markup.sizes.is_some_and(|s| s.1) || self.is_picking(true) || self.markup.list == Some(List::Line);
+        let held = self.markup.over_card || self.markup.sizes.is_some_and(|s| s.1) || self.is_picking(true) || matches!(self.markup.list, Some(List::Line(_)));
         let at = match &self.markup.card {
             Some(old) if held && !comment && (old.of, old.scroll, old.zoom) == (place.of, place.scroll, place.zoom) => old.at,
             _ => {
@@ -3818,10 +3909,10 @@ impl Viewer {
         let up = row_at > self.view.1 - row_at - 42.0;
         let room = if up { row_at } else { self.view.1 - row_at - 42.0 } - 16.0;
         let now = if figure.is_none() { self.color_now(true) } else { None };
-        let colors = palette.zip(a.as_ref()).filter(|_| !locked && figure.is_none()).map(|(all, a)| self.colors(all, now.or(Some(a.color)), true, up, t, cx));
-        let pen = is_drawn.then(|| self.size_control(Measure::Pen, true, (up, room), t, cx));
-        let size = measure.map(|what| self.size_control(what, true, (up, room), t, cx));
-        let stack = (!locked && !comment).then(|| self.stack_control(up, t, cx));
+        let colors = palette.zip(a.as_ref()).filter(|_| !locked && figure.is_none()).map(|(all, a)| self.colors(all, now.or(Some(a.color)), true, Opens::of(up), t, cx));
+        let pen = is_drawn.then(|| self.size_control(Measure::Pen, true, (Opens::of(up), room), t, cx));
+        let size = measure.map(|what| self.size_control(what, true, (Opens::of(up), room), t, cx));
+        let stack = (!locked && !comment).then(|| self.stack_control(Opens::of(up), t, cx));
         let crop = is_cropped.then(|| {
             let look = if self.markup.cropping { Look::On } else { Look::Normal };
             small("crop", "Crop", look, t).on_click(cx.listener(|this, _, _, cx| {
@@ -3851,12 +3942,12 @@ impl Viewer {
                 })))
             });
         let row = if let Some(figure) = figure {
-            self.figure_rows(figure, true, (up, room), tail, t, cx)
+            self.figure_rows(figure, true, (Opens::of(up), room), tail, t, cx)
         } else {
             let row = div().flex().flex_wrap().items_center().gap(px(2.0));
             row.when(!locked, |d| d.children(colors).children(size).children(pen).children(crop).child(div().flex_1()).child(tail))
         };
-        let faces = has_faces.then(|| self.face_control(true, false, t, cx));
+        let faces = has_faces.then(|| self.face_control(true, Opens::Up, t, cx));
 
         let fixed = a.as_ref().filter(|a| a.fixed_text || a.kind == Kind::Text).map(|a| a.text.clone());
         let is_fixed = fixed.is_some();
@@ -3965,6 +4056,21 @@ fn outline(figure: Figure, [l, t, r, b]: [f32; 4], round: f32) -> Vec<Spot> {
 /// A line between things in a bar.
 fn between(t: Theme) -> Div {
     div().flex_none().w(px(1.0)).h(px(18.0)).mx(px(3.0)).bg(t.line)
+}
+
+/// A font that systems have which looks like one of those that are part of every PDF viewer.
+fn system_font(family: Family) -> &'static str {
+    let names = match () {
+        _ if cfg!(windows) => ["Arial", "Times New Roman", "Courier New"],
+        _ if cfg!(target_os = "macos") => ["Helvetica", "Times", "Courier"],
+        _ => ["Liberation Sans", "Liberation Serif", "Liberation Mono"],
+    };
+    names[match family { Family::Sans => 0, Family::Serif => 1, Family::Mono => 2 }]
+}
+
+/// The same between the parts of an upright bar.
+fn across(t: Theme) -> Div {
+    div().flex_none().h(px(1.0)).w(px(20.0)).my(px(3.0)).bg(t.line)
 }
 
 /// What something is turned by, with its middle at a point.

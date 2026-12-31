@@ -144,9 +144,14 @@ impl Viewer {
         cx.notify();
     }
 
+    /// Whether something at a point is marked already, which a press takes away again.
+    pub(super) fn is_redacted_at(&self, page: usize, at: Spot) -> bool {
+        self.redaction.areas.iter().any(|a| a.page == page && holds(a.rect, at))
+    }
+
     pub(super) fn redact_cursor(&self) -> CursorStyle {
         let (page, x, y) = self.point_on_page(self.mouse);
-        if self.redaction.areas.iter().any(|a| a.page == page && holds(a.rect, (x, y))) {
+        if self.is_redacted_at(page, (x, y)) {
             return CursorStyle::PointingHand;
         }
         let over = self.texts.get(&page).is_some_and(|text| text.is_over(x, y));

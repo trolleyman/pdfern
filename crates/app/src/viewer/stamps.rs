@@ -1,12 +1,11 @@
 //! Stamps to put on pages. People make their own, of a word or a picture, and these are kept for the next time.
 use super::markup::STRONG;
-use super::signature::{Signature, card, small_button};
+use super::shelf::{Thing, around};
+use super::signature::Signature;
 use super::*;
 use crate::settings::signatures as store;
 use pdfrond::{New, Rgb, RubberStamp};
 
-/// Of a card, in window pixels.
-const CARD: (f32, f32) = (134.0, 72.0);
 /// How wide a picture is on the page at first, and how high at most, in points.
 const PICTURE: (f32, f32) = (150.0, 110.0);
 /// Larger pictures are made smaller.
@@ -18,7 +17,7 @@ const HEAD: &str = "stamp of a word";
 
 /// A stamp of a word, with what is to be below it when it is used.
 #[derive(Clone, PartialEq, Debug)]
-struct Wording {
+pub(super) struct Wording {
     word: String,
     color: Rgb,
     author: bool,
@@ -27,7 +26,7 @@ struct Wording {
 }
 
 #[derive(Clone)]
-enum Stamp {
+pub(super) enum Stamp {
     Word(Wording),
     Picture(Signature),
 }
@@ -63,7 +62,7 @@ impl Wording {
 }
 
 impl Stamp {
-    fn saved() -> Vec<Stamp> {
+    pub(super) fn saved() -> Vec<Stamp> {
         let read = |data: Vec<u8>| match Wording::read(&data) {
             Some(word) => Some(Stamp::Word(word)),
             None => data.starts_with(b"\x89PNG").then(|| Stamp::Picture(Signature::picture(data))),
@@ -71,10 +70,52 @@ impl Stamp {
         store::stamps().into_iter().filter_map(read).collect()
     }
 
-    fn data(&self) -> Vec<u8> {
+    pub(super) fn data(&self) -> Vec<u8> {
         match self {
             Stamp::Word(word) => word.data(),
             Stamp::Picture(picture) => picture.data(),
+        }
+    }
+
+    /// How large it is on a page at first, in points.
+    pub(super) fn size(&self, document: &Document, cx: &App) -> Option<(f32, f32)> {
+        match self {
+            Stamp::Word(word) => {
+                let details = word.details(&comments::own_name(cx), &comments::date_and_time());
+                Some(document.stamp_size(&RubberStamp { name: &word.word, details: &details, color: word.color }))
+            }
+            Stamp::Picture(picture) => {
+                let picture = picture.pixels()?;
+                let scale = (PICTURE.0 / picture.0).min(PICTURE.1 / picture.1);
+                Some((picture.0 * scale, picture.1 * scale))
+            }
+        }
+    }
+
+    /// Calls `f` with it as something to add to a page, `fit` as large as at first. `name` is who puts it there.
+    pub(super) fn with_new<R>(&self, middle: (f32, f32), fit: f32, name: &str, f: impl FnOnce(New) -> R) -> Option<R> {
+        match self {
+            Stamp::Word(word) => {
+                let details = word.details(name, &comments::date_and_time());
+                let stamp = RubberStamp { name: &word.word, details: &details, color: word.color };
+                Some(f(New::Stamp { stamp, center: middle, scale: fit }))
+            }
+            Stamp::Picture(picture) => {
+                let picture = markup::read_picture(&picture.data())?;
+                let scale = (PICTURE.0 / picture.width as f32).min(PICTURE.1 / picture.height as f32) * fit;
+                Some(f(New::Picture { shape: around(&picture, middle, scale), picture: &picture }))
+            }
+        }
+    }
+
+    /// It in the middle of a card.
+    pub(super) fn draw(&self, area: (f32, f32), cx: &App) -> AnyElement {
+        match self {
+            Stamp::Word(word) => {
+                let details = word.details(&comments::own_name(cx), &comments::date_and_time());
+                face(&word.word, &details, word.color, (area.0 - 10.0, 11.0)).into_any_element()
+            }
+            Stamp::Picture(picture) => picture.draw(area),
         }
     }
 }
@@ -90,21 +131,18 @@ struct Making {
 }
 
 pub(super) struct Stamping {
-    saved: Vec<Stamp>,
-    /// Otherwise the saved ones show.
-    new: Option<Making>,
-    /// Which one is asked about before it is removed.
-    removing: Option<usize>,
+    new: Making,
 }
 
-fn as_png(data: &[u8]) -> Option<Vec<u8>> {
+/// A picture as a PNG file, no larger than `most` pixels on its longer side.
+pub(super) fn as_png(data: &[u8], most: u32) -> Option<Vec<u8>> {
     use image::ImageDecoder;
     let mut decoder = image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format().ok()?.into_decoder().ok()?;
     let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
     let mut picture = image::DynamicImage::from_decoder(decoder).ok()?;
     picture.apply_orientation(orientation);
-    if picture.width().max(picture.height()) > MOST {
-        picture = picture.resize(MOST, MOST, image::imageops::FilterType::Triangle);
+    if picture.width().max(picture.height()) > most {
+        picture = picture.resize(most, most, image::imageops::FilterType::Triangle);
     }
     let mut png = std::io::Cursor::new(vec![]);
     picture.into_rgba8().write_to(&mut png, image::ImageFormat::Png).ok()?;
@@ -123,33 +161,18 @@ fn face(word: &str, details: &str, color: Rgb, (wide, large): (f32, f32)) -> Div
 }
 
 impl Viewer {
-    pub(super) fn open_stamps(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.document.is_none() {
-            return;
-        }
-        self.pick(None, cx);
-        let saved = Stamp::saved();
-        let none = saved.is_empty();
-        self.stamping = Some(Stamping { saved, new: None, removing: None });
-        // So that Escape closes it.
-        self.focus.focus(window, cx);
-        if none {
-            self.make_stamp(window, cx);
-        }
-        cx.notify();
-    }
-
     /// Whether the panel was open.
     pub(super) fn close_stamps(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let was_open = self.stamping.take().is_some();
         if was_open {
+            self.leave_empty_shelf(cx);
             self.focus.focus(window, cx);
             cx.notify();
         }
         was_open
     }
 
-    fn make_stamp(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn make_stamp(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let field = cx.new(|cx| {
             let mut field = Field::new("Text, such as Approved", cx);
             field.longest = Some(LONGEST);
@@ -165,15 +188,12 @@ impl Viewer {
             FieldEvent::Tab { .. } => {}
         });
         field.update(cx, |f, cx| f.take_focus(window, cx));
-        if let Some(stamping) = &mut self.stamping {
-            stamping.removing = None;
-            stamping.new = Some(Making { wording: Wording::new(), by_picture: false, picture: None, field, _subscription: subscription });
-        }
+        self.stamping = Some(Stamping { new: Making { wording: Wording::new(), by_picture: false, picture: None, field, _subscription: subscription } });
         cx.notify();
     }
 
     fn change_stamp(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Wording)) {
-        if let Some(new) = self.stamping.as_mut().and_then(|s| s.new.as_mut()) {
+        if let Some(Stamping { new }) = &mut self.stamping {
             change(&mut new.wording);
             cx.notify();
         }
@@ -181,7 +201,7 @@ impl Viewer {
 
     /// The one being made, once there is enough of it.
     fn made_stamp(&self) -> Option<Stamp> {
-        let new = self.stamping.as_ref()?.new.as_ref()?;
+        let new = &self.stamping.as_ref()?.new;
         if new.by_picture {
             return new.picture.clone().map(Stamp::Picture);
         }
@@ -189,45 +209,12 @@ impl Viewer {
         (!word.is_empty()).then(|| Stamp::Word(Wording { word: word.into(), ..new.wording.clone() }))
     }
 
-    /// Saves the new one, and puts it on the page.
+    /// Saves the new one, which then follows the mouse to where it should go.
     fn add_new_stamp(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(made) = self.made_stamp() else { return };
-        if let Some(stamping) = &mut self.stamping {
-            stamping.saved.push(made.clone());
-        }
-        self.keep_stamps(cx);
-        self.add_stamp(&made, window, cx);
-    }
-
-    fn keep_stamps(&mut self, cx: &mut Context<Self>) {
-        let Some(stamping) = &self.stamping else { return };
-        let all: Vec<Vec<u8>> = stamping.saved.iter().map(Stamp::data).collect();
-        if let Err(e) = store::save_stamps(&all) {
-            self.say(format!("Could not save the stamps: {e}"), cx);
-        }
-        cx.notify();
-    }
-
-    fn add_stamp(&mut self, stamp: &Stamp, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_stamps(window, cx);
-        match stamp {
-            Stamp::Word(word) => {
-                let details = word.details(&comments::own_name(cx), &comments::date_and_time());
-                let Some(document) = self.document.clone() else { return };
-                let stamp = RubberStamp { name: &word.word, details: &details, color: word.color };
-                let (w, h) = document.stamp_size(&stamp);
-                let (page, middle, fit) = self.spot_for(w, h);
-                self.add_chosen(page, New::Stamp { stamp, center: middle, scale: fit }, cx);
-            }
-            Stamp::Picture(picture) => {
-                let Some(picture) = markup::read_picture(&picture.data()) else { return };
-                let scale = (PICTURE.0 / picture.width as f32).min(PICTURE.1 / picture.height as f32);
-                self.put_picture(&picture, scale, cx);
-                if self.markup.chosen_place().is_some() {
-                    self.name_step("add stamp");
-                }
-            }
-        }
+        self.stamping = None;
+        self.focus.focus(window, cx);
+        self.put_on_shelf(Thing::Stamp(made), cx);
     }
 
     fn choose_stamp_picture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -238,8 +225,8 @@ impl Viewer {
                 Ok(None) => return,
                 Err(e) => return drop(this.update(cx, |this, cx| this.say(e, cx))),
             };
-            let picture = cx.background_executor().spawn(async move { as_png(&chosen.data).ok_or(chosen.name) }).await;
-            let _ = this.update(cx, |this, cx| match (picture, this.stamping.as_mut().and_then(|s| s.new.as_mut())) {
+            let picture = cx.background_executor().spawn(async move { as_png(&chosen.data, MOST).ok_or(chosen.name) }).await;
+            let _ = this.update(cx, |this, cx| match (picture, this.stamping.as_mut().map(|s| &mut s.new)) {
                 (Ok(png), Some(new)) => {
                     new.picture = Some(Signature::picture(png));
                     cx.notify();
@@ -251,127 +238,18 @@ impl Viewer {
         .detach();
     }
 
-    fn ask_about_stamp(&mut self, at: Option<usize>, cx: &mut Context<Self>) {
-        if let Some(stamping) = &mut self.stamping {
-            stamping.removing = at;
-            cx.notify();
-        }
-    }
-
-    fn remove_stamp(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(stamping) = &mut self.stamping else { return };
-        stamping.removing = None;
-        if at < stamping.saved.len() {
-            stamping.saved.remove(at);
-        }
-        let none = stamping.saved.is_empty();
-        self.keep_stamps(cx);
-        if none {
-            self.make_stamp(window, cx);
-        }
-    }
-
     pub(super) fn stamps_panel(&self, t: Theme, cx: &mut Context<Self>) -> Option<Div> {
         let stamping = self.stamping.as_ref()?;
         let panel = Self::panel(t).w(px((self.content.0 - 24.0).min(460.0))).occlude();
-        let panel = match &stamping.new {
-            Some(new) => self.new_stamp(new, !stamping.saved.is_empty(), panel, t, cx),
-            None => self.saved_stamps(stamping, panel, t, cx),
-        };
+        let panel = self.new_stamp(&stamping.new, panel, t, cx);
         Some(Self::over_pages().child(panel))
     }
 
-    /// The saved ones as cards. A click puts one on the page.
-    fn saved_stamps(&self, stamping: &Stamping, panel: Div, t: Theme, cx: &mut Context<Self>) -> Div {
-        let (name, now) = (comments::own_name(cx), comments::date_and_time());
-        let cards = stamping.saved.iter().enumerate().map(|(i, stamp)| {
-            let group = SharedString::from(format!("stamp-{i}"));
-            let remove = div()
-                .id(("stamp-remove", i))
-                .absolute()
-                .top(px(3.0))
-                .right(px(3.0))
-                .size(px(22.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(5.0))
-                .bg(t.panel)
-                .invisible()
-                .group_hover(group.clone(), |s| s.visible())
-                .child(svg().path("delete").size(px(14.0)).text_color(t.text))
-                .tooltip(tip("Remove".into()))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.ask_about_stamp(Some(i), cx);
-                }));
-            let keep = small_button(("stamp-keep", i), "Keep", t).on_click(cx.listener(|this, _, _, cx| {
-                cx.stop_propagation();
-                this.ask_about_stamp(None, cx);
-            }));
-            let gone = small_button(("stamp-gone", i), "Remove", t).on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.remove_stamp(i, window, cx);
-            }));
-            let ask = div().absolute().size_full().bg(t.panel).flex().flex_col().items_center().justify_center().gap_1();
-            let ask = ask.child("Remove it?").child(div().flex().gap_1().child(keep).child(gone));
-            let asking = stamping.removing == Some(i);
-            let shown = match stamp {
-                Stamp::Word(word) => face(&word.word, &word.details(&name, &now), word.color, (CARD.0 - 12.0, 12.5)).into_any_element(),
-                Stamp::Picture(picture) => picture.draw(CARD),
-            };
-            card(("stamp", i), t)
-                .group(group)
-                .hover(|s| s.border_color(t.accent))
-                .child(shown)
-                .map(|d| if asking { d.child(ask) } else { d.child(remove) })
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    let chosen = this.stamping.as_ref().filter(|s| s.removing.is_none()).and_then(|s| s.saved.get(i).cloned());
-                    if let Some(chosen) = chosen {
-                        this.add_stamp(&chosen, window, cx);
-                    }
-                }))
-        });
-        let new = div()
-            .id("stamp-new")
-            .w(px(CARD.0))
-            .h(px(CARD.1))
-            .rounded(px(6.0))
-            .border_1()
-            .border_dashed()
-            .border_color(t.faint)
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap_1()
-            .text_color(t.faint)
-            .hover(|s| s.bg(t.hover))
-            .child(svg().path("plus").size(px(18.0)).text_color(t.faint))
-            .child("New")
-            .on_click(cx.listener(|this, _, window, cx| this.make_stamp(window, cx)));
-        panel
-            .child(Self::panel_title("Stamps"))
-            .child(div().id("stamps").max_h(px(330.0)).overflow_y_scroll().flex().flex_wrap().gap(px(9.0)).children(cards).child(new))
-            .child(div().flex().justify_end().child(text_button("stamps-cancel", "Cancel", false, t).on_click(cx.listener(|this, _, window, cx| {
-                this.close_stamps(window, cx);
-            }))))
-    }
-
-    fn new_stamp(&self, new: &Making, has_others: bool, panel: Div, t: Theme, cx: &mut Context<Self>) -> Div {
-        let back = has_others.then(|| {
-            icon_button("left", "Back", Look::Normal, t).on_click(cx.listener(|this, _, window, cx| {
-                if let Some(stamping) = &mut this.stamping {
-                    stamping.new = None;
-                }
-                this.focus.focus(window, cx);
-                cx.notify();
-            }))
-        });
+    fn new_stamp(&self, new: &Making, panel: Div, t: Theme, cx: &mut Context<Self>) -> Div {
         let this = cx.entity();
         let tabs = options(&[(false, "Text"), (true, "Picture")], new.by_picture, t, move |by_picture, window, cx| {
             this.update(cx, |this, cx| {
-                let Some(new) = this.stamping.as_mut().and_then(|s| s.new.as_mut()) else { return };
+                let Some(Stamping { new }) = &mut this.stamping else { return };
                 new.by_picture = by_picture;
                 if by_picture {
                     this.focus.focus(window, cx);
@@ -401,7 +279,7 @@ impl Viewer {
         };
         let ready = self.made_stamp().is_some();
         let panel = panel
-            .child(div().flex().items_center().gap_2().when(back.is_some(), |d| d.ml(px(-6.0))).children(back).child(Self::panel_title("New stamp")))
+            .child(Self::panel_title("New stamp"))
             .child(tabs)
             .child(area);
         let panel = if new.by_picture {
@@ -462,7 +340,7 @@ impl Viewer {
                     this.close_stamps(window, cx);
                 })))
                 .child(
-                    text_button("stamp-add", "Save and add", true, t)
+                    text_button("stamp-add", "Save and place", true, t)
                         .when(!ready, |d| d.opacity(0.4))
                         .on_click(cx.listener(|this, _, window, cx| this.add_new_stamp(window, cx))),
                 ),
