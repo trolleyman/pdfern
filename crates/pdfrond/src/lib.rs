@@ -78,7 +78,7 @@ pub use links::{Bookmark, Link, Target, typed_address};
 pub use optional::Layer;
 pub use outline::{BookmarkPlace, NewBookmark};
 pub use redact::Redacted;
-pub use running::{Extra, Facts, HeaderFooter, Running, Stamp, Watermark};
+pub use running::{Extra, Facts, HeaderFooter, PLACEHOLDERS, Running, Stamp, TypedLine, Watermark};
 pub use shrink::{Level, Shrinker};
 pub use sign::{NewSignature, Signature, SignatureMark};
 pub use words::PageText;
@@ -151,6 +151,8 @@ pub enum Show {
     Without(Vec<usize>),
     /// Nothing else, not even paper.
     Only(Vec<usize>),
+    /// All of it without the paper.
+    Bare,
 }
 
 /// One version of a document. Changing it makes a new version, which shares most of its memory with this one.
@@ -299,7 +301,7 @@ impl Document {
         let transform = page_transform(page, scale).post_translate(-(area[0] as f32), -(area[1] as f32));
         let mut run = interpret::Interpreter::new(&self.file, &self.cache, size, transform);
         run.canvas = Some(canvas);
-        let paper = !matches!(show, Show::Only(_));
+        let paper = !matches!(show, Show::Only(_) | Show::Bare);
         run.show = show;
         run.page(page);
         let warnings = run.warnings.into_iter().collect();

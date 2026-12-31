@@ -94,11 +94,11 @@ impl Viewer {
     }
 
     pub(super) fn can_undo(&self) -> bool {
-        self.can_step(false) || self.can_step_marks(false) || !self.versions.undo.is_empty()
+        self.can_step(false) || self.can_step_marks(false) || self.can_step_repeated(false) || !self.versions.undo.is_empty()
     }
 
     pub(super) fn can_redo(&self) -> bool {
-        self.can_step(true) || self.can_step_marks(true) || !self.versions.redo.is_empty()
+        self.can_step(true) || self.can_step_marks(true) || self.can_step_repeated(true) || !self.versions.redo.is_empty()
     }
 
     /// What undoing takes back, and what redoing does again. Empty if there is nothing or it has no name.
@@ -106,6 +106,8 @@ impl Viewer {
         [(&self.versions.undo, false), (&self.versions.redo, true)].map(|(steps, redo)| {
             if self.can_step_marks(redo) {
                 "mark".into()
+            } else if self.can_step_repeated(redo) {
+                "change header and footer".into()
             } else if self.can_step(redo) { if self.can_step_strokes(redo) { "draw".into() } else { "typing".into() } } else { steps.last().map(|s| s.1.clone()).unwrap_or_default() }
         })
     }
@@ -180,7 +182,7 @@ impl Viewer {
     /// Keeps the change that was going on, as one step to undo.
     pub(super) fn settle(&mut self, cx: &mut Context<Self>) {
         // What a panel beside the pages shows only counts once it is applied.
-        if self.leave_beside(cx) {
+        if self.leave_beside(cx) || self.keep_repeated(cx) {
             return;
         }
         let (Some(before), Some(document)) = (self.versions.before.take(), self.document.clone()) else { return };
@@ -226,7 +228,7 @@ impl Viewer {
         if self.signing.is_some() {
             return self.undo_stroke(cx);
         }
-        if self.step_typing(false, cx) || self.step_marks(false, cx) {
+        if self.step_typing(false, cx) || self.step_marks(false, cx) || self.step_repeated(false, cx) {
             return;
         }
         if self.leave_beside(cx) {
@@ -240,7 +242,7 @@ impl Viewer {
     }
 
     pub(super) fn redo(&mut self, cx: &mut Context<Self>) {
-        if self.signing.is_some() || self.step_typing(true, cx) || self.step_marks(true, cx) {
+        if self.signing.is_some() || self.step_typing(true, cx) || self.step_marks(true, cx) || self.step_repeated(true, cx) {
             return;
         }
         self.finish_markup(cx);
@@ -437,12 +439,14 @@ impl Viewer {
         self.keep_title(cx);
         self.keep_details(cx);
         self.finish_naming(cx);
+        let line = self.pause_lines(cx);
         let typing = self.pause_typing(cx);
         let document = self.document.clone().filter(|_| !self.versions.saving);
         let needed = elsewhere || self.can_save(cx);
         if after.is_none() {
             // Whoever saves while typing wants to go on typing.
             self.resume_typing(typing, window, cx);
+            self.resume_lines(line, window, cx);
         }
         let Some(document) = document.filter(|_| needed) else { return };
         let mut path = self.path.clone().filter(|_| !elsewhere);

@@ -200,7 +200,7 @@ impl Viewer {
     /// All of the dragging is a single step to undo.
     fn picked(&mut self, cx: &mut Context<Self>) {
         // Text of a page that is being edited goes on being edited.
-        if self.markup.picker.as_mut().is_some_and(|p| p.held.take().is_some()) && !self.is_typing_over() {
+        if self.markup.picker.as_mut().is_some_and(|p| p.held.take().is_some()) && !self.is_typing_over() && self.repeated.is_none() {
             self.settle(cx);
         }
     }
@@ -209,7 +209,7 @@ impl Viewer {
     pub(super) fn close_picker(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(picker) = self.markup.picker.take() else { return false };
         if picker.held.is_some() {
-            if self.is_changing() && !self.is_typing_over() {
+            if self.is_changing() && !self.is_typing_over() && self.repeated.is_none() {
                 self.abandon(cx);
             } else {
                 self.use_color(picker.chosen, picker.before, picker.opacity_before, cx);
@@ -237,6 +237,7 @@ impl Viewer {
     /// Above or below the button that opened it.
     pub(super) fn color_picker(&self, chosen: bool, opens: markup::Opens, t: Theme, cx: &mut Context<Self>) -> Option<Div> {
         let picker = self.markup.picker.as_ref().filter(|p| p.chosen == chosen)?;
+        let is_opaque = if chosen { self.is_typing_over() } else { self.repeated.is_some() };
         let (hue, strength, light, held) = (picker.hue, picker.strength, picker.light, picker.held);
         let area = |part: Part, h: f32, place: Rc<Cell<Point<Pixels>>>, cx: &mut Context<Self>| {
             div()
@@ -281,7 +282,7 @@ impl Viewer {
         let clear = div().flex().flex_col().gap(px(4.0)).text_size(px(12.0)).text_color(t.faint)
             .child(div().flex().justify_between().child("Opacity").child(percent))
             .child(clear);
-        let shown = swatch(to_rgb(hue, strength, light), if chosen && self.is_typing_over() { 1.0 } else { picker.opacity }).size(px(28.0)).flex_none().rounded(px(5.0)).border_1().border_color(t.line);
+        let shown = swatch(to_rgb(hue, strength, light), if is_opaque { 1.0 } else { picker.opacity }).size(px(28.0)).flex_none().rounded(px(5.0)).border_1().border_color(t.line);
         let before = Settings::of(cx).colors.clone();
         let before = (!before.is_empty()).then(|| {
             div().flex().gap(px(6.0)).children(before.into_iter().enumerate().map(|(i, (c, percent))| {
@@ -317,7 +318,7 @@ impl Viewer {
             .child(square)
             .child(strip)
             // Text that is a part of the page is always opaque.
-            .when(!(chosen && self.is_typing_over()), |d| d.child(clear))
+            .when(!is_opaque, |d| d.child(clear))
             .child(
                 div().flex().items_center().gap_2().child(shown).child(div().flex_1().min_w_0().child(boxed(&self.color_field, t))).child(
                     icon_button("dropper", "Take a colour from the page", Look::Normal, t).on_click(cx.listener(move |this, _, _, cx| {

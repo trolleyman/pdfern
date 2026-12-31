@@ -30,6 +30,7 @@ mod page_size;
 mod pages;
 pub mod recent;
 mod redact;
+mod repeated;
 #[cfg(not(target_family = "wasm"))]
 mod recovery;
 mod details;
@@ -329,8 +330,8 @@ enum Drag {
     Bookmark(u32, Point<Pixels>),
     /// Moving the frame for cropping, on this page.
     Crop(usize),
-    /// Moving something of the header or footer, on this page.
-    Extra(usize),
+    /// Moving something of the header or footer on this page, or selecting its text.
+    Lines(usize),
 }
 
 /// How far the sidebar is out, from 0 to 1.
@@ -459,6 +460,10 @@ pub struct Viewer {
     exporting: Option<images::Exporting>,
     /// The panel beside the pages.
     beside: Option<beside::Beside>,
+    /// The header and footer while they are changed.
+    repeated: Option<repeated::Repeated>,
+    /// The fields that these had until a moment ago, one of which may still have the focus.
+    left_fields: Vec<FocusHandle>,
     glide: pages::Glide,
     coast: Coast,
     arrange: arrange::Arrange,
@@ -662,6 +667,8 @@ impl Viewer {
             finder: None,
             exporting: None,
             beside: None,
+            repeated: None,
+            left_fields: vec![],
             glide: Default::default(),
             coast: Default::default(),
             arrange: Default::default(),
@@ -980,6 +987,7 @@ impl Viewer {
         self.imaging = None;
         self.finder = None;
         self.beside = None;
+        self.drop_repeated(cx);
         self.glide = Default::default();
         self.arrange.leave();
         self.maker.leave();
@@ -1144,7 +1152,7 @@ impl Viewer {
     fn height(&self) -> f32 {
         let Some(last) = self.sizes.len().checked_sub(1) else { return 0.0 };
         let high = self.sizes[self.row_of(last)].iter().map(|s| s.1).fold(0.0, f32::max);
-        self.top(last) + high * self.zoom + self.gap()
+        self.top(last) + high * self.zoom + self.gap() + self.repeated.as_ref().map_or(0.0, |r| r.below)
     }
 
     /// The last one, if there are several in a row.
@@ -1780,8 +1788,10 @@ impl Viewer {
         self.aimed = self.point_on_page(e.position).0;
         if self.beside.is_some() {
             self.beside_down(cx);
-            self.lines_down(e, window, cx);
             return cx.notify();
+        }
+        if self.repeated.is_some() {
+            return self.repeated_down(e, window, cx);
         }
         if !self.markup_down(e, window, cx) {
             let follows = e.click_count == 1 && !e.modifiers.shift && self.markup.tool.is_none();
@@ -1836,7 +1846,7 @@ impl Viewer {
             }
             Some(Drag::Markup) => self.markup_move(window, cx),
             Some(Drag::Crop(page)) => self.drag_crop(page, cx),
-            Some(Drag::Extra(page)) => self.drag_extra(page, cx),
+            Some(Drag::Lines(page)) => self.drag_lines(page, window, cx),
             Some(_) => {
                 if let Some((_, start)) = &self.pressed_link {
                     // A slight movement still counts as a click.
@@ -1850,8 +1860,8 @@ impl Viewer {
                 self.drag_out(window, cx);
                 cx.notify();
             }
-            None if self.beside.is_some() => {
-                let cursor = self.crop_cursor(cx).or_else(|| self.lines_cursor(cx));
+            None if self.beside.is_some() || self.repeated.is_some() => {
+                let cursor = self.crop_cursor(cx).or_else(|| self.lines_cursor());
                 if cursor != self.cursor {
                     self.cursor = cursor;
                     cx.notify();
@@ -2036,7 +2046,7 @@ impl Viewer {
             Some(Drag::SidebarEdge(grip)) => self.resize_sidebar(f32::from(self.mouse.x) + grip - self.corner.0),
             Some(Drag::Pages(_, start)) => self.drag_pages(start),
             Some(Drag::Bookmark(id, start)) => self.drag_bookmark(id, start),
-            Some(Drag::Markup | Drag::Crop(_) | Drag::Extra(_)) | None => {}
+            Some(Drag::Markup | Drag::Crop(_) | Drag::Lines(_)) | None => {}
         }
     }
 
@@ -2066,6 +2076,9 @@ impl Viewer {
         self.mouse = at;
         if self.beside.is_some() {
             return hold == Hold::Touch && self.crop_cursor(cx).is_some_and(|c| c != CursorStyle::OpenHand);
+        }
+        if self.repeated.is_some() {
+            return hold == Hold::Touch && self.finger_on_extra();
         }
         match (hold, self.markup.tool()) {
             // For these a tap has to stay one, or a phone would not show its keyboard.
@@ -3469,7 +3482,7 @@ impl Viewer {
             .overflow_hidden()
             .bg(t.desk)
             .map(|d| match () {
-                _ if matches!(self.drag, Some(Drag::Markup | Drag::Crop(_) | Drag::Extra(_))) => d.cursor(match self.cursor {
+                _ if matches!(self.drag, Some(Drag::Markup | Drag::Crop(_) | Drag::Lines(_))) => d.cursor(match self.cursor {
                     Some(CursorStyle::OpenHand) => CursorStyle::ClosedHand,
                     other => other.unwrap_or(CursorStyle::Arrow),
                 }),
@@ -3592,6 +3605,7 @@ impl Render for Viewer {
         // Typing can end in many ways, and its field no longer shows then.
         self.leave_field(window, cx);
         self.leave_title(window, cx);
+        self.leave_line(window, cx);
         self.leave_naming(window, cx);
         self.follow_attachments(window, cx);
         self.follow_layers();
@@ -3636,6 +3650,8 @@ impl Render for Viewer {
         self.update_float(window);
         self.update_text(cx);
         self.show_beside(cx);
+        self.show_repeated(cx);
+        self.follow_line(window, cx);
         // Not at every size on the way to another one.
         if self.slide.open == self.slide.goal {
             self.request(cx);
@@ -3773,8 +3789,8 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save(false, None, window, cx)))
             .on_action(cx.listener(|this, _: &SaveAs, window, cx| this.save(true, None, window, cx)))
             .on_action(cx.listener(|this, _: &Undo, _, cx| this.undo(cx)))
-            .on_action(cx.listener(|this, _: &UndoTyping, _, cx| if this.is_typing_on_page() { this.undo(cx) }))
-            .on_action(cx.listener(|this, _: &RedoTyping, _, cx| if this.is_typing_on_page() { this.redo(cx) }))
+            .on_action(cx.listener(|this, _: &UndoTyping, _, cx| if this.is_typing_on_page() || this.repeated.is_some() { this.undo(cx) }))
+            .on_action(cx.listener(|this, _: &RedoTyping, _, cx| if this.is_typing_on_page() || this.repeated.is_some() { this.redo(cx) }))
             .on_action(cx.listener(|this, _: &Redo, _, cx| this.redo(cx)))
             .on_action(cx.listener(|this, _: &Markup, _, cx| this.toggle_markup(cx)))
             .on_action(cx.listener(|this, _: &Highlight, _, cx| this.pick(Some(markup::Tool::Mark(pdfrond::Mark::Highlight)), cx)))
@@ -3803,6 +3819,10 @@ impl Render for Viewer {
                 }
                 if this.beside.is_some() && this.versions.asking.is_none() {
                     return this.apply_beside(window, cx);
+                }
+                if this.repeated.is_some() && this.versions.asking.is_none() {
+                    this.leave_repeated(window, cx);
+                    return;
                 }
                 #[cfg(not(target_family = "wasm"))]
                 if this.versions.asking.is_none() {
@@ -3936,7 +3956,10 @@ impl Render for Viewer {
                 }
             }))
             .capture_key_down(cx.listener(|this, _, _, _| this.alt_since = None))
-            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.alt_since = None))
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| {
+                this.alt_since = None;
+                this.note_lists();
+            }))
             .when(!cfg!(any(target_os = "macos", target_family = "wasm")), |d| d.on_modifiers_changed(cx.listener(Self::alt_tapped)))
             .on_drag_move(cx.listener(|this, e: &DragMoveEvent<ExternalPaths>, _, cx| {
                 this.dropping = e.drag(cx).paths().to_vec();

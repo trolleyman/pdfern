@@ -11,6 +11,7 @@ use crate::stand_in::{Class, StandIn, Style, standard_dict};
 use crate::{Document, Error, page_transform};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
+use std::ops::Range;
 use std::sync::Arc;
 use tiny_skia::Transform;
 
@@ -39,6 +40,22 @@ pub struct HeaderFooter {
     pub start: u32,
     /// Anything else that is on all of them.
     pub extras: Vec<Extra>,
+}
+
+/// What can stand in a text for something that the page or the file says.
+pub const PLACEHOLDERS: [&str; 4] = ["{page}", "{pages}", "{date}", "{file}"];
+
+/// One of the texts as it is on a page, to draw it while somebody types it.
+pub struct TypedLine {
+    /// A page of the same size with nothing else on it.
+    pub alone: Document,
+    /// Where characters start, by their byte in the text, and how far that is from the left of the page. The last is the end.
+    /// What stands for something else is a single character.
+    pub places: Vec<(usize, f32)>,
+    /// The parts that stand for something else.
+    pub filled: Vec<Range<usize>>,
+    /// The line that the letters stand on, from the top of the page.
+    pub base: f32,
 }
 
 /// Something that was added to one page and is on others too, such as a picture or a text box.
@@ -260,29 +277,57 @@ fn color(c: Rgb) -> String {
     format!("{r:.3} {g:.3} {b:.3} rg\n")
 }
 
-/// `ends` are the first and last page that count.
+/// Which parts of a text stand for something, as bytes, and what they say on a page. `ends` are the first and last page that count.
+fn fillings(wanted: &HeaderFooter, facts: Facts, page: usize, ends: (usize, usize), text: &str) -> Vec<(Range<usize>, String)> {
+    let number = |page: usize| (wanted.start as usize + page.saturating_sub(ends.0)).to_string();
+    let (mut out, mut at) = (vec![], 0);
+    while let Some(next) = text[at..].find('{') {
+        at += next;
+        let Some(name) = PLACEHOLDERS.into_iter().find(|p| text[at..].starts_with(p)) else {
+            at += 1;
+            continue;
+        };
+        let says = match name {
+            "{page}" => number(page),
+            "{pages}" => number(ends.1),
+            "{date}" => facts.date.into(),
+            _ => facts.file.into(),
+        };
+        out.push((at..at + name.len(), says));
+        at += name.len();
+    }
+    out
+}
+
+/// A text with what its parts stand for.
+fn filled(text: &str, parts: &[(Range<usize>, String)]) -> String {
+    let (mut out, mut at) = (String::new(), 0);
+    for (part, says) in parts {
+        out.push_str(&text[at..part.start]);
+        out.push_str(says);
+        at = part.end;
+    }
+    out + &text[at..]
+}
+
+/// The line on which the letters of the header or footer stand, from the bottom of a page.
+fn base_of(wanted: &HeaderFooter, header: bool, high: f32) -> f32 {
+    if header { high - wanted.margin - wanted.size * ABOVE } else { wanted.margin + wanted.size * BELOW }
+}
+
+/// Where a text begins, by whether it is on the left, in the middle or on the right.
+fn start_of(wanted: &HeaderFooter, across: usize, wide: f32, page: f32) -> f32 {
+    wanted.margin + (page - 2.0 * wanted.margin - wide) * across as f32 / 2.0
+}
+
 fn drawn_lines(wanted: &HeaderFooter, facts: Facts, page: usize, ends: (usize, usize), size: (f32, f32), writer: &mut Writer) -> Vec<Drawn> {
-    let number = |page: usize| (wanted.start as usize + page - ends.0).to_string();
-    let filled = |text: &str| {
-        // One after the other, so that a file called {page} stays that.
-        let all = [("{page}", number(page)), ("{pages}", number(ends.1)), ("{date}", facts.date.into()), ("{file}", facts.file.into())];
-        let (mut out, mut rest) = (String::new(), text);
-        while let Some(at) = rest.find('{') {
-            out.push_str(&rest[..at]);
-            rest = &rest[at..];
-            let (from, to) = all.iter().find(|a| rest.starts_with(a.0)).map_or(("{", "{"), |a| (a.0, a.1.as_str()));
-            out.push_str(to);
-            rest = &rest[from.len()..];
-        }
-        out + rest
-    };
     let mut out = vec![];
     for (kind, texts) in [("Header", &wanted.texts[..3]), ("Footer", &wanted.texts[3..])] {
-        let base = if kind == "Header" { size.1 - wanted.margin - wanted.size * ABOVE } else { wanted.margin + wanted.size * BELOW };
+        let base = base_of(wanted, kind == "Header", size.1);
         let mut content = String::new();
         for (i, text) in texts.iter().enumerate().filter(|t| !t.1.trim().is_empty()) {
-            let (line, wide) = writer.line(filled(text).trim(), wanted.size);
-            let x = wanted.margin + (size.0 - 2.0 * wanted.margin - wide) * i as f32 / 2.0;
+            let (line, wide) = writer.line(filled(text, &fillings(wanted, facts, page, ends, text)).trim(), wanted.size);
+            let x = start_of(wanted, i, wide, size.0);
             let _ = write!(content, "q 1 0 0 1 {x:.3} {base:.3} cm\n{line}Q\n");
         }
         let mut area = (!content.is_empty()).then_some([0.0, base - wanted.size * 0.5, size.0, base + wanted.size * 1.2]);
@@ -567,6 +612,42 @@ impl Document {
         }
         let look = Look { resources, settings, objects, under: false };
         self.run(Running::HeaderFooter, drawn, Some(look), facts, only)
+    }
+
+    /// One of the texts as it is on a page, whether that has the header and footer or not.
+    pub fn typed_line(&self, wanted: &HeaderFooter, slot: usize, page: usize, facts: Facts) -> Result<TypedLine, Error> {
+        let (size, high) = (self.page_size(page), self.page_size(page).1);
+        let pages = those(&wanted.pages, self.page_count());
+        let ends = (pages.first().copied().unwrap_or(0), pages.last().copied().unwrap_or(0));
+        let mut alone = HeaderFooter { extras: vec![], ..wanted.clone() };
+        alone.texts.iter_mut().enumerate().filter(|t| t.0 != slot).for_each(|t| t.1.clear());
+        let blank = Document::blank(size.0, size.1)?;
+        let text = &wanted.texts[slot];
+        let parts = fillings(wanted, facts, page, ends, text);
+        // What goes before a place, as it is on the page. Spaces at the start and the end do not count there.
+        let lead = filled(text, &parts);
+        let lead = lead.len() - lead.trim_start().len();
+        let before = |at: usize| {
+            let there: Vec<_> = parts.iter().filter(|p| p.0.end <= at).cloned().collect();
+            let all = filled(&text[..at], &there);
+            all.get(lead..).unwrap_or_default().to_string()
+        };
+        let stops = text.char_indices().map(|c| c.0).chain([text.len()]).filter(|i| !parts.iter().any(|p| p.0.start < *i && *i < p.0.end));
+        let stops: Vec<usize> = stops.collect();
+        let make = |shapes: bool| {
+            let mut writer = Writer::new(&blank, shapes);
+            let wide = writer.line(before(text.len()).trim_end(), wanted.size).1;
+            let start = start_of(wanted, slot % 3, wide, size.0);
+            let places = stops.iter().map(|at| (*at, start + writer.line(&before(*at), wanted.size).1)).collect::<Vec<_>>();
+            let drawn = drawn_lines(&alone, facts, page, ends, size, &mut writer);
+            let mut objects = vec![];
+            Some((places, drawn, writer.finish(&mut objects)?, objects))
+        };
+        let (places, drawn, fonts, objects) = make(false).or_else(|| make(true)).ok_or_else(|| Error("no font for this text".into()))?;
+        let look = Look { resources: dict([("Font", fonts)]), settings: Dict::default(), objects, under: false };
+        let alone = blank.run(Running::HeaderFooter, BTreeMap::from([(0, drawn)]), Some(look), facts, None)?;
+        let base = high - base_of(wanted, slot < 3, high);
+        Ok(TypedLine { alone, places, filled: parts.into_iter().map(|p| p.0).collect(), base })
     }
 
     /// The same for a watermark.
@@ -1198,6 +1279,34 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_line_being_typed_is_where_it_will_be() {
+        let plain = pages(0, "");
+        let mut wanted = HeaderFooter { size: 12.0, margin: 20.0, start: 9, ..footer() };
+        wanted.texts = ["".into(), " Page {page} of {pages} ".into(), "".into(), "".into(), "".into(), "{x} {date}".into()];
+        for slot in [1, 5] {
+            let line = plain.typed_line(&wanted, slot, 1, FACTS).unwrap();
+            let mut only = wanted.clone();
+            only.texts.iter_mut().enumerate().filter(|t| t.0 != slot).for_each(|t| t.1.clear());
+            let done = plain.with_header_footer(Some(&only), FACTS, None).unwrap();
+            assert!(look(&line.alone, 0) == look(&done, 1), "{slot}");
+            assert_eq!(line.places.last().unwrap().0, wanted.texts[slot].len());
+            assert!(line.places.is_sorted_by(|a, b| a.0 < b.0 && a.1 <= b.1));
+        }
+        let line = plain.typed_line(&wanted, 1, 1, FACTS).unwrap();
+        assert_eq!(line.filled, [6..12, 16..23]);
+        let at = |i: usize| line.places.iter().find(|p| p.0 == i).map(|p| p.1);
+        assert_eq!((at(0), at(8)), (at(1), None), "a space at the start, and a number of one character");
+        // The middle of what shows is that of the page.
+        let middle = (at(1).unwrap() + at(23).unwrap()) / 2.0;
+        assert!((middle - plain.page_size(1).0 / 2.0).abs() < 0.01, "{middle}");
+        let right = plain.typed_line(&wanted, 5, 1, FACTS).unwrap().places.last().unwrap().1;
+        assert!((right - (plain.page_size(1).0 - 20.0)).abs() < 0.01, "{right}");
+        // A page before the first one that counts.
+        wanted.pages = Some(vec![2, 3]);
+        assert!(plain.typed_line(&wanted, 1, 0, FACTS).is_ok());
     }
 
     #[test]

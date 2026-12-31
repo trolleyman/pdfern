@@ -46,6 +46,8 @@ pub(super) enum Tool {
     Certify,
     /// Putting a signature, stamp or image where the mouse is.
     Place(super::shelf::Stock),
+    /// Typing the header and footer.
+    Lines,
 }
 
 /// What the mouse is doing while its button is down.
@@ -259,12 +261,15 @@ pub(super) enum Measure {
     Edge,
     /// The corners of a box.
     Round,
+    /// The text of headers and footers.
+    Header,
 }
 
 impl Measure {
     fn choices(self) -> &'static [f32] {
         match self {
             Measure::Text => &[8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 24.0, 32.0, 48.0, 72.0, 96.0],
+            Measure::Header => &[6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 14.0, 16.0, 18.0, 24.0, 32.0],
             Measure::Field => &[0.0, 6.0, 8.0, 9.0, 10.0, 11.0, 12.0, 14.0, 16.0, 18.0, 24.0, 32.0],
             Measure::Marker => &[6.0, 8.0, 10.0, 12.0, 14.0, 18.0, 24.0, 32.0, 48.0, 96.0, 200.0],
             Measure::Eraser => &[4.0, 6.0, 8.0, 12.0, 16.0, 24.0, 32.0, 48.0, 72.0],
@@ -277,6 +282,7 @@ impl Measure {
     fn limits(self) -> (f32, f32) {
         match self {
             Measure::Text => (1.0, 400.0),
+            Measure::Header => (1.0, 200.0),
             Measure::Field => (0.0, 144.0),
             Measure::Pen => (0.25, 100.0),
             Measure::Marker => (0.25, 1000.0),
@@ -325,7 +331,7 @@ pub(super) struct Typing {
 
 /// The lists that buttons in the bars open.
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum List {
+pub(super) enum List {
     /// How a line looks, or what is at one of its ends.
     Line(LinePart),
     /// How round the corners are.
@@ -334,10 +340,12 @@ enum List {
     More,
     /// The fonts, in an upright bar.
     Font,
+    /// What is seldom changed about headers and footers.
+    Pages,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum LinePart {
+pub(super) enum LinePart {
     Start,
     Middle,
     End,
@@ -466,8 +474,8 @@ pub(super) struct Markup {
     /// Whether the menu for the order of things is open.
     stacking: bool,
     /// A list that is open.
-    list: Option<List>,
-    over_list: bool,
+    pub(super) list: Option<List>,
+    pub(super) over_list: bool,
     /// Whether Shift was held when the mouse last moved.
     shift: bool,
     over_stacking: bool,
@@ -529,6 +537,11 @@ impl Markup {
 
     pub(super) fn tool(&self) -> Option<Tool> {
         self.tool
+    }
+
+    /// Whether a list or the colours are open.
+    pub(super) fn has_open_list(&self) -> bool {
+        self.list.is_some() || self.sizes.is_some() || self.picker.is_some()
     }
 
     pub(super) fn set_tool(&mut self, tool: Tool) {
@@ -628,6 +641,7 @@ impl Markup {
             Tool::Comment => 3,
             Tool::Text => 4,
             Tool::Figure(_) => 6,
+            Tool::Lines => 7,
             _ => 5,
         }
     }
@@ -942,7 +956,7 @@ impl Viewer {
 
     /// Whether something is being typed or drawn that is not in the document yet.
     pub(super) fn has_unfinished(&self, cx: &App) -> bool {
-        if self.typed_title(cx).is_some() || self.typed_details(cx).is_some() || self.is_typing_setting() || self.is_answering(cx) || self.has_typed_over() || self.is_naming(cx) {
+        if self.repeated_differs() || self.typed_title(cx).is_some() || self.typed_details(cx).is_some() || self.is_typing_setting() || self.is_answering(cx) || self.has_typed_over() || self.is_naming(cx) {
             return true;
         }
         if let Some(draft) = &self.markup.draft {
@@ -1012,6 +1026,9 @@ impl Viewer {
     pub(super) fn refocus(&self, window: &mut Window, cx: &mut Context<Self>) {
         if self.focus_text(window, cx) {
             return;
+        }
+        if let Some(field) = self.line_field() {
+            return field.focus_handle(cx).focus(window, cx);
         }
         let focus = if self.markup.draft.is_some() { self.markup.field.focus_handle(cx) } else { self.focus.clone() };
         focus.focus(window, cx);
@@ -1105,7 +1122,7 @@ impl Viewer {
             m.cropping = false;
         } else if m.chosen.is_some() {
             m.chosen = None;
-        } else if self.drop_thing(cx) {
+        } else if self.drop_thing(cx) || self.leave_repeated(window, cx) {
             return true;
         } else if self.markup.tool.is_some() {
             let m = &mut self.markup;
@@ -2997,6 +3014,10 @@ impl Viewer {
         if self.colors_inside(chosen) {
             return self.set_inside(chosen, Some((c, opacity)), trying, cx);
         }
+        if !chosen && self.repeated.is_some() {
+            self.remember_paint(Tool::Lines, true, c, 1.0);
+            return self.use_line_color(c, trying, cx);
+        }
         if !chosen {
             // What is already drawn keeps its colour.
             self.finish_strokes(cx);
@@ -3091,6 +3112,9 @@ impl Viewer {
                 return Some(Face::at(&draft.faces, draft.selected.start).color.unwrap_or(draft.color));
             }
             return self.chosen().map(|(_, a)| a.color);
+        }
+        if let Some(color) = self.line_color() {
+            return Some(color);
         }
         let tool = self.painting(false);
         Some(self.markup.paint(tool).color)
@@ -3304,7 +3328,7 @@ impl Viewer {
     }
 
     /// Closes with a press anywhere else.
-    fn list_panel_of(&self, t: Theme, cx: &mut Context<Self>) -> Div {
+    pub(super) fn list_panel_of(&self, t: Theme, cx: &mut Context<Self>) -> Div {
         let panel = div().p(px(5.0)).flex().flex_col().rounded(px(8.0)).bg(t.panel).border_1().border_color(t.line).shadow_lg().occlude();
         panel.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_mouse_down_out(cx.listener(|this, _, _, cx| {
             // A click on the button closes it too, by itself.
@@ -3352,6 +3376,7 @@ impl Viewer {
         let chosen = if chosen { self.chosen() } else { None };
         match (what, chosen) {
             (Measure::Field, _) => self.field_text_size(),
+            (Measure::Header, _) => self.line_size(),
             (Measure::Text, Some((_, a))) => a.text_size,
             (Measure::Pen | Measure::Marker, Some((_, a))) => a.width,
             (Measure::Marker, None) => self.markup.options.marker,
@@ -3373,6 +3398,9 @@ impl Viewer {
         if what == Measure::Field {
             return self.use_field_text_size(size, cx);
         }
+        if what == Measure::Header {
+            return self.use_line_size(size, cx);
+        }
         if !chosen {
             self.finish_strokes(cx);
         }
@@ -3390,7 +3418,7 @@ impl Viewer {
                 }
             }
             Measure::Round => self.markup.options.round = size,
-            Measure::Field => {}
+            Measure::Field | Measure::Header => {}
         }
         if !chosen {
             return;
@@ -3491,7 +3519,7 @@ impl Viewer {
         let open = self.markup.sizes == Some((what, chosen));
         let step = |by: f32| cx.listener(move |this, _: &ClickEvent, _, cx| this.step_size(what, chosen, by, cx));
         let (smaller, larger) = match what {
-            Measure::Text | Measure::Field => ("Smaller text", "Larger text"),
+            Measure::Text | Measure::Field | Measure::Header => ("Smaller text", "Larger text"),
             Measure::Round => ("Sharper corners", "Rounder corners"),
             Measure::Eraser => ("Smaller eraser", "Larger eraser"),
             _ => ("Thinner line", "Thicker line"),
@@ -3684,6 +3712,7 @@ impl Viewer {
             }
             Some(Tool::Erase) => Some(bar(t).child(self.size_control(Measure::Eraser, false, (Opens::Up, room), t, cx))),
             Some(Tool::Place(_)) => self.shelf_bar(false, t, cx),
+            Some(Tool::Lines) => self.repeated_bar(room - 30.0, t, cx),
             Some(Tool::Field) => self.field_bar(room - 50.0, t, cx),
             Some(Tool::Redact) => Some(self.redact_bar(t, cx)),
             Some(Tool::Link) => Some(self.link_bar(t)),
@@ -3709,7 +3738,7 @@ impl Viewer {
 
     /// Whether the options of the tool in use are in a column beside the tools, for which there has to be room.
     pub(super) fn has_options_beside(&self, cx: &App) -> bool {
-        let tool = matches!(self.markup.tool, Some(Tool::Mark(_) | Tool::Comment | Tool::Text | Tool::Draw | Tool::Erase | Tool::Figure(_) | Tool::Place(_)));
+        let tool = matches!(self.markup.tool, Some(Tool::Mark(_) | Tool::Comment | Tool::Text | Tool::Draw | Tool::Erase | Tool::Figure(_) | Tool::Place(_) | Tool::Lines));
         tool && self.view.0 >= 420.0 && Settings::of(cx).tools_side != ToolsSide::Bottom
     }
 
@@ -3724,6 +3753,9 @@ impl Viewer {
         let room = self.view.1 - 60.0;
         // In a low window the last ones can be scrolled to.
         let column = bar(t).id("options-beside").flex_col().max_h(px(self.view.1 - 16.0)).overflow_y_scroll();
+        if tool == Tool::Lines {
+            return div().child(column.children(self.repeated_column(opens, room, t, cx)));
+        }
         if let Tool::Figure(figure) = tool {
             let own = self.chosen().filter(|_| chosen).and_then(|(_, a)| if let Kind::Figure(f) = a.kind { Some(f) } else { None });
             let kinds = bar(t).flex_col().children(self.figure_buttons(figure, t, cx));
@@ -3824,7 +3856,8 @@ impl Viewer {
     }
 
     fn draw_slots(&mut self, t: Theme, cx: &mut Context<Self>) -> Div {
-        const ALWAYS: [Slot; 3] = [
+        const ALWAYS: [Slot; 4] = [
+            Slot::Tool("header-footer", "Header and footer", Tool::Lines),
             Slot::Tool("link", "Links", Tool::Link),
             Slot::Tool("redact", "Redact", Tool::Redact),
             Slot::Panel("certificate", "Sign with certificate...", Viewer::sign_with_certificate),
@@ -3840,6 +3873,7 @@ impl Viewer {
         };
         let act = |slot: Slot, this: &mut Self, window: &mut Window, cx: &mut Context<Self>| match slot {
             Slot::Tool(_, _, Tool::Place(stock)) => this.open_shelf(stock, window, cx),
+            Slot::Tool(_, _, Tool::Lines) if this.markup.tool != Some(Tool::Lines) => this.open_header_footer(false, window, cx),
             Slot::Tool(_, _, tool) => this.pick(Some(tool), cx),
             Slot::Pointer => this.pick(None, cx),
             Slot::Panel(_, _, open) => open(this, window, cx),
@@ -4117,7 +4151,7 @@ fn outline(figure: Figure, [l, t, r, b]: [f32; 4], round: f32) -> Vec<Spot> {
 }
 
 /// A line between things in a bar.
-fn between(t: Theme) -> Div {
+pub(super) fn between(t: Theme) -> Div {
     div().flex_none().w(px(1.0)).h(px(18.0)).mx(px(3.0)).bg(t.line)
 }
 
@@ -4132,7 +4166,7 @@ fn system_font(family: Family) -> &'static str {
 }
 
 /// The same between the parts of an upright bar.
-fn across(t: Theme) -> Div {
+pub(super) fn across(t: Theme) -> Div {
     div().flex_none().h(px(1.0)).w(px(20.0)).my(px(3.0)).bg(t.line)
 }
 

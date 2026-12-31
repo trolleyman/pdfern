@@ -71,6 +71,8 @@ pub struct Field {
     pub align: f32,
     /// Where characters are if something else draws the text, the selection and the cursor. The field then only takes keys.
     pub guide: Option<Arc<Placed>>,
+    /// What the cursor goes past as if it was one character, such as what stands for the number of a page.
+    pub wholes: &'static [&'static str],
     /// How far it is scrolled to show the cursor.
     scroll: Point<Pixels>,
     /// Its text can be selected and copied, and not changed.
@@ -280,6 +282,15 @@ fn word_after(text: &str, at: usize) -> usize {
     }
 }
 
+/// A place in a text, or if it is inside something that counts as one character, the start or end of that.
+fn around(text: &str, wholes: &[&str], at: usize, forward: bool) -> usize {
+    let inside = wholes.iter().find_map(|w| {
+        let from = (at + 1).saturating_sub(w.len());
+        (from..at).find(|i| text.is_char_boundary(*i) && text[*i..].starts_with(w)).map(|i| i..i + w.len())
+    });
+    inside.map_or(at, |w| if forward { w.end } else { w.start })
+}
+
 /// What the owner of a field may react to.
 pub enum FieldEvent {
     Changed,
@@ -307,6 +318,7 @@ impl Field {
             longest: None,
             align: 0.0,
             guide: None,
+            wholes: &[],
             scroll: Point::default(),
             read_only: false,
             moved: Instant::now(),
@@ -395,12 +407,13 @@ impl Field {
     /// Where the word before the cursor starts, or the one after it ends. In a password, that would tell where its words are.
     fn word_edge(&self, forward: bool) -> usize {
         let at = self.cursor_offset();
-        match (self.masked, forward) {
+        let edge = match (self.masked, forward) {
             (true, false) => 0,
             (true, true) => self.content.len(),
             (false, false) => word_before(&self.content, at),
             (false, true) => word_after(&self.content, at),
-        }
+        };
+        around(&self.content, self.wholes, edge, forward)
     }
 
     /// Deletes up to a place, or what is selected.
@@ -610,18 +623,20 @@ impl Field {
     }
 
     fn previous_boundary(&self, offset: usize) -> usize {
-        self.content
+        let before = self.content
             .grapheme_indices(true)
             .rev()
             .find_map(|(idx, _)| (idx < offset).then_some(idx))
-            .unwrap_or(0)
+            .unwrap_or(0);
+        around(&self.content, self.wholes, before, false)
     }
 
     fn next_boundary(&self, offset: usize) -> usize {
-        self.content
+        let after = self.content
             .grapheme_indices(true)
             .find_map(|(idx, _)| (idx > offset).then_some(idx))
-            .unwrap_or(self.content.len())
+            .unwrap_or(self.content.len());
+        around(&self.content, self.wholes, after, true)
     }
 
     pub fn text(&self) -> &str {
@@ -670,8 +685,8 @@ impl Field {
             2 => {
                 let word = self.content.split_word_bound_indices().rfind(|(i, _)| *i <= index).map(|(i, w)| i..i + w.len());
                 let word = word.unwrap_or(index..index);
-                self.move_to(word.start, window, cx);
-                self.select_to(word.end, window, cx);
+                self.move_to(around(&self.content, self.wholes, word.start, false), window, cx);
+                self.select_to(around(&self.content, self.wholes, word.end, true), window, cx);
             }
             _ => {
                 self.move_to(0, window, cx);
@@ -1140,6 +1155,13 @@ mod tests {
                 assert!(text.is_char_boundary(word_before(text, at)) && text.is_char_boundary(word_after(text, at)), "{text} {at}");
             }
         }
+    }
+
+    #[test]
+    fn some_words_count_as_one_character() {
+        let (text, wholes) = ("\u{e4}{page}{pages}", ["{page}", "{pages}"]);
+        let at = |i: usize| (around(text, &wholes, i, false), around(text, &wholes, i, true));
+        assert_eq!([at(0), at(2), at(3), at(7), at(8), at(9), at(14), at(15)], [(0, 0), (2, 2), (2, 8), (2, 8), (8, 8), (8, 15), (8, 15), (15, 15)]);
     }
 
     #[test]

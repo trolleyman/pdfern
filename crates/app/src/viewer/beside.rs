@@ -1,4 +1,4 @@
-//! The panels beside the pages for headers and footers, watermarks and cropping. Unlike others they do not cover the pages, which
+//! The panels beside the pages for watermarks and cropping. Unlike others they do not cover the pages, which
 //! show what will come of it. Until it is applied, the version before is kept as for any change that is still going on.
 use super::color::{from_number, number};
 use super::markup::{STRONG, color};
@@ -25,7 +25,6 @@ pub(super) struct Beside {
 }
 
 pub(super) enum Form {
-    Lines(running::Lines),
     Mark(running::Mark),
     Crop(crop::Crop),
 }
@@ -162,7 +161,7 @@ impl Viewer {
         let Some(panel) = &mut self.beside else { return };
         match event {
             FieldEvent::Changed => {
-                if let Form::Lines(_) | Form::Mark(_) = panel.form
+                if let Form::Mark(_) = panel.form
                     && Some(from) == panel.fields.iter().rev().nth(1)
                     && let Some(new) = from_number(from.read(cx).text())
                 {
@@ -181,7 +180,6 @@ impl Viewer {
                 let step = if *back { count - 1 } else { 1 };
                 let next = (1..=count).map(|n| (at + n * step) % count).find(|i| !is_hidden(*i)).unwrap_or(at);
                 panel.fields[next].clone().update(cx, |f, cx| f.take_focus(window, cx));
-                self.note_line(next, cx);
             }
         }
     }
@@ -211,7 +209,7 @@ impl Viewer {
         }
         let anew = panel.shown.is_empty();
         panel.shown.extend(&pages);
-        let Some(document) = (if anew { self.beside_base() } else { self.document.clone() }) else { return };
+        let Some(document) = (if anew { self.base() } else { self.document.clone() }) else { return };
         match self.with_running(&document, Some(&pages), cx) {
             Ok(new) => self.preview(new, "", cx),
             Err(problem) => {
@@ -223,13 +221,12 @@ impl Viewer {
     }
 
     pub(super) fn apply_beside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(panel), Some(document), Some(base)) = (&self.beside, self.base(), self.beside_base()) else { return };
+        let (Some(panel), Some(document)) = (&self.beside, self.base()) else { return };
         let is_crop = matches!(panel.form, Form::Crop(_));
-        let new = if is_crop { self.with_crop(&base, cx) } else { self.with_running(&base, None, cx) };
+        let new = if is_crop { self.with_crop(&document, cx) } else { self.with_running(&document, None, cx) };
         match new {
             Ok(new) => {
                 let what = match panel.form {
-                    Form::Lines(_) => "header and footer",
                     Form::Mark(_) => "watermark",
                     Form::Crop(_) => "crop pages",
                 };
@@ -342,7 +339,6 @@ impl Viewer {
 
     pub(super) fn draw_beside(&self, t: Theme, cx: &mut Context<Self>) -> Option<Div> {
         let (title, rows, can_remove) = match &self.beside.as_ref()?.form {
-            Form::Lines(lines) => ("Header and footer", self.line_rows(t, cx), lines.has_old),
             Form::Mark(mark) => ("Watermark", self.mark_rows(t, cx), mark.has_old),
             Form::Crop(_) => ("Crop pages", self.crop_rows(t, cx), false),
         };
