@@ -18,20 +18,21 @@ They are at the bottom of the pages, or at one side, which is a setting. F6 hide
 | Tool | What it does |
 | --- | --- |
 | Select | The usual one: select text, and choose what was added. A click on the tool that is in use comes back to it. Dragging from an empty place chooses what was added within a rectangle, and with Ctrl also from text. |
-| Add or edit text | Click on text and type, whether it is a text box or part of the page. A click where nothing is starts new text there. The round handle turns text of the page, and the one at its side makes it wider or narrower. |
+| Add or edit text | Click on text and type, whether it is a text box or part of the page. A click where nothing is starts new text there, which is part of the page and not a box on top of it. The round handle turns text of the page, and the one at its side makes it wider or narrower. |
 | Select page content | Drag text, pictures and shapes, also to another page. The round handle turns them. A click on a highlight takes that, and one more click takes what is below it. Text that is moved stays apart from what is close to it, and a paragraph can be split into its lines. Drag a rectangle around several things, with Ctrl also from a place where there is something, or add one with Shift. |
 | Highlight, underline, strikethrough | Drag over text, or click twice and drag to mark whole words. With "Freehand", the highlighter draws anywhere, as it does on pages without text. |
 | Comment | Click where it should go. Comments can be answered and resolved in the sidebar. |
-| Text box | Click and type, or drag out how wide it should be. |
+| Text box | Click and type, or drag out how wide it should be. It stays on top of the page, where "Select" moves it and saving without annotations leaves it out. |
 | Draw, erase | What is drawn without a longer pause is one drawing. One can be split into its strokes, and several with the same look can become one. A click with the eraser takes the stroke that lights up, and dragging only what it touches. |
 | Shape | Boxes, ovals, triangles, lines and arrows. With Shift, sides are equal and lines are straight. |
-| Image, signature, stamp | Choose one, and click where it should go. Signatures and stamps are kept for the next time, and the last images are listed as long as their files are there. The `+` opens or makes a new one. |
+| Image, signature, stamp | Choose one, and click where it should go. Signatures and stamps are kept for the next time, and the last images are listed as long as their files are there. The `+` opens or makes a new one. Signatures and stamps can be dragged into another order, and the last one is chosen again the next time. The tool for stamps stays in use, for several of them. |
 | Form field | Add and change the fields of a form. Without this tool, forms are filled in. |
 | Links, redact, sign with a certificate | Behind "..." |
 
 Each tool has its own colour, thickness and so on, which all documents share and which stay after a restart. Changing something that was only chosen, without its tool, leaves those alone. The last colour in the row can be any: pick it, type it as `#1f5fbf` or `31, 95, 191`, or take it from the page.
 
-Redacting is in two steps: mark what should go, then remove all of it at once. It is then really gone from the file, not only covered. Of an image, only the part
+Redacting is in two steps: mark what should go, then remove all of it at once. It is then really gone from the file, not only covered. Of drawings, highlights,
+shapes and text boxes, only the part in the marked area goes. The rest of shapes and text boxes is part of the page then. Of an image, only the part
 in the marked area goes, together with all of its metadata.
 
 ## Scrolling with the wheel button

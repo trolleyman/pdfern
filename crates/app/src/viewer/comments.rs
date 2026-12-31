@@ -789,10 +789,11 @@ impl Viewer {
             div()
                 .id(name)
                 .h(px(29.0))
-                .px(px(9.0))
+                // The icon is as far from the left with and without the name, so that it stays where it is.
+                .pl(px(6.0))
+                .pr(px(9.0))
                 .flex()
                 .items_center()
-                .justify_center()
                 .rounded_t(px(7.0))
                 .border_t_1()
                 .border_l_1()
@@ -802,7 +803,7 @@ impl Viewer {
                 .gap(px(5.0))
                 .map(|d| {
                     d.child(svg().path(icon).size(px(17.0)).flex_none().text_color(if on { t.text } else { t.faint }))
-                        .map(|d| if on && with_name { d.child(div().whitespace_nowrap().child(name)) } else { d.px(px(6.0)).tooltip(tip(name.into())) })
+                        .map(|d| if on && with_name { d.child(div().whitespace_nowrap().child(name)) } else { d.pr(px(6.0)).tooltip(tip(name.into())) })
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.side = to;

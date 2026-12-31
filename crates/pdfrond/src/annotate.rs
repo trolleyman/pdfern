@@ -262,25 +262,41 @@ impl Annotation {
             }
             Kind::Figure(figure) => {
                 let (px, py) = self.shape.to_local((x, y));
-                let (w, h) = (self.shape.size.0 / 2.0, self.shape.size.1 / 2.0);
+                let w = self.shape.size.0 / 2.0;
                 if figure.is_line() {
                     return px.abs() <= w + 3.0 && py.abs() <= (self.width / 2.0).max(1.0) + 4.0;
                 }
-                // How far inside of the edge, about.
-                let deep = match figure {
-                    Figure::Triangle => {
-                        // Below both of its sloping sides, and above the lowest one.
-                        let slope = (w * (py + h) / (2.0 * h.max(0.01)) - px.abs()) * h / w.hypot(2.0 * h).max(0.01) * 2.0;
-                        slope.min(h - py)
-                    }
-                    Figure::Oval => (1.0 - (px / w.max(0.01)).hypot(py / h.max(0.01))) * w.min(h),
-                    _ => (w - px.abs()).min(h - py.abs()),
-                };
+                let deep = self.depth((x, y));
                 // Without a filling, what is inside of it can be reached.
                 deep >= -3.0 && (self.fill.is_some() || deep <= self.width + 3.0)
             }
             _ => inside(&self.rect),
         }
+    }
+
+    /// How far inside of the edge of a figure a point is, about. Outside it is less than 0.
+    fn depth(&self, at: (f32, f32)) -> f32 {
+        let (px, py) = self.shape.to_local(at);
+        let (w, h) = (self.shape.size.0 / 2.0, self.shape.size.1 / 2.0);
+        match self.kind {
+            Kind::Figure(Figure::Triangle) => {
+                // Below both of its sloping sides, and above the lowest one.
+                let slope = (w * (py + h) / (2.0 * h.max(0.01)) - px.abs()) * h / w.hypot(2.0 * h).max(0.01) * 2.0;
+                slope.min(h - py)
+            }
+            Kind::Figure(Figure::Oval) => (1.0 - (px / w.max(0.01)).hypot(py / h.max(0.01))) * w.min(h),
+            _ => {
+                // The line goes around a circle at each corner.
+                let round = self.round.max(0.0).min(w).min(h);
+                let (x, y) = (px.abs() - (w - round), py.abs() - (h - round));
+                round - x.max(0.0).hypot(y.max(0.0)) - x.max(y).min(0.0)
+            }
+        }
+    }
+
+    /// Whether a point is inside of a figure that goes around something, also of one without a filling.
+    pub fn surrounds(&self, at: (f32, f32)) -> bool {
+        matches!(self.kind, Kind::Figure(f) if !f.is_line()) && self.depth(at) >= 0.0
     }
 }
 
@@ -2640,6 +2656,20 @@ mod tests {
         let page = page.change_annotation(0, id, Change::TextSize(12.0)).unwrap();
         let page = Document::open(page.save()).unwrap();
         assert_eq!(page.annotations(0)[id].faces, faces);
+    }
+
+    #[test]
+    fn round_corners_are_where_they_are_drawn() {
+        let look = |round, fill| New::Figure { figure: Figure::Box, shape: Shape::new([20.0, 20.0, 180.0, 120.0]), width: 3.0, color: RED, fill, fill_opacity: 1.0, round, dash: Default::default(), ends: Default::default() };
+        let (page, _) = blank(0).annotate(0, look(40.0, None)).unwrap();
+        let a = page.annotations(0).remove(0);
+        // The middle of the round corner, which is far from the sharp one.
+        let corner = 20.0 + 40.0 * (1.0 - std::f32::consts::FRAC_1_SQRT_2) + 1.0;
+        assert_eq!(pixel(&page, corner, corner), RED);
+        assert!(a.contains((corner, corner)) && a.contains((100.0, 21.0)) && !a.contains((22.0, 22.0)) && !a.contains((100.0, 70.0)));
+        assert!(a.surrounds((100.0, 70.0)) && !a.surrounds((22.0, 22.0)));
+        let sharp = blank(0).annotate(0, look(0.0, Some(RED))).unwrap().0.annotations(0).remove(0);
+        assert!(sharp.contains((22.0, 22.0)) && sharp.contains((100.0, 70.0)));
     }
 
     #[test]

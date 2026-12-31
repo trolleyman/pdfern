@@ -198,11 +198,12 @@ impl Viewer {
         [sides.0 - more, top - more, edit.passage.reach().unwrap_or(sides.1) + more, last + more]
     }
 
-    /// Where the knob for turning and the handle for the width are on the page.
-    fn text_handles(&self, edit: &TextEdit) -> [(Part, Spot); 2] {
+    /// Where the handle for the width is on the page, and the knob for turning. Text in a form only turns with all of that.
+    fn text_handles(&self, edit: &TextEdit) -> Vec<(Part, Spot)> {
         let [l, t, r, b] = self.text_frame(edit);
         let knob = edit.passage.to_page(((l + r) / 2.0, t - markup::KNOB / self.zoom));
-        [(Part::Knob, knob), (Part::Side, edit.passage.to_page((r, (t + b) / 2.0)))]
+        let knob = (!edit.passage.is_in_form()).then_some((Part::Knob, knob));
+        knob.into_iter().chain([(Part::Side, edit.passage.to_page((r, (t + b) / 2.0)))]).collect()
     }
 
     fn frame_part(&self) -> Option<Part> {
@@ -232,7 +233,7 @@ impl Viewer {
         let at = edit.passage.to_page(((row.places[0].1 + row.places[1].1) / 2.0, row.top + row.height / 2.0));
         self.finish_text(cx);
         let Some(framed) = self.arrange_turn_text(page, at) else {
-            return self.say("This text is part of something larger, and can't be turned by itself", cx);
+            return self.say("This text can't be turned", cx);
         };
         if let Some(shape) = self.arrange_shape() {
             self.typed.turning = Some(Turning { page, at, shape, more: angle - framed });
@@ -722,10 +723,10 @@ impl Viewer {
         // What belongs to the text, so that it is clear where it is and that it is being changed.
         let [l, top, r, b] = self.text_frame(edit);
         let frame = [(l, top), (r, top), (r, b), (l, b), (l, top)].map(|p| at(edit.passage.to_page(p)));
-        let handles = self.text_handles(edit).map(|h| (h.0, at(h.1)));
-        let stem = [at(edit.passage.to_page(((l + r) / 2.0, top))), handles[0].1];
-        out.push(lines(move |to| vec![frame.map(to).to_vec(), stem.map(to).to_vec()], 1.0, t.accent));
-        out.extend(handles.map(|(part, p)| {
+        let handles: Vec<(Part, Spot)> = self.text_handles(edit).into_iter().map(|h| (h.0, at(h.1))).collect();
+        let knob = handles.iter().find(|h| h.0 == Part::Knob).map(|h| [at(edit.passage.to_page(((l + r) / 2.0, top))), h.1]);
+        out.push(lines(move |to| std::iter::once(frame.map(to).to_vec()).chain(knob.map(|k| k.map(to).to_vec())).collect(), 1.0, t.accent));
+        out.extend(handles.into_iter().map(|(part, p)| {
             if part == Part::Knob {
                 return markup::turning_knob(p, t).into_any_element();
             }

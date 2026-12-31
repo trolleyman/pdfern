@@ -38,6 +38,8 @@ Only if people ask: Bates numbering, PDF/A, comparing two PDFs, checking whether
 - **Highlights belong to what they are on**, and move and go with it.
 - **Text added with "Fill & Sign" is only taken apart on a page where the tools for that are used**, as Acrobat no longer knows it as such afterwards.
 - **Options at a side are the bar at the bottom turned upright**: the same buttons in the same order, one wide, with lists that open to the side.
+- **New text is part of the page, and a text box is not**: that is the difference between the two tools.
+- **A click takes the topmost thing that shows there**, and only where nothing does, one that is around it, such as a box without a filling.
 - **Rings are the colours of an outline, and dots those of a fill**, instead of words for them.
 - **The order of the sidebar tabs is fixed**, and none can be hidden.
 - **Signing with a certificate has a panel of its own**, apart from drawn signatures, as it signs the whole file.

@@ -98,6 +98,9 @@ pub struct Settings {
     pub recent: Vec<PathBuf>,
     /// The images that were put on pages last, the newest first.
     pub images: Vec<PathBuf>,
+    /// Which signature and which stamp were chosen last, by their places.
+    pub last_signature: usize,
+    pub last_stamp: usize,
     /// The name for comments. If it is empty, that is the one the system has.
     pub author: String,
     /// Custom colours that were used before, the newest first, with how opaque they are in percent.
@@ -129,6 +132,7 @@ impl Settings {
         let folder = text.lines().rev().find_map(|l| l.strip_prefix("folder="));
         let author = text.lines().rev().find_map(|l| l.strip_prefix("author="));
         let width = text.lines().rev().find_map(|l| l.trim().strip_prefix("sidebar-width=")?.parse().ok());
+        let place = |key: &str| text.lines().rev().find_map(|l| l.trim().strip_prefix(key)?.parse().ok()).unwrap_or(0);
         let count = |key: &str, allowed: std::ops::RangeInclusive<usize>| {
             let stored = text.lines().rev().find_map(|l| l.trim().strip_prefix(key)?.parse().ok());
             stored.filter(|n| allowed.contains(n)).unwrap_or(1)
@@ -151,6 +155,8 @@ impl Settings {
             folder: folder.map(PathBuf::from).filter(|f| f.is_absolute()),
             recent: text.lines().filter_map(|l| l.strip_prefix("recent=")).map(PathBuf::from).filter(|f| f.is_absolute()).collect(),
             images: text.lines().filter_map(|l| l.strip_prefix("image=")).map(PathBuf::from).filter(|f| f.is_absolute()).collect(),
+            last_signature: place("last-signature="),
+            last_stamp: place("last-stamp="),
             author: author.unwrap_or_default().trim().into(),
             colors: text.lines().filter_map(|l| read_color(l.strip_prefix("colour=")?)).take(MOST_COLORS).collect(),
             tool_options: crate::tool_options::ToolOptions::read(text),
@@ -177,6 +183,7 @@ impl Settings {
             + &self.recent.iter().filter_map(|p| p.to_str()).filter(|p| !p.contains(['\n', '\r'])).map(|p| format!("recent={p}\n")).collect::<String>()
             + &self.images.iter().filter_map(|p| p.to_str()).filter(|p| !p.contains(['\n', '\r'])).map(|p| format!("image={p}\n")).collect::<String>()
             + &self.colors.iter().map(|([r, g, b], opacity)| format!("colour={r:02x}{g:02x}{b:02x} {opacity}\n")).collect::<String>()
+            + &format!("last-signature={}\nlast-stamp={}\n", self.last_signature, self.last_stamp)
             + &self.tool_options.text()
             + &format!("author={}\n", self.author.replace(['\n', '\r'], " "))
     }
@@ -399,7 +406,7 @@ mod tests {
     fn reads_back_what_it_writes() {
         // Without a drive, a path on Windows is not a whole one.
         let path = |p: &str| PathBuf::from(if cfg!(windows) { format!("C:{p}") } else { p.into() });
-        let settings = Settings { appearance: Appearance::Dark, zoom: Zoom::Width, sidebar: Sidebar::Hidden, acceleration: Acceleration::Off, tools: Tools::Hidden, tools_side: ToolsSide::Left, smooth: Smooth::Off, wheel_button: WheelButton::On, history: History::Hidden, home_end: HomeEnd::Off, spelling: Spelling::Off, page_marks: PageMarks::Shown, columns: 3, sidebar_width: 312.0, folder: Some(path("/a folder/=b ")), recent: vec![path("/b=c.pdf"), path("/a.pdf ")], images: vec![path("/a = b.png")], author: "Ada = Ben".into(), colors: vec![([30, 139, 216], 60), ([0, 0, 1], 100)], tool_options: Default::default() };
+        let settings = Settings { appearance: Appearance::Dark, zoom: Zoom::Width, sidebar: Sidebar::Hidden, acceleration: Acceleration::Off, tools: Tools::Hidden, tools_side: ToolsSide::Left, smooth: Smooth::Off, wheel_button: WheelButton::On, history: History::Hidden, home_end: HomeEnd::Off, spelling: Spelling::Off, page_marks: PageMarks::Shown, columns: 3, sidebar_width: 312.0, folder: Some(path("/a folder/=b ")), recent: vec![path("/b=c.pdf"), path("/a.pdf ")], images: vec![path("/a = b.png")], last_signature: 2, last_stamp: 1, author: "Ada = Ben".into(), colors: vec![([30, 139, 216], 60), ([0, 0, 1], 100)], tool_options: Default::default() };
         assert_eq!(Settings::read(&settings.text()), settings);
     }
 
@@ -407,7 +414,7 @@ mod tests {
     fn uses_defaults_for_what_it_does_not_know() {
         let settings = Settings::read("appearance=purple\nnonsense\nzoom=actual\nsidebar-width=1e9\ncolumns=0\nthumbnail-columns=99");
         let expected =
-            Settings { appearance: Appearance::System, zoom: Zoom::Actual, sidebar: Sidebar::Shown, acceleration: Acceleration::On, tools: Tools::Shown, tools_side: ToolsSide::Bottom, smooth: Smooth::On, wheel_button: WheelButton::USUAL, history: History::Shown, home_end: HomeEnd::Document, spelling: Spelling::On, page_marks: PageMarks::Hidden, columns: 1, sidebar_width: SIDEBAR_WIDTH, folder: None, recent: vec![], images: vec![], author: String::new(), colors: vec![], tool_options: Default::default() };
+            Settings { appearance: Appearance::System, zoom: Zoom::Actual, sidebar: Sidebar::Shown, acceleration: Acceleration::On, tools: Tools::Shown, tools_side: ToolsSide::Bottom, smooth: Smooth::On, wheel_button: WheelButton::USUAL, history: History::Shown, home_end: HomeEnd::Document, spelling: Spelling::On, page_marks: PageMarks::Hidden, columns: 1, sidebar_width: SIDEBAR_WIDTH, folder: None, recent: vec![], images: vec![], last_signature: 0, last_stamp: 0, author: String::new(), colors: vec![], tool_options: Default::default() };
         assert_eq!(settings, expected);
     }
 }

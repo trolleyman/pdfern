@@ -1,5 +1,5 @@
 //! Adding, changing and removing links.
-use super::markup::{Spot, Tool, bar, line_box};
+use super::markup::{Spot, Tool, bar};
 use super::popup::Subject;
 use super::*;
 use pdfrond::typed_address;
@@ -312,7 +312,15 @@ impl Viewer {
         };
         let mut out: Vec<AnyElement> = vec![];
         if self.is_linking() {
-            out.extend(self.links.get(&page).into_iter().flatten().map(|l| line_box(l.rect.map(|v| v * zoom), t.accent)));
+            // A click opens the one under the mouse, all parts of which stand out.
+            let (on, x, y) = self.point_on_page(self.mouse);
+            let free = on == page && self.over_pages && self.drag.is_none();
+            let under = if free { self.link_there(page, (x, y)).map(|l| l.id) } else { None };
+            out.extend(self.links.get(&page).into_iter().flatten().map(|l| {
+                let [left, top, r, b] = l.rect.map(|v| v * zoom);
+                let place = div().absolute().left(px(left)).top(px(top)).w(px(r - left)).h(px(b - top)).border_color(t.accent);
+                if under == Some(l.id) { place.bg(t.accent.opacity(0.3)).border_2() } else { place.bg(t.accent.opacity(0.1)).border_1() }.into_any_element()
+            }));
         }
         match self.linking.action {
             Some(Action::Box(on, from)) if on == page => out.push(boxed(self.dragged_rect(page, from, false))),

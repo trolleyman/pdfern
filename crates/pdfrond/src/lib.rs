@@ -25,6 +25,7 @@ mod erase;
 mod filter;
 mod find_fields;
 mod flatten;
+mod page_text;
 mod font;
 mod forms;
 mod image;

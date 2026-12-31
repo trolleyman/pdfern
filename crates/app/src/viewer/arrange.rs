@@ -369,7 +369,11 @@ impl Viewer {
     /// Begins to turn the text at a point. Its angle on the page can be more than that of its frame, which goes by quarters. None if that
     /// is no text of the page itself.
     pub(super) fn arrange_turn_text(&mut self, page: usize, at: Spot) -> Option<f32> {
-        let chosen = self.item_at(page, at).filter(|c| c.kind == ItemKind::Text)?;
+        // Not a line or a small area that happens to be there too.
+        let items = self.items(page)?;
+        let area = |i: &&pdfrond::Item| (i.rect[2] - i.rect[0]) * (i.rect[3] - i.rect[1]);
+        let texts = items.list.iter().filter(|i| i.kind == ItemKind::Text && i.is_at(at, 1.0));
+        let chosen = texts.min_by(|a, b| area(a).total_cmp(&area(b))).map(|i| chosen_of(page, i))?;
         let angle = chosen.shape.angle;
         (self.arrange.chosen, self.arrange.action) = (Some(chosen), Some(Action::Turn));
         (self.arrange.now, self.arrange.away) = (None, None);

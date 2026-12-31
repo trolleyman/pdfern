@@ -8,6 +8,8 @@ use pdfrond::{New, Picture, Show};
 
 /// Of a card, in window pixels.
 const CARD: Spot = (112.0, 60.0);
+/// The gap between two of them.
+const GAP: f32 = 6.0;
 /// How many images are kept, by their paths.
 const MOST: usize = 8;
 /// Images in the cards are not larger than this.
@@ -48,13 +50,74 @@ struct Ghost {
     size: Spot,
 }
 
+/// A card that the mouse holds. What is one way along a row is the other way down a column.
+struct Held {
+    at: usize,
+    /// Where the mouse would be if the card was in its place, and where it is, along the row or column.
+    from: f32,
+    now: f32,
+    moved: bool,
+    /// Whether it has another place than before.
+    changed: bool,
+}
+
 pub(super) struct Shelf {
     stock: Stock,
     things: Vec<Thing>,
     chosen: Option<usize>,
+    /// The one that was chosen last, also while none is. Not for images.
+    last: usize,
     /// Which one is asked about before it is removed.
     removing: Option<usize>,
     ghost: Option<Ghost>,
+    held: Option<Held>,
+    /// How far each card still is from its place, and how much longer the row still is than its cards. All of it soon goes to nothing.
+    slides: Vec<f32>,
+    longer: f32,
+    slid: Option<Instant>,
+    /// Whether the press that ends was for moving a card, so that it is no click.
+    dragged: bool,
+}
+
+impl Shelf {
+    /// How far each card is from its place, for as many as there are.
+    fn slides(&mut self) -> &mut Vec<f32> {
+        self.slides.resize(self.things.len(), 0.0);
+        &mut self.slides
+    }
+
+    /// Moves the card that is held to where the mouse is, and those that it passes out of its way. `step` is from one card to the next.
+    fn drag_to(&mut self, now: f32, step: f32) {
+        let count = self.things.len();
+        self.slides();
+        let Some(held) = &mut self.held else { return };
+        held.now = now;
+        held.moved |= (held.now - held.from).abs() > 4.0;
+        while held.moved {
+            let off = held.now - held.from;
+            let to = match () {
+                _ if off > step / 2.0 && held.at + 1 < count => held.at + 1,
+                _ if off < -step / 2.0 && held.at > 0 => held.at - 1,
+                _ => break,
+            };
+            let way = if to > held.at { step } else { -step };
+            self.things.swap(held.at, to);
+            self.slides.swap(held.at, to);
+            // The other one was there until now.
+            self.slides[held.at] += way;
+            let follow = |c: usize| if c == held.at { to } else if c == to { held.at } else { c };
+            (self.chosen, self.last) = (self.chosen.map(follow), follow(self.last));
+            (held.at, held.from, held.changed) = (to, held.from + way, true);
+        }
+    }
+
+    /// Where the held card is beside its place, no further than the ends of the row.
+    fn held_off(&self) -> Option<(usize, f32)> {
+        let held = self.held.as_ref().filter(|h| h.moved)?;
+        let least = if held.at == 0 { 0.0 } else { f32::MIN };
+        let most = if held.at + 1 == self.things.len() { 0.0 } else { f32::MAX };
+        Some((held.at, (held.now - held.from).clamp(least, most)))
+    }
 }
 
 impl Viewer {
@@ -83,9 +146,15 @@ impl Viewer {
             Stock::Image => vec![],
         };
         let none = things.is_empty();
-        // The only one is what is meant.
-        let chosen = (things.len() == 1).then_some(0);
-        self.shelf = Some(Shelf { stock, things, chosen, removing: None, ghost: None });
+        // The one that was used last is likely meant again.
+        let last = match stock {
+            Stock::Signature => Settings::of(cx).last_signature,
+            Stock::Stamp => Settings::of(cx).last_stamp,
+            Stock::Image => 0,
+        };
+        let last = last.min(things.len().saturating_sub(1));
+        let chosen = (!none).then_some(last);
+        self.shelf = Some(Shelf { stock, things, chosen, last, removing: None, ghost: None, held: None, slides: vec![], longer: 0.0, slid: None, dragged: false });
         // So that Escape closes it.
         self.focus.focus(window, cx);
         if stock == Stock::Image {
@@ -123,6 +192,7 @@ impl Viewer {
         let Some(shelf) = &mut self.shelf else { return };
         let at = if shelf.stock == Stock::Image { 0 } else { shelf.things.len() };
         shelf.things.insert(at, thing);
+        shelf.slides.clear();
         self.choose_thing(Some(at), cx);
         self.keep_things(cx);
     }
@@ -130,13 +200,29 @@ impl Viewer {
     fn choose_thing(&mut self, at: Option<usize>, cx: &mut Context<Self>) {
         let Some(shelf) = &mut self.shelf else { return };
         (shelf.chosen, shelf.removing) = (at, None);
+        shelf.last = at.unwrap_or(shelf.last);
         self.retired.extend(shelf.ghost.take().map(|g| g.image));
+        self.keep_last(cx);
         cx.notify();
+    }
+
+    /// Remembers which one was chosen last, for the next time.
+    fn keep_last(&mut self, cx: &mut Context<Self>) {
+        let Some(Shelf { stock, last, .. }) = self.shelf else { return };
+        let now = Settings::of(cx);
+        let same = match stock {
+            Stock::Signature => now.last_signature == last,
+            Stock::Stamp => now.last_stamp == last,
+            Stock::Image => true,
+        };
+        let change = |s: &mut Settings| if stock == Stock::Stamp { s.last_stamp = last } else { s.last_signature = last };
+        if !same && let Err(e) = Settings::change(cx, change) {
+            self.say(e, cx);
+        }
     }
 
     /// Lets go of what follows the mouse. Whether there was something.
     pub(super) fn drop_thing(&mut self, cx: &mut Context<Self>) -> bool {
-        // The only one is always chosen, so Escape leaves the tool.
         let several = self.is_placing() && self.shelf.as_ref().is_some_and(|s| s.chosen.is_some() && s.things.len() > 1);
         if several {
             self.choose_thing(None, cx);
@@ -167,11 +253,70 @@ impl Viewer {
     }
 
     fn remove_thing(&mut self, at: usize, cx: &mut Context<Self>) {
+        let step = self.shelf_step(cx);
         let Some(shelf) = self.shelf.as_mut().filter(|s| at < s.things.len()) else { return };
+        // Those after it close the gap.
+        shelf.slides()[at..].iter_mut().for_each(|s| *s += step);
+        shelf.slides.remove(at);
         shelf.things.remove(at);
-        self.choose_thing(None, cx);
+        shelf.longer += step;
+        // The one after it takes its place, or the last one.
+        shelf.last = if shelf.last > at { shelf.last - 1 } else { shelf.last }.min(shelf.things.len().saturating_sub(1));
+        // Another one that was chosen still is.
+        let chosen = shelf.chosen.filter(|c| *c != at).map(|c| if c > at { c - 1 } else { c });
+        self.choose_thing(chosen, cx);
         self.keep_things(cx);
         self.leave_empty_shelf(cx);
+    }
+
+    /// From one card to the next, along the row or down the column.
+    fn shelf_step(&self, cx: &App) -> f32 {
+        GAP + if self.has_options_beside(cx) { CARD.1 } else { CARD.0 }
+    }
+
+    /// Where the mouse is along that.
+    fn along_shelf(&self, at: Point<Pixels>, cx: &App) -> f32 {
+        f32::from(if self.has_options_beside(cx) { at.y } else { at.x })
+    }
+
+    fn drag_thing(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let (now, step) = (self.along_shelf(e.position, cx), self.shelf_step(cx));
+        if let Some(shelf) = &mut self.shelf {
+            shelf.drag_to(now, step);
+            cx.notify();
+        }
+    }
+
+    fn drop_held(&mut self, cx: &mut Context<Self>) {
+        let Some(shelf) = &mut self.shelf else { return };
+        let off = shelf.held_off();
+        let Some(held) = shelf.held.take() else { return };
+        shelf.dragged = held.moved;
+        if let Some((at, off)) = off {
+            shelf.slides()[at] = off;
+        }
+        if held.changed {
+            self.keep_things(cx);
+            self.keep_last(cx);
+        }
+        cx.notify();
+    }
+
+    /// Lets the cards go to their places a little further. Called for each frame.
+    pub(super) fn slide_shelf(&mut self, window: &mut Window) {
+        let Some(shelf) = &mut self.shelf else { return };
+        let still = |v: f32| v.abs() < 0.5;
+        if still(shelf.longer) && shelf.slides.iter().all(|s| still(*s)) {
+            shelf.slides.fill(0.0);
+            (shelf.longer, shelf.slid) = (0.0, None);
+            return;
+        }
+        let now = Instant::now();
+        let seconds = shelf.slid.replace(now).map_or(0.0, |last| (now - last).as_secs_f32().min(0.1));
+        let left = (-COAST * seconds).exp();
+        shelf.slides.iter_mut().for_each(|s| *s *= left);
+        shelf.longer *= left;
+        window.request_animation_frame();
     }
 
     // Images
@@ -307,7 +452,13 @@ impl Viewer {
                 }
             }
         }
-        self.empty_shelf();
+        if self.shelf.as_ref().is_some_and(|s| s.stock == Stock::Stamp) {
+            // Stamps are often put in several places, so the next one follows the mouse already.
+            self.markup.take_chosen();
+            self.markup.set_tool(Tool::Place(Stock::Stamp));
+        } else {
+            self.empty_shelf();
+        }
         cx.notify();
     }
 
@@ -358,7 +509,7 @@ impl Viewer {
     /// `upright` is for beside the tools.
     pub(super) fn shelf_bar(&self, upright: bool, t: Theme, cx: &mut Context<Self>) -> Option<Div> {
         let shelf = self.shelf.as_ref()?;
-        let cards: Vec<_> = shelf.things.iter().enumerate().map(|(i, thing)| self.thing_card(shelf, i, thing, t, cx)).collect();
+        let cards: Vec<_> = shelf.things.iter().enumerate().map(|(i, thing)| self.thing_card(shelf, i, thing, upright, t, cx)).collect();
         let stock = shelf.stock;
         let hint = match stock {
             Stock::Image => "Open an image",
@@ -369,17 +520,20 @@ impl Viewer {
         let new = new.map(|d| if upright { d.w(px(CARD.0)).h(px(34.0)) } else { d.w(px(44.0)).h(px(CARD.1)) });
         let new = new.flex().items_center().justify_center().hover(|s| s.bg(t.hover)).tooltip(tip(hint.into()));
         let new = new.child(svg().path("plus").size(px(18.0)).text_color(t.text)).on_click(cx.listener(move |this, _, window, cx| this.new_thing(stock, window, cx)));
-        let list = div().id("shelf").flex().gap(px(6.0));
+        let list = div().id("shelf").flex().gap(px(GAP));
+        let long = shelf.things.len() as f32 * self.shelf_step(cx) - GAP + shelf.longer;
         let list = if upright {
-            list.flex_col().max_h(px((self.view.1 - 80.0).max(80.0))).overflow_y_scroll()
+            list.flex_col().h(px(long)).max_h(px((self.view.1 - 80.0).max(80.0))).overflow_y_scroll()
         } else {
-            list.max_w(px((self.view.0 - 90.0).max(80.0))).overflow_x_scroll()
+            list.w(px(long)).max_w(px((self.view.0 - 90.0).max(80.0))).overflow_x_scroll()
         };
-        let bar = bar(t).gap(px(6.0)).when(upright, |d| d.flex_col());
-        Some(bar.when(!shelf.things.is_empty(), |d| d.child(list.children(cards))).child(new))
+        let bar = bar(t).gap(px(GAP)).when(upright, |d| d.flex_col());
+        Some(bar.when(!shelf.things.is_empty(), |d| d.child(list.children(cards))).child(new).when(shelf.held.is_some(), |d| {
+            d.child(super::color::follow(cx, Self::drag_thing, Self::drop_held))
+        }))
     }
 
-    fn thing_card(&self, shelf: &Shelf, i: usize, thing: &Thing, t: Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn thing_card(&self, shelf: &Shelf, i: usize, thing: &Thing, upright: bool, t: Theme, cx: &mut Context<Self>) -> AnyElement {
         let group = SharedString::from(format!("shelf-{i}"));
         let (shown, name) = match thing {
             Thing::Signature(s) => (s.draw(CARD), None),
@@ -412,11 +566,14 @@ impl Viewer {
             cx.stop_propagation();
             this.remove_thing(i, cx);
         }));
-        let ask = div().absolute().size_full().bg(t.panel).flex().flex_col().items_center().justify_center().gap_1().text_size(px(12.0));
+        // Over the picture, and not after it.
+        let ask = div().absolute().inset_0().bg(t.panel).flex().flex_col().items_center().justify_center().gap_1().text_size(px(12.0));
         let ask = ask.child("Remove it?").child(div().flex().gap_1().child(keep).child(gone));
         let on = shelf.chosen == Some(i);
         let asking = shelf.removing == Some(i);
-        card(("shelf-card", i), t)
+        let held = shelf.held_off().filter(|h| h.0 == i).map(|h| h.1);
+        let off = held.unwrap_or_else(|| shelf.slides.get(i).copied().unwrap_or(0.0));
+        let made = card(("shelf-card", i), t)
             .flex_none()
             .w(px(CARD.0))
             .h(px(CARD.1))
@@ -425,13 +582,28 @@ impl Viewer {
             .child(shown)
             .when_some(name, |d, name| d.tooltip(tip(name)))
             .map(|d| if asking { d.child(ask) } else { d.child(remove) })
+            .map(|d| if upright { d.top(px(off)) } else { d.left(px(off)) })
+            .when(held.is_some(), |d| d.shadow_lg().cursor(CursorStyle::ClosedHand))
+            // Images are in the order in which they were used.
+            .when(!is_image && !asking, |d| {
+                d.on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    let from = this.along_shelf(e.position, cx);
+                    if let Some(shelf) = &mut this.shelf {
+                        shelf.dragged = false;
+                        shelf.held = Some(Held { at: i, from, now: from, moved: false, changed: false });
+                        cx.notify();
+                    }
+                }))
+            })
             .on_click(cx.listener(move |this, _, _, cx| {
-                let Some(shelf) = this.shelf.as_ref().filter(|s| s.removing.is_none()) else { return };
+                let Some(shelf) = this.shelf.as_ref().filter(|s| s.removing.is_none() && !s.dragged) else { return };
                 match shelf.things.get(i) {
                     Some(Thing::Image(Recent { picture: None, path: Some(path), .. })) => this.read_image(path.clone(), cx),
                     _ => this.choose_thing(if shelf.chosen == Some(i) { None } else { Some(i) }, cx),
                 }
-            }))
+            }));
+        // Above those that it passes.
+        if held.is_some() { deferred(made).with_priority(1).into_any_element() } else { made.into_any_element() }
     }
 }
 
@@ -451,4 +623,32 @@ fn with_image<R>(image: &Recent, middle: Spot, fit: f32, f: impl FnOnce(New) -> 
 pub(super) fn around(picture: &Picture, (x, y): Spot, scale: f32) -> pdfrond::Shape {
     let (w, h) = (picture.width as f32 * scale / 2.0, picture.height as f32 * scale / 2.0);
     pdfrond::Shape::new([x - w, y - h, x + w, y + h])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Held, Shelf, Signature, Stock, Thing};
+
+    #[test]
+    fn cards_make_way() {
+        let thing = |n: usize| Thing::Signature(Signature::Drawn(vec![vec![(n as f32, 0.0)]]));
+        let which = |s: &Shelf| -> Vec<usize> {
+            s.things.iter().map(|t| if let Thing::Signature(Signature::Drawn(d)) = t { d[0][0].0 as usize } else { 9 }).collect()
+        };
+        let held = Some(Held { at: 0, from: 50.0, now: 50.0, moved: false, changed: false });
+        let things = (0..3).map(thing).collect();
+        let mut shelf = Shelf { stock: Stock::Signature, things, chosen: Some(0), last: 0, removing: None, ghost: None, held, slides: vec![], longer: 0.0, slid: None, dragged: false };
+        shelf.drag_to(52.0, 100.0);
+        assert!(shelf.held_off().is_none() && which(&shelf) == [0, 1, 2]);
+        // Past the middle of the way to the next one, which goes where this was.
+        shelf.drag_to(110.0, 100.0);
+        assert_eq!((which(&shelf), shelf.chosen, shelf.held_off()), (vec![1, 0, 2], Some(1), Some((1, -40.0))));
+        assert_eq!(shelf.last, 1);
+        assert_eq!(shelf.slides, [100.0, 0.0, 0.0]);
+        // Further than the end it does not go, and back again it passes both.
+        shelf.drag_to(900.0, 100.0);
+        assert_eq!((which(&shelf), shelf.held_off()), (vec![1, 2, 0], Some((2, 0.0))));
+        shelf.drag_to(50.0, 100.0);
+        assert_eq!((which(&shelf), shelf.chosen, shelf.held_off()), (vec![0, 1, 2], Some(0), Some((0, 0.0))));
+    }
 }

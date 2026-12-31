@@ -10,29 +10,8 @@ written but nobody has used it, and the crash on a Mac with a Touch Bar.
 
 ## From feedback
 
-The numbers are only names for them. What is left, in this order: 12 and 13 on Windows, then 11. A release fits after 12 and 13.
+The numbers are only names for them. 12 and 13 come first, as updates need an installer that is known to work.
 
-- [x] **1. Opacity of a fill.** The picker shows it, but `set_color` drops it. A shape has only one opacity now, so the fill needs one of its own, which
-  is kept in the file and read back. That of the outline stays separate.
-- [x] **2. Thickness as `- 2 +` everywhere**, as the highlighter has it. The pen has only that. Shapes have a list for the line style before it, with
-  dashes and the ends of arrows, and no thicknesses in it.
-- [x] **3. "Put on every page"** becomes "Repeat on all pages...". It is in [using.md](docs/using.md) too.
-- [x] **4. Hands as cursors**: a closed one while dragging pages or bookmarks in the sidebar, the frame for cropping, or something of a header or
-  footer. Over pages and bookmarks it stays the normal pointer.
-- [x] **5. Rotating**: two arrows in a circle on the handle itself, an open hand over it and a closed one while turning. The badge at the mouse goes.
-- [x] **6. Resizing a text box is slow.** What is dragged follows the mouse once a frame, not with each of up to 1000 events a second, and only the
-  fonts that a box has are loaded. That is a tenth of the work. It could not be made to lag in a test here, so whoever found it slow should try again.
-- [x] **7. Eraser**: a click deletes the whole stroke, not the whole drawing, and dragging rubs out bit by bit. The stroke under the mouse is
-  highlighted, so that one sees what a click takes.
-- [x] **8. Signatures, stamps and images in the same kind of menu**: a list, level for the tools at the bottom and upright at the sides, with a `+` at
-  the end to draw, make or open one. What is chosen follows the mouse, faintly, and a click places it. Images list the last ones by their
-  paths, without those that are gone. With none, the button opens a file.
-- [x] **9. Options beside the tools when those are at the left or right**: the same bar as at the bottom, from top to bottom and one button wide. The
-  fonts, the style of a line and its ends each have a button with a list, and shapes have a column for the fill and one for the outline. The colours of an outline are rings and those of a fill dots,
-  at the bottom too. In a very narrow window, and for forms, links and redacting, they stay at the bottom.
-- [x] **10. Cursors that say what a click does.** Small pictures beside the cursor, as GPUI only has those of the system: a chain for a new link, the
-  comment where it will be, a black box for redacting, a dropper with the colour below it, a "T" for a text box, and a dot as thick as the
-  pen or highlighter. Cursors of our own need changes to GPUI for each system, only if the pictures lag too much.
 - [ ] **11. Updates.** A small file on trolleyman.org says which version is the newest, and the download comes from GitHub.
   - Windows: "Restart to update" downloads the installer, checks it, and runs it with `/P /R /NS`: only a progress bar, then the app again,
     and no new shortcuts. It closes the app without asking, so unsaved changes come first.
@@ -44,32 +23,35 @@ The numbers are only names for them. What is left, in this order: 12 and 13 on W
   template of `cargo packager` (`crates/app/assets/windows/installer.nsi`), and it compiles, but nobody has tried it yet. A newer version goes straight to
   the progress bar. The first time there is one page before that, with the folder and "Install".
 - [ ] **13. Windows installer: no desktop shortcut** unless it is ticked. In the same template, and to be tried with it.
-- [x] **14. Tabs of the sidebar**: the open one with its icon and name, the others as icons, and all of them if there is room. If not, first the name
-  goes, then the last ones go into `...`, but never the open one. The sidebar starts about 260 wide rather than 200, so that names fit.
-- [x] **15. Two tools to select rather than three.** "Select" is for text and what was added, and dragging from an empty place makes a rectangle. With
-  Ctrl it does so over text too. "Move" is "Select page content" now, which also takes what is part of the page, by a click, with a rectangle or
-  one by one with Shift. "Rectangle select" and "Include page content" are gone.
-- [x] **16. Show in folder** in the File menu: "Show in Explorer" on Windows, "Show in Finder" on macOS and "Show in folder" on Linux. The menu of a tab
-  had it and "Copy path" already, but by the same name everywhere, and the name of the file covered its first lines.
-- [x] **17. Colours and options of tools are remembered** by the program, for all documents and after a restart: colour, opacity, thickness, font and the
-  custom colour of each tool. The pen and text boxes start blue. What is changed on the page without its tool leaves the tool alone.
-- [x] **18. Highlighted words disappeared while a text box was chosen**, as what was added after the box was drawn once more on top of the page, where a
-  highlight has nothing to tint. Only what overlaps the box is drawn again now, and no highlights. Marks on a box that is emptied stay too.
-- [x] **19. The highlighter only marks text.** Between lines or just beside text it takes the nearest, rather than starting a stroke. Drawing freely is
-  "Freehand" in its bar, off at first, and always on for pages without text.
-- [x] **20. Double click and drag marks whole words**, also from between two lines, and for selecting too. Spaces around them are left out.
-- [x] **21. Adding text without a box first.** "Edit text" is "Add or edit text" now, and a click with it on an empty place starts typing there. Close to
-  a line that is there nothing happens, as that was only missed by a little.
-- [x] **22. Scrolling with the wheel button.** After a click, the pages scroll the faster the further the mouse is from there, until another click, the
-  wheel or Esc. Holding the button works too. It is our own on all systems, with a setting that is only on by default on Windows.
-- [x] **23. The sidebar chooses its columns** by its width, one for each 150 pixels, and pages still grow to fill it. The slider, its setting, and
-  Ctrl with the wheel are gone. It can be up to 900 wide, and at most half of the window.
+- [x] **24. A handle for turning only where it works.** Text in a group that the page draws as one thing can not be turned by itself, so it has none.
+  A line or area below the text no longer gets in the way of turning it.
+- [x] **25. "Add or edit text" writes on the page itself**, and not a text box as the tool for those does. It can be typed in again, moved with "Select
+  page content", and stays when saving without annotations.
+- [x] **26. An icon of its own for "Select page content"**: a page with the arrow, as the dashed rectangle was for a tool that is gone.
+- [x] **27. The icons of the sidebar tabs stay where they are** when another tab is chosen, with and without the name beside them.
+- [x] **28. A click takes what one sees there**: round corners of a box count where they are drawn, and a text box only where its words are. Where nothing
+  shows, it takes the topmost thing around, such as a box without a filling.
+- [x] **29. Options of shapes**: the outline above the fill, as few empty places as possible, and round corners in a list with - and +.
+- [x] **30. No buttons on the comment of a shape** or the like. They were for the shape, and deleting took all of it.
+- [x] **31. Signatures and stamps that are pictures can be removed.** The question whether to do so was below the card and cut off.
+- [x] **32. The signature and the stamp that were chosen last are chosen again** when their tool is opened, also after a restart. Images start with none.
+- [x] **33. Signatures and stamps can be dragged into another order**, and the others move out of the way. They also close the gap after one is removed.
+- [x] **34. The tool for stamps stays in use** after one was placed, for the next one. Signatures and images go back to "Select".
+- [x] **35. Links have a slight fill** while their tool is in use, and the one under the mouse a stronger one with a thicker line.
+- [x] **36. Redacting takes only what is below the area** from drawings and text boxes, as it does from the page. The rest of a stroke and the other words
+  stay, and what was covered is really gone from the file.
+- [ ] **37. Crash while cropping**: `beside.rs` asked for a page that was not there any more.
+- [ ] **38. After a crash, all files with unsaved changes open again**, not only the first one.
+- [ ] **39. "Reopen closed tab" as in Chrome**: off when there is nothing to reopen, and after a whole window was closed it brings back all of its tabs.
+- [ ] **40. "Add or edit text" is just "Edit text"** again. It still adds text on empty places.
+- [ ] **41. Headers and footers like a normal tool**, in the `...` menu, rather than something of its own: any colour, the font size with - and +, the
+  number and date themselves shown instead of what stands for them, and each part aligned while typing as it will be.
+- [ ] **42. The watermark as a normal tool too**, in the `...` menu, with the same options.
 
 ## Signing and package managers
 
 The rules and prices are those of 30 December 2026. Nothing is applied for or submitted yet. Releases have checksums and attestations, and mise installs
-them. The project is three days
-old and has no stars, which rules out several of these for now.
+them. The project is three days old and has no stars, which rules out several of these for now.
 
 What to pay for, so that systems do not warn:
 

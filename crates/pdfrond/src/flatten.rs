@@ -31,7 +31,7 @@ impl Document {
             if let Some(complete) = version.completed(index) {
                 version = complete.with([]);
             }
-            if let Some((new, more, gone)) = version.flatten_page(index)? {
+            if let Some((new, more, gone)) = version.flatten_page(index, None)? {
                 (version, count, lost) = (new, count + more, lost + gone);
             }
         }
@@ -48,7 +48,8 @@ impl Document {
         Ok(Some(Flattened { document, count, lost }))
     }
 
-    fn flatten_page(&self, index: usize) -> Result<Option<(Document, usize, usize)>, Error> {
+    /// With `only`, just these of its annotations.
+    pub(crate) fn flatten_page(&self, index: usize, only: Option<&[usize]>) -> Result<Option<(Document, usize, usize)>, Error> {
         let file = &self.file;
         let page = self.page(index)?;
         let list = file.get(&page.dict, "Annots").array().unwrap_or_default().to_vec();
@@ -60,7 +61,7 @@ impl Document {
             KINDS.contains(&kind.as_str()) && (kind == "Widget" || !hidden(d))
         };
         let dicts: Vec<Dict> = list.iter().map(|a| file.resolve(a).dict().cloned().unwrap_or_default()).collect();
-        let mut leaving: HashSet<usize> = (0..list.len()).filter(|i| goes(&dicts[*i])).collect();
+        let mut leaving: HashSet<usize> = (0..list.len()).filter(|i| goes(&dicts[*i]) && only.is_none_or(|o| o.contains(i))).collect();
         if leaving.is_empty() {
             return Ok(None);
         }

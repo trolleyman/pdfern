@@ -281,7 +281,7 @@ impl Viewer {
             .w(px(420.0))
             .child(Self::panel_title("Apply redactions?"))
             .child(format!("{} {} marked and not redacted yet.", counted(count), if count == 1 { "is" } else { "are" }))
-            .child(faint("Text and images in marked areas are removed from the document, also from hidden layers and metadata. Comments and form fields that overlap them are deleted."))
+            .child(faint("Text, images and drawings in marked areas are removed from the document, also from hidden layers and metadata. Comments and form fields that overlap them are deleted."))
             .child(faint("This can be undone until you close the document. The original file keeps its content until you save over it."))
             .when(!self.signed.is_empty(), |d| d.child("This file is signed. Redaction will invalidate the signature."))
             .child(

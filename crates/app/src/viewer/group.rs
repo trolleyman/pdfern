@@ -107,7 +107,7 @@ impl Viewer {
         if !inside([0.0, 0.0, w, h], at) {
             return self.group.clear();
         }
-        let under = self.annotations(page).iter().rev().find(|a| a.contains(at) && !a.locked).cloned();
+        let under = self.added_under(page, at, true).filter(|a| !a.locked);
         if e.modifiers.shift || e.modifiers.secondary(cx) {
             // With Ctrl there can be something below the start of a rectangle, such as text or a picture as large as the page.
             let Some(a) = under else {

@@ -13,7 +13,7 @@ use crate::parser::Parser;
 use crate::save::write_plain;
 use crate::shrink::{Pixels, jpeg, picture, refilled};
 use crate::traces::mark_of;
-use crate::{Document, Error, page_transform};
+use crate::{Document, Error, Kind, page_transform};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
@@ -237,6 +237,17 @@ fn cut_line(points: &[Spot], area: Area) -> Vec<Vec<Spot>> {
     all.push(now);
     all.retain(|l| l.len() > 1);
     all
+}
+
+/// What is left of a rectangle without an area: above and below it, and to its left and right.
+fn beside(r: Area, area: Area) -> Vec<Area> {
+    let (w, h) = overlap(r, area);
+    if w <= 0.0 || h <= 0.0 {
+        return vec![r];
+    }
+    let (top, bottom) = (r[1].max(area[1]), r[3].min(area[3]));
+    let all = [[r[0], r[1], r[2], top], [r[0], bottom, r[2], r[3]], [r[0], top, area[0], bottom], [area[2], top, r[2], bottom]];
+    all.into_iter().filter(|p| p[2] - p[0] > 0.5 && p[3] - p[1] > 0.5).collect()
 }
 
 /// Points on the displayed page as a path in the coordinates of the content.
@@ -1076,7 +1087,8 @@ fn spelled_out(file: &File, dict: Dict, resources: &Dict) -> Dict {
 
 impl Document {
     /// A version without anything in some areas of pages, which are black instead. They are in points on the displayed page: left,
-    /// top, right and bottom. Comments and form fields that reach into them go entirely.
+    /// top, right and bottom. Comments and form fields that reach into them go entirely, and drawings, highlights, shapes and text boxes only
+    /// where they are covered.
     pub fn redact(&self, areas: &[(usize, [f32; 4])]) -> Result<Redacted, Error> {
         let mut pages: Vec<usize> = areas.iter().map(|a| a.0).collect();
         pages.sort();
@@ -1140,8 +1152,9 @@ impl Document {
                 let rect = bounds(place, [a as f32, b as f32, c as f32, e as f32]);
                 let kind = d.file.get(dict, "Subtype");
                 let touches = |area: &Area| overlap(*area, rect).0 > 1.0 && overlap(*area, rect).1 > 1.0 || holds(*area, (rect[0], rect[1]));
-                if kind.name() != Some("Popup") && areas.iter().any(touches) {
-                    found.push((id, kind.name() == Some("Widget")));
+                let kind = kind.name().unwrap_or_default();
+                if kind != "Popup" && !d.is_cut(page, id, kind, dict) && areas.iter().any(touches) {
+                    found.push((id, kind == "Widget"));
                 }
             }
             found
@@ -1164,7 +1177,87 @@ impl Document {
             new = new.without_xfa();
         }
         let others: Vec<usize> = reaches(&new).into_iter().map(|r| r.0).collect();
-        if others.is_empty() { Ok(new) } else { new.remove_several(page, &others) }
+        let new = if others.is_empty() { new } else { new.remove_several(page, &others)? };
+        new.with_cut_annotations(page, areas)
+    }
+
+    /// Whether redacting only takes a part of something that was added. What does not show or can not be drawn goes as a whole.
+    fn is_cut(&self, page: usize, id: usize, kind: &str, dict: &Dict) -> bool {
+        const KINDS: [&str; 11] = ["Ink", "Highlight", "Underline", "StrikeOut", "FreeText", "Square", "Circle", "Line", "Polygon", "PolyLine", "Stamp"];
+        let hidden = self.file.get(dict, "F").int().unwrap_or(0) & (1 << 1 | 1 << 5) != 0;
+        KINDS.contains(&kind) && !hidden && crate::interpret::look(&self.file, dict).is_some() && self.annotations(page).iter().any(|a| a.id == id)
+    }
+
+    /// Drawings and highlights end at the areas. Text boxes, shapes and pictures of which something shows there become a part of the page,
+    /// from which the rest is then cut like anything else on it.
+    fn with_cut_annotations(&self, page: usize, areas: &[Area]) -> Result<Document, Error> {
+        const FINE: f32 = 2.0;
+        let shows_there = |id: usize| {
+            areas.iter().any(|a| {
+                // One pixel more at each side, as what is drawn there is only a part of one.
+                let from = |v: f32| ((v * FINE).floor() - 1.0).max(0.0) as u32;
+                let (left, top) = (from(a[0]), from(a[1]));
+                let to = |v: f32, from: u32| ((v * FINE).ceil() + 1.0 - from as f32).clamp(1.0, 20_000.0) as u32;
+                let part = [left, top, to(a[2], left), to(a[3], top)];
+                let drawn = self.render_some(page, FINE, part, crate::Show::Only(vec![id]));
+                drawn.map_or(true, |r| r.rgba.chunks_exact(4).any(|p| p[3] > 0))
+            })
+        };
+        let there: Vec<crate::Annotation> = self.annotations(page).into_iter().filter(|a| shows_there(a.id)).collect();
+        if there.is_empty() {
+            return Ok(self.with([]));
+        }
+        let mut new = self.with([]);
+        let (mut onto_page, mut gone) = (vec![], vec![]);
+        for a in there {
+            match a.kind {
+                Kind::Drawing if !a.strokes.is_empty() => {
+                    let mut strokes = (*a.strokes).clone();
+                    let reach = a.width / 2.0;
+                    for area in areas {
+                        // Its line is as wide as that, with round ends.
+                        let area = [area[0] - reach, area[1] - reach, area[2] + reach, area[3] + reach];
+                        strokes = strokes.iter().flat_map(|s| if let [dot] = s[..] { if holds(area, dot) { vec![] } else { vec![s.clone()] } } else { cut_line(s, area) }).collect();
+                    }
+                    if strokes.is_empty() { gone.push(a.id) } else { new = new.redraw(page, a.id, &strokes)? }
+                }
+                Kind::Mark(_) => {
+                    // Only level and upright ones have parts that are rectangles.
+                    let level = a.quads.iter().all(|q| q.iter().zip(q.iter().cycle().skip(1)).all(|(a, b)| (a.0 - b.0).abs() < 0.1 || (a.1 - b.1).abs() < 0.1));
+                    let mut parts = if level { a.parts.clone() } else { vec![] };
+                    for area in areas {
+                        parts = parts.into_iter().flat_map(|p| beside(p, *area)).collect();
+                    }
+                    if parts.is_empty() {
+                        gone.push(a.id);
+                    } else {
+                        // What it says is often the text that it is on.
+                        new = new.remark(page, a.id, &parts, self.page_text(page).turn())?.without_words(page, a.id);
+                    }
+                }
+                _ => onto_page.push(a.id),
+            }
+        }
+        // What goes onto the page is gone from the list, so the others have other places in it then.
+        let before = |id: usize| id - onto_page.iter().filter(|o| **o < id).count();
+        let gone: Vec<usize> = gone.iter().map(|g| before(*g)).collect();
+        if !onto_page.is_empty()
+            && let Some((flat, ..)) = new.flatten_page(page, Some(&onto_page))?
+        {
+            new = flat;
+        }
+        if gone.is_empty() { Ok(new) } else { new.remove_several(page, &gone) }
+    }
+
+    /// Without what an annotation says.
+    fn without_words(&self, page: usize, id: usize) -> Document {
+        let list = self.file.get(&self.file.pages[page].dict, "Annots");
+        let Some(Object::Ref(num, _)) = list.array().and_then(|l| l.get(id)) else { return self.with([]) };
+        let Some(mut dict) = self.file.object(*num).dict().cloned() else { return self.with([]) };
+        for key in ["Contents", "RC", "Subj"] {
+            dict.0.remove(key);
+        }
+        self.with([(*num, Object::Dict(dict.into()))])
     }
 
     /// The other form in the file, which has the values of the fields as well.
@@ -1474,6 +1567,57 @@ mod tests {
         assert!(!all(&new.document.with_title("New").unwrap()).contains("Secret"));
         // A repeated `Q` does not get in the way of the boxes.
         assert_eq!(new.document.render(0, 1.0).unwrap().rgba[(45 * 200 + 40) * 4], 0);
+    }
+
+    #[test]
+    fn only_what_is_covered_goes() {
+        use crate::{Dash, End, Figure, Mark, New, Shape};
+        const BLUE: [u8; 3] = [0, 0, 255];
+        for turns in 0..4 {
+            let mut page = Document::blank(300.0, 300.0).unwrap().rotate_page(0, turns).unwrap();
+            let line = [vec![(20.0, 40.0), (280.0, 40.0)], vec![(20.0, 60.0), (60.0, 60.0)]];
+            let shape = Shape::new([80.0, 80.0, 220.0, 140.0]);
+            let text = Shape::new([20.0, 160.0, 290.0, 190.0]);
+            let parts = [[20.0, 200.0, 280.0, 215.0]];
+            let new = [
+                New::Drawing { strokes: &line, width: 6.0, color: BLUE },
+                New::Figure { figure: Figure::Box, shape, width: 4.0, color: BLUE, fill: None, fill_opacity: 1.0, round: 0.0, dash: Dash::Solid, ends: [End::None; 2] },
+                New::Text { shape: text, text: "public words then secretive words at the end", faces: &[], size: 12.0, color: BLUE, grows: false },
+                New::Mark { mark: Mark::Highlight, parts: &parts, turn: 0, color: BLUE },
+                // Beside the area, though its frame reaches around it.
+                New::Figure { figure: Figure::Box, shape: Shape::new([10.0, 10.0, 290.0, 290.0]), width: 2.0, color: BLUE, fill: None, fill_opacity: 1.0, round: 0.0, dash: Dash::Solid, ends: [End::None; 2] },
+            ];
+            for one in new {
+                page = page.annotate(0, one).unwrap().0;
+            }
+            let at = |d: &Document, x: usize, y: usize| {
+                let r = d.render(0, 1.0).unwrap();
+                <[u8; 3]>::try_from(&r.rgba[(y * 300 + x) * 4..][..3]).unwrap()
+            };
+            let area = [120.0, 20.0, 180.0, 250.0];
+            let words = page.page_text(0);
+            let words = words.slice(0..words.len()).to_string();
+            assert!(words.contains("secretive"));
+            let new = page.redact(&[(0, area)]).unwrap();
+            let done = Document::open(new.document.save()).unwrap();
+            for (x, y) in [(50, 40), (250, 40), (40, 60), (81, 110), (219, 110), (100, 82), (200, 82), (11, 150)] {
+                assert_eq!(at(&done, x, y), BLUE, "{x} {y} at {turns}");
+            }
+            assert!(at(&done, 60, 207)[2] == 255 && at(&done, 60, 207)[0] < 100 && at(&done, 240, 207)[0] < 100);
+            assert!((130..170).all(|x| [40, 82, 175, 207].iter().all(|y| at(&done, x, *y) == [0; 3])));
+            // The drawing, the highlight and the box around all of it are still what they were.
+            let kinds: Vec<_> = done.annotations(0).iter().map(|a| a.kind).collect();
+            assert_eq!(kinds, [Kind::Drawing, Kind::Mark(Mark::Highlight), Kind::Figure(Figure::Box)], "{turns}");
+            let strokes = done.annotations(0)[0].strokes.clone();
+            assert!(strokes.len() == 3 && strokes.iter().flatten().all(|p| p.0 <= 117.1 || p.0 >= 182.9), "{strokes:?}");
+            // Nothing in the file says what was there.
+            let left = done.page_text(0);
+            let left = left.slice(0..left.len());
+            assert!(left.contains("public") && !left.contains("secretive"), "{left}");
+            assert!(!all(&done).contains("secretive"));
+            let coded: String = "secretive".bytes().map(|b| format!("{b:02X}")).collect();
+            assert!(all(&page).contains(&coded) && !all(&done).to_uppercase().contains(&coded));
+        }
     }
 
     #[test]

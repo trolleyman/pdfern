@@ -3607,6 +3607,7 @@ impl Render for Viewer {
         }
         self.autoscroll(window);
         self.wheel_scroll_on(window);
+        self.slide_shelf(window);
         if self.password.as_mut().is_some_and(|p| std::mem::take(&mut p.begins)) {
             self.password_field.update(cx, |f, cx| {
                 f.masked = true;

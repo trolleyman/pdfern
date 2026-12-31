@@ -258,6 +258,33 @@ def main():
         d.key("ctrl-s")
         time.sleep(1)
         check("place a new stamp", b"/Stamp" in open(PAPER, "rb").read()[len(original):], True)
+        # The tool stays in use.
+        before = os.path.getsize(PAPER)
+        d.click(*at((SIDE + w["w"]) / 2 - 100, 500))
+        d.key("ctrl-s")
+        time.sleep(1)
+        check("and another one", b"/Stamp" in open(PAPER, "rb").read()[before:], True)
+        d.stop_app()
+
+        # New text becomes part of the page, not a text box, and can be typed in again.
+        shutil.copy(ORIGINAL, PAPER)
+        d.start(APP, PAPER)
+        time.sleep(1.5)
+        d.move(*at(600, 500))
+        time.sleep(1)
+        w = d.window()
+        middle = (SIDE + w["w"]) / 2
+        d.click(*at(middle - 204, w["h"] - TABS - 35))
+        d.click(*at(middle, 165))
+        d.type("new")
+        d.key("escape")
+        time.sleep(1)
+        d.click(*at(middle + 14, 165))
+        d.key("end")
+        d.type("er")
+        d.key("ctrl-s")
+        time.sleep(1)
+        check("add text to a page", ("newer" in page_text(PAPER, 1, 10 ** 6), b"/FreeText" in open(PAPER, "rb").read()[len(original):]), (True, False))
         d.stop_app()
 
         # The title goes into the gap above the abstract.

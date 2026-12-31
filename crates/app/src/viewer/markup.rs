@@ -85,6 +85,8 @@ struct Draft {
     page: usize,
     /// As it is in the document, unless it is new.
     old: Option<Annotation>,
+    /// Whether it becomes part of the page once it is typed, rather than a text box.
+    on_page: bool,
     /// Where it was put, if it was moved. Its height follows from its text.
     place: Option<Shape>,
     /// Whether its width does too.
@@ -326,6 +328,8 @@ pub(super) struct Typing {
 enum List {
     /// How a line looks, or what is at one of its ends.
     Line(LinePart),
+    /// How round the corners are.
+    Corners,
     /// Tools without a button of their own.
     More,
     /// The fonts, in an upright bar.
@@ -374,6 +378,15 @@ impl Opens {
 
     pub(super) fn is_upright(self) -> bool {
         matches!(self, Opens::Left | Opens::Right)
+    }
+
+    /// Where a list is that a button opens.
+    pub(super) fn list(self, list: impl IntoElement) -> Div {
+        match self {
+            Opens::Left | Opens::Right => self.beside(6.0, list),
+            Opens::Up => div().absolute().left_0().bottom(px(34.0)).child(deferred(list)),
+            Opens::Down => div().absolute().left_0().top(px(34.0)).child(deferred(list)),
+        }
     }
 
     /// A place beside a button of an upright bar for a list.
@@ -947,6 +960,10 @@ impl Viewer {
         let (before, draft) = (self.markup.editing.clone(), self.markup.draft.clone());
         self.markup.action = None;
         self.finish_strokes(cx);
+        // While somebody types on, what is saved has it as a text box.
+        if let Some(draft) = &mut self.markup.draft {
+            draft.on_page = false;
+        }
         let answer = self.pause_answer(cx);
         if text.trim().is_empty() && draft.as_ref().is_some_and(|d| d.old.is_some()) {
             // Cleared to type something else. Until then the old text stays in the document.
@@ -974,6 +991,9 @@ impl Viewer {
             let Some(a) = self.annotation((page, id)) else { return };
             self.markup.chosen = Some((page, id));
             if a.kind == Kind::Text { self.edit_text(page, &a, window, cx) } else { self.start_comment(page, &a, window, cx) }
+            if let (Some(now), Some(before)) = (&mut self.markup.draft, draft) {
+                now.on_page = before.on_page;
+            }
         } else {
             if matches!(editing, Editing::NewText(_)) {
                 self.markup.draft = draft;
@@ -1273,7 +1293,7 @@ impl Viewer {
         let (size, color, opacity, text, faces) = (now.text_size, now.color, now.opacity, now.text.clone(), now.faces.clone());
         let next_face = old.is_none().then_some(self.markup.options.face);
         let grows = now.grows;
-        self.markup.draft = Some(Draft { page, old, place: None, grows, size, color, opacity, text: text.clone(), faces, next_face, known: None, steps: Steps::default(), selected: 0..0, blank: false, now, version: None, rows: vec![] });
+        self.markup.draft = Some(Draft { page, old, on_page: false, place: None, grows, size, color, opacity, text: text.clone(), faces, next_face, known: None, steps: Steps::default(), selected: 0..0, blank: false, now, version: None, rows: vec![] });
         self.start_editing(editing, text, window, cx);
         self.redraft(cx);
         if self.markup.draft.as_ref().is_some_and(|d| d.version.is_none()) {
@@ -1435,10 +1455,24 @@ impl Viewer {
                     self.remove_chosen(cx);
                     return None;
                 }
-                if !draft.differs(&text) {
+                if !draft.differs(&text) && !draft.on_page {
                     return Some(editing);
                 }
                 match draft.put(self.document.as_ref()?, &text) {
+                    Ok((new, id)) if draft.on_page => {
+                        let (new, what) = match new.text_onto_page(page, id) {
+                            Ok(Some(on_page)) => (on_page, "add text"),
+                            // It stays a text box if the page can not have it.
+                            _ => (new, "add text box"),
+                        };
+                        self.edit(new, what, cx);
+                        self.markup.chosen = None;
+                        // Until the page is drawn with it.
+                        if let Some(float) = self.float.take() {
+                            self.keep_until_drawn(page, Kept::Float(float));
+                        }
+                        None
+                    }
                     Ok((new, id)) => {
                         self.edit(new, if draft.old.is_some() { "edit text box" } else { "add text box" }, cx);
                         self.markup.chosen = Some((page, id));
@@ -2022,8 +2056,7 @@ impl Viewer {
             *on == page && a.kind == Kind::Drawing && (a.rect[0]..=a.rect[2]).contains(&x) && (a.rect[1]..=a.rect[3]).contains(&y)
         });
         let direct = framed.clone().filter(|(_, a)| a.contains((x, y))).map(|(_, a)| a);
-        let is_there = |a: &&Annotation| a.contains((x, y)) && !(below && matches!(a.kind, Kind::Mark(_)));
-        let direct = direct.or_else(|| self.annotations(page).iter().rev().find(is_there).cloned());
+        let direct = direct.or_else(|| self.added_under(page, (x, y), !below));
         let found = direct.or(framed.map(|(_, a)| a));
         let old = self.markup.chosen;
         self.markup.was_chosen = found.as_ref().map(|a| (page, a.id)) == old && old.is_some();
@@ -2369,6 +2402,9 @@ impl Viewer {
                     strokes: Default::default(),
                 };
                 self.start_draft(page, None, now, window, cx);
+                if let Some(draft) = &mut self.markup.draft {
+                    draft.on_page = self.markup.tool == Some(Tool::Edit);
+                }
             }
             Some(Action::Figure(page, from, figure)) => {
                 let (width, color, fill, round) = (self.markup.options.edge, self.markup.paint(Tool::Figure(figure)).color, self.markup.options.fill(), self.markup.options.round);
@@ -2462,6 +2498,33 @@ impl Viewer {
         self.annotations(page).iter().any(|a| matches!(a.kind, Kind::Figure(_)) && !a.locked && a.contains(at))
     }
 
+    /// What was added to a page and is at a point: the topmost thing that shows there. Only where nothing does, it is one that is around
+    /// the point, such as a box without a filling or the empty part of a text box. `marks` is whether highlights and the like count.
+    pub(super) fn added_under(&mut self, page: usize, at: Spot, marks: bool) -> Option<Annotation> {
+        let list = self.annotations(page);
+        let list = || list.iter().rev().filter(|a| marks || !matches!(a.kind, Kind::Mark(_)));
+        if let Some(a) = list().find(|a| a.contains(at) && (a.kind != Kind::Text || self.is_on_words(page, a, at))) {
+            return Some(a.clone());
+        }
+        // Text of the page and links inside of a box can still be reached.
+        let covers = !self.is_arranging() && self.link_there(page, at).is_none() && !self.texts.get(&page).is_some_and(|t| t.is_near(at.0, at.1));
+        list().find(|a| if a.kind == Kind::Text { a.contains(at) } else { covers && a.surrounds(at) }).cloned()
+    }
+
+    /// Whether a point is on the lines of a text box, rather than beside them.
+    fn is_on_words(&self, page: usize, a: &Annotation, at: Spot) -> bool {
+        let Some(document) = &self.document else { return true };
+        let (x, y) = a.shape.to_local(at);
+        let (x, y) = (x + a.shape.size.0 / 2.0 - PADDING, y + a.shape.size.1 / 2.0 - PADDING);
+        let (high, near) = (a.text_size * LINE, 3.0 / self.zoom);
+        let rows = document.text_rows(page, a.id, &a.text);
+        rows.iter().enumerate().any(|(i, row)| {
+            let sides = row.places.iter().fold((f32::MAX, f32::MIN), |s, p| (s.0.min(p.1), s.1.max(p.1)));
+            let top = high * i as f32;
+            sides.1 > sides.0 && x >= sides.0 - near && x <= sides.1 + near && y >= top - near && y <= top + high + near
+        })
+    }
+
     /// Whether something that was added to a page is at a point, or the frame of what is chosen there.
     fn added_at(&mut self, page: usize, at: Spot) -> bool {
         let framed = self.chosen().is_some_and(|(on, a)| {
@@ -2551,7 +2614,7 @@ impl Viewer {
             return Some(self.edit_cursor());
         }
         let arranging = self.is_arranging();
-        let Some(a) = list.iter().rev().find(|a| a.contains((x, y))) else {
+        let Some(a) = self.added_under(page, (x, y), true) else {
             // A chosen drawing can be held anywhere in its frame, not only on its lines.
             let held = |a: &Annotation| (a.rect[0]..=a.rect[2]).contains(&x) && (a.rect[1]..=a.rect[3]).contains(&y);
             if self.chosen().is_some_and(|(on, a)| on == page && a.kind == Kind::Drawing && !a.locked && held(&a)) {
@@ -3665,7 +3728,7 @@ impl Viewer {
             let own = self.chosen().filter(|_| chosen).and_then(|(_, a)| if let Kind::Figure(f) = a.kind { Some(f) } else { None });
             let kinds = bar(t).flex_col().children(self.figure_buttons(figure, t, cx));
             let looks = self.figure_columns(own.unwrap_or(figure), chosen, (opens, room), t, cx);
-            let looks = column.child(looks).child(across(t)).child(self.order_and_delete(chosen, opens, own.unwrap_or(figure).is_line(), t, cx));
+            let looks = column.child(looks);
             let both = div().flex().items_center().gap(px(8.0));
             return if left { both.child(kinds).child(looks) } else { both.child(looks).child(kinds) };
         }
@@ -3884,7 +3947,6 @@ impl Viewer {
                 + if measure.is_some() { 100.0 } else { 0.0 }
                 + if figure.is_some() || is_drawn { 78.0 } else { 0.0 }
                 + if figure.is_some_and(|f| !f.is_line()) { 90.0 } else { 0.0 }
-                + if figure == Some(Figure::Box) { 110.0 } else { 0.0 }
                 + if is_cropped { 32.0 } else { 0.0 }
                 + if button.is_some() { 32.0 } else { 0.0 };
             let high = 42.0 + if has_faces { FACES } else { 0.0 } + if line.is_some() { 28.0 } else { 0.0 } + if figure.is_some_and(|f| !f.is_line()) { 32.0 } else { 0.0 };
@@ -3896,7 +3958,7 @@ impl Viewer {
         // Under the mouse it stays where it is, also when what it is for gets larger.
         let id = a.as_ref().filter(|_| self.markup.editing != Some(Editing::NewText(page))).map_or(usize::MAX, |a| a.id);
         let place = CardPlace { of: (page, id), at, scroll: self.scroll, zoom: self.zoom };
-        let held = self.markup.over_card || self.markup.sizes.is_some_and(|s| s.1) || self.is_picking(true) || matches!(self.markup.list, Some(List::Line(_)));
+        let held = self.markup.over_card || self.markup.sizes.is_some_and(|s| s.1) || self.is_picking(true) || matches!(self.markup.list, Some(List::Line(_) | List::Corners));
         let at = match &self.markup.card {
             Some(old) if held && !comment && (old.of, old.scroll, old.zoom) == (place.of, place.scroll, place.zoom) => old.at,
             _ => {
@@ -3994,7 +4056,8 @@ impl Viewer {
                         })),
                 )
                 .children(answers)
-                .child(row)
+                // What there is besides that is for the thing that it is on, and deleting would take all of that.
+                .when(!bare, |d| d.child(row))
         } else {
             card.children(faces).child(row).children(line)
         })

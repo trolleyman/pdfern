@@ -332,11 +332,11 @@ pub(crate) fn streams(file: &File, page: &Page) -> Vec<Object> {
 }
 
 /// Which of the streams made here this is, if any.
-fn layer(file: &File, object: &Object) -> Option<String> {
+pub(crate) fn layer(file: &File, object: &Object) -> Option<String> {
     Some(file.resolve(object).stream()?.dict.raw(LAYER).name()?.to_string())
 }
 
-fn layer_stream(kind: &str, content: &str) -> Object {
+pub(crate) fn layer_stream(kind: &str, content: &str) -> Object {
     let mut about = dict([(LAYER, name(kind))]);
     // Compressing would make such short ones longer.
     about.0.insert("Length".into(), Object::Int(content.len() as i64));
@@ -357,7 +357,7 @@ fn joined(file: &File, list: &[Object]) -> (Vec<u8>, Vec<usize>) {
 }
 
 /// Goes through content: each operator with its operands, and where it begins and ends.
-fn operators(data: &[u8], mut each: impl FnMut(&[u8], &[Object], usize, usize)) {
+pub(crate) fn operators(data: &[u8], mut each: impl FnMut(&[u8], &[Object], usize, usize)) {
     let (mut p, mut operands) = (Parser::content(data), vec![]);
     loop {
         let start = p.pos;

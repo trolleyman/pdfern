@@ -1483,6 +1483,11 @@ impl Passage {
         out
     }
 
+    /// Whether it is in a form, which the page draws as one thing. Then it can only be typed in, but not moved or turned by itself.
+    pub fn is_in_form(&self) -> bool {
+        !self.levels.is_empty()
+    }
+
     /// Which way it runs, in degrees clockwise from left to right.
     pub fn angle(&self) -> f32 {
         self.frame.ky.atan2(self.frame.sx).to_degrees()

@@ -86,19 +86,17 @@ impl Viewer {
             let colors = self.part_colors(false, chosen, opens, t, cx);
             return row().child(colors).child(between(t)).child(line).child(div().flex_1()).child(tail);
         }
-        let round = (figure == Figure::Box).then(|| {
-            let round = self.size_control(Measure::Round, chosen, (opens, room), t, cx);
-            div().flex().items_center().child(between(t)).child(div().px(px(5.0)).text_color(t.faint).child("Corners")).child(round)
-        });
+        let round = (figure == Figure::Box).then(|| self.corner_button(chosen, opens, t, cx));
         let (fill, no_fill) = (self.part_colors(true, chosen, opens, t, cx), self.none_choice(true, chosen, t, cx));
         let (outline, no_outline) = (self.part_colors(false, chosen, opens, t, cx), self.none_choice(false, chosen, t, cx));
-        // Dots for the fill, and rings for the outline. With ids, as both rows have the same colours.
-        let first = row().id("fill-row").child(no_fill).child(fill).children(round).child(div().flex_1()).child(tail);
-        let second = row().id("outline-row").child(no_outline).child(outline).child(between(t)).child(line);
+        // Rings for the outline, and dots for the fill. With ids, as both rows have the same colours.
+        let first = row().id("outline-row").child(no_outline).child(outline).child(between(t)).child(line);
+        let second = row().id("fill-row").child(no_fill).child(fill).child(between(t)).children(round).child(div().flex_1()).child(tail);
         div().w_full().flex().flex_col().gap(px(2.0)).child(first).child(second)
     }
 
-    /// The same upright, for beside the tools: the fill with the corners, and beside that the outline with its line. Both end level.
+    /// The same upright, for beside the tools: the outline with its line, and beside that the fill with the corners. What else can be done
+    /// is at the end.
     pub(super) fn figure_columns(&mut self, figure: Figure, chosen: bool, (opens, room): (Opens, f32), t: Theme, cx: &mut Context<Self>) -> Div {
         // All of one width, so that what is below each other lines up.
         let column = || div().min_w(px(34.0)).flex().flex_col().items_center().gap(px(2.0));
@@ -106,23 +104,53 @@ impl Viewer {
         let outline = self.part_colors(false, chosen, opens, t, cx);
         let line = self.line_buttons(chosen, opens, t, cx);
         let line = column().child(line).child(thickness);
+        let more = self.order_and_delete(chosen, opens, true, t, cx);
         if figure.is_line() {
-            return column().child(outline).child(across(t)).child(line);
+            return column().child(outline).child(across(t)).child(line).child(across(t)).child(more);
         }
         let (fill, no_fill) = (self.part_colors(true, chosen, opens, t, cx), self.none_choice(true, chosen, t, cx).ml_0());
         let no_outline = self.none_choice(false, chosen, t, cx).ml_0();
         // With ids, as both have the same colours.
-        let first = column().id("fill-column").pt(px(4.0)).child(no_fill).child(fill);
-        let second = column().id("outline-column").pt(px(4.0)).child(no_outline).child(outline);
+        let first = column().id("outline-column").pt(px(4.0)).child(no_outline).child(outline);
+        let second = column().id("fill-column").pt(px(4.0)).child(no_fill).child(fill);
         let two = || div().flex().justify_center().gap(px(4.0));
-        let round = (figure == Figure::Box).then(|| {
-            let round = self.size_control(Measure::Round, chosen, (opens, room), t, cx);
-            let icon = svg().path("corner").size(px(18.0)).text_color(t.faint);
-            // As high as the button for the line.
-            let icon = div().id("corners").size(px(30.0)).flex().items_center().justify_center().child(icon).tooltip(crate::style::tip("Corners".into()));
-            column().child(icon).child(round)
+        let round = (figure == Figure::Box).then(|| self.corner_button(chosen, opens, t, cx));
+        column().child(two().child(first).child(second)).child(across(t)).child(two().child(line).child(column().children(round).child(more)))
+    }
+
+    /// How round the corners of a box are, with less and more in a list.
+    fn corner_button(&mut self, chosen: bool, opens: Opens, t: Theme, cx: &mut Context<Self>) -> Div {
+        let open = self.markup.list == Some(List::Corners);
+        let now = self.size_now(Measure::Round, chosen);
+        let button = self.list_button("corners", List::Corners, format!("Corners: {}", Measure::Round.label(now)), opens, t, cx);
+        let button = button.child(svg().path("corner").size(px(20.0)).flex_none().text_color(t.text)).when(!opens.is_upright(), |d| d.child(down(t)));
+        let list = open.then(|| {
+            let step = |by: f32| cx.listener(move |this, _: &ClickEvent, _, cx| this.step_size(Measure::Round, chosen, by, cx));
+            let (less, more) = (step(-1.0), step(1.0));
+            let steps = div().flex().items_center().gap(px(2.0)).on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| this.wheel_size(Measure::Round, chosen, e, cx)));
+            let steps = steps.child(icon_button("minus", "Sharper corners", Look::Normal, t).on_click(less));
+            let steps = steps.child(div().min_w(px(34.0)).text_center().child(Measure::Round.label(now)));
+            self.list_panel_of(t, cx).child(steps.child(icon_button("plus", "Rounder corners", Look::Normal, t).on_click(more)))
         });
-        column().child(two().child(first).child(second)).child(across(t)).child(two().children(round).child(line))
+        div().relative().flex_none().child(button).children(list.map(|l| opens.list(l)))
+    }
+
+    /// A button that opens a list, without what is on it.
+    fn list_button(&self, id: &'static str, which: List, hint: String, opens: Opens, t: Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+        let open = self.markup.list == Some(which);
+        let button = div().id(id).h(px(30.0)).px(px(5.0)).flex().flex_none().items_center().rounded(px(6.0));
+        // Upright, it is as wide as the other buttons.
+        let button = button.when(opens.is_upright(), |d| d.justify_center());
+        button
+            .map(|d| if open { d.bg(t.pressed) } else { d.hover(|s| s.bg(t.hover)).tooltip(crate::style::tip(hint)) })
+            .on_hover(cx.listener(|this, over: &bool, _, _| this.markup.over_list = *over))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.close_picker(cx);
+                this.close_sizes(window, cx);
+                let other = this.markup.list != Some(which);
+                this.markup.list = other.then_some(which);
+                cx.notify();
+            }))
     }
 
     /// The dashes and ends of what a bar is about.
@@ -159,26 +187,7 @@ impl Viewer {
         let open = self.markup.list == Some(List::Line(part));
         let id = ["line-start", "line-middle", "line-end"][part as usize];
         let hint = format!("{}: {}", ["Start", "Line", "End"][part as usize], name.to_lowercase());
-        let button = div()
-            .id(id)
-            .h(px(30.0))
-            .px(px(5.0))
-            .flex()
-            .flex_none()
-            .items_center()
-            .rounded(px(6.0))
-            .map(|d| if open { d.bg(t.pressed) } else { d.hover(|s| s.bg(t.hover)).tooltip(crate::style::tip(hint)) })
-            .child(picture(path))
-            // Upright, it is as wide as the other buttons.
-            .when(!opens.is_upright(), |d| d.child(svg().path("down").size(px(10.0)).flex_none().text_color(t.faint)))
-            .on_hover(cx.listener(|this, over: &bool, _, _| this.markup.over_list = *over))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.close_picker(cx);
-                this.close_sizes(window, cx);
-                let other = this.markup.list != Some(List::Line(part));
-                this.markup.list = other.then_some(List::Line(part));
-                cx.notify();
-            }));
+        let button = self.list_button(id, List::Line(part), hint, opens, t, cx).child(picture(path)).when(!opens.is_upright(), |d| d.child(down(t)));
         let list = open.then(|| {
             let (dash, ends) = self.line_look(chosen);
             let row = |i: usize, (path, name): (&'static str, &'static str), on: bool| {
@@ -204,12 +213,13 @@ impl Viewer {
                 }).collect()
             };
             let panel = self.list_panel_of(t, cx).children(rows);
-            match opens {
-                Opens::Left | Opens::Right => opens.beside(6.0, panel),
-                Opens::Up => div().absolute().left_0().bottom(px(34.0)).child(deferred(panel)),
-                Opens::Down => div().absolute().left_0().top(px(34.0)).child(deferred(panel)),
-            }
+            opens.list(panel)
         });
         div().relative().flex_none().child(button).children(list)
     }
+}
+
+/// Says that a button opens a list.
+fn down(t: Theme) -> Svg {
+    svg().path("down").size(px(10.0)).flex_none().text_color(t.faint)
 }
