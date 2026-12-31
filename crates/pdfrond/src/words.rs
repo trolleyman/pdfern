@@ -164,6 +164,15 @@ impl PageText {
         })
     }
 
+    /// Whether the point is on a line of text or so close to one that it is meant, such as between two lines.
+    pub fn is_near(&self, x: f32, y: f32) -> bool {
+        self.lines.iter().any(|l| {
+            let (x, y) = self.to_line(l, (x, y));
+            let more = (l.rect[3] - l.rect[1]) * 0.7;
+            x >= l.rect[0] - more && x <= l.rect[2] + more && y >= l.rect[1] - more && y <= l.rect[3] + more
+        })
+    }
+
     /// A point of the page as a line has it, which is turned back.
     fn to_line(&self, line: &Line, p: (f32, f32)) -> (f32, f32) {
         line.slant.map_or_else(|| turn_point(p, 4 - self.turn), |angle| rotate(p, -angle))
@@ -295,6 +304,15 @@ impl PageText {
 mod tests {
     use super::*;
 
+    #[test]
+    fn what_is_near_counts_as_meant() {
+        let page = page(&["one two", "three"]);
+        // Just above the first line, and much further.
+        let top = page.lines[0].rect[1];
+        assert!(!page.is_over(12.0, top - 3.0) && page.is_near(12.0, top - 3.0) && !page.is_near(12.0, top - 30.0));
+        assert_eq!(page.slice(page.word(12.0, top - 3.0)), "one");
+    }
+
     /// Lines of text, 10 points high, with 5 point wide characters.
     fn page(lines: &[&str]) -> PageText {
         let place = |(row, line): (usize, &&str)| -> Vec<TextChar> {
@@ -383,6 +401,7 @@ mod tests {
         assert_eq!(page.slice(0..page.len()), "Hello there\nand more");
         let (x, y) = rotate((132.0, 5.0), angle);
         assert!(page.is_over(x, y) && !page.is_over(x + 12.0, y - 12.0));
+        assert!(page.is_near(x, y) && !page.is_near(x + 12.0, y - 12.0));
         assert_eq!(page.slice(page.word(x, y)), "there");
         let quads = page.quads(page.word(x, y));
         let near = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).hypot(a.1 - b.1) < 0.01;

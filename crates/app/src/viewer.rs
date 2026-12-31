@@ -54,7 +54,7 @@ use crate::frame;
 use crate::open::{Asks, Key};
 use crate::touch::{self, Hold};
 use crate::platform::{self, Chosen};
-use crate::settings::{Acceleration, Appearance, History, HomeEnd, PageMarks, SIDEBAR_WIDTH, SIDEBAR_WIDTHS, THUMB_COLUMNS, Settings, Sidebar, Smooth, Spelling, ToolsSide, Zoom};
+use crate::settings::{Acceleration, Appearance, History, HomeEnd, PageMarks, SIDEBAR_WIDTH, SIDEBAR_WIDTHS, Settings, Sidebar, Smooth, Spelling, ToolsSide, Zoom};
 use crate::style::{Look, Theme, bind, boxed, icon_button, icon_button_for, options, text_button, text_cursor, tip};
 use gpui::{prelude::FluentBuilder, *};
 use pdfrond::{Bookmark, Document, Link, PageText, Target};
@@ -62,7 +62,6 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::sync::Arc;
 #[cfg(not(target_family = "wasm"))]
 use std::time::Instant;
@@ -75,7 +74,7 @@ actions!(
         Open, Print, Find, FindNext, FindPrevious, FindReplace, CopyText, SelectAll, ZoomIn, ZoomOut, ActualSize, FitWidth, FitPage, OneColumn, TwoColumns, ThreeColumns, FourColumns, NewDocument, NewWindow, Quit, ToggleSidebar,
         LineUp, LineDown, ScrollLeft, ScrollRight, PageUp, PageDown, FirstPage, LastPage, Dismiss, Close, Back, Forward, Home, End, ToPage, DeleteAnnotations, Flatten, FindAction, ShowSettings,
         Highlight, Underline, TextBox, Markup, PastePicture, Remove, Save, SaveAs, SaveClean, SaveWord, SaveImages, SplitFile, AddAttachment, SetPassword, Compress, Undo, Redo, UndoTyping, RedoTyping, RotateRight, RotateLeft, Confirm,
-        ShowAbout, ShowLicences, ShowPrivacy, ShowSource, ShowDocument, RemovePersonal, Recognize, Redact, AddSignature, AddStamp, SignWithCertificate, AddPageNumbers, EditHeaderFooter, EditWatermark, CropPages, AddLink,
+        ShowInFolder, ShowAbout, ShowLicences, ShowPrivacy, ShowSource, ShowDocument, RemovePersonal, Recognize, Redact, AddSignature, AddStamp, SignWithCertificate, AddPageNumbers, EditHeaderFooter, EditWatermark, CropPages, AddLink,
         Bold, Italic, EditText, Hide, HideOthers, ShowAll, Minimize, ZoomWindow, FullScreen, NewTab, NextTab, PreviousTab, ReopenTab, CloseWindow, AddTextBox
     ]
 );
@@ -153,6 +152,9 @@ const LEAST_GAP: f32 = 3.0;
 const SCROLLBAR: f32 = 12.0;
 /// How much of the sidebar's width is not for thumbnails, and of the height of each of its rows.
 const THUMB_MARGIN: (f32, f32) = (56.0, 38.0);
+/// The sidebar has one more thumbnail in a row for each time that it is this wide, up to a number.
+const THUMB_ROOM: f32 = 150.0;
+const MOST_IN_ROW: usize = 6;
 /// Taller pages than this, for their width, get a narrower thumbnail.
 const THUMB_TALLEST: f32 = 1.5;
 /// How wide the edge of the sidebar is for the mouse.
@@ -314,8 +316,6 @@ enum Drag {
     Scrollbar(f32),
     /// The same for the sidebar's.
     ListScrollbar(List, f32),
-    /// Changing how many thumbnails are in a row.
-    ThumbSlider,
     /// Changing the width of the sidebar, holding it this far left of its edge.
     SidebarEdge(f32),
     /// Moving, drawing or changing something on a page.
@@ -484,12 +484,6 @@ pub struct Viewer {
     /// The same for thumbnails and bookmarks, so that switching moves nothing.
     sidebar_size: f32,
     thumb_scroll: ScrollHandle,
-    /// How many thumbnails are in a row.
-    thumb_columns: usize,
-    /// How far a gesture is from the next number of them.
-    thumb_pinch: f32,
-    /// Where the slider for that is.
-    thumb_slider: Rc<Cell<Bounds<Pixels>>>,
     bookmark_scroll: UniformListScrollHandle,
     thumb_range: Range<usize>,
     shown_page: usize,
@@ -679,9 +673,6 @@ impl Viewer {
             settings_open: false,
             signing: None,
             thumb_scroll: ScrollHandle::new(),
-            thumb_columns: Settings::of(cx).thumb_columns,
-            thumb_pinch: 0.0,
-            thumb_slider: Default::default(),
             bookmark_scroll: UniformListScrollHandle::new(),
             thumb_range: 0..0,
             shown_page: 0,
@@ -764,6 +755,13 @@ impl Viewer {
             self.said += 1;
             self.saved_at = Some((self.said, path));
             self.expire(std::time::Duration::from_secs(12), cx);
+        }
+    }
+
+    /// Shows the file in the program for files that the system has.
+    pub fn show_in_folder(&self, cx: &App) {
+        if let Some(path) = self.path() {
+            cx.reveal_path(&std::path::absolute(path).unwrap_or(path.into()));
         }
     }
 
@@ -910,7 +908,7 @@ impl Viewer {
             let heights = tall.chunks(count.max(1)).map(|row| row.iter().copied().fold(0.0, f32::max));
             std::iter::once(0.0).chain(heights.scan(0.0, |top, h| { *top += h; Some(*top) })).collect()
         };
-        self.thumb_rows = (0..=*THUMB_COLUMNS.end()).map(rows).collect();
+        self.thumb_rows = (0..=MOST_IN_ROW).map(rows).collect();
         for (w, h) in &self.sizes {
             self.thumb_tops.push(self.thumb_tops.last().unwrap_or(&0.0) + (h / w.max(1.0)).min(THUMB_TALLEST));
         }
@@ -1207,34 +1205,6 @@ impl Viewer {
         self.keep_thumbs(|this| this.sidebar_size = width);
     }
 
-    fn set_thumb_columns(&mut self, columns: usize) {
-        let columns = columns.clamp(*THUMB_COLUMNS.start(), *THUMB_COLUMNS.end());
-        if columns != self.thumb_columns {
-            self.keep_thumbs(|this| this.thumb_columns = columns);
-        }
-    }
-
-    fn keep_thumb_columns(&mut self, cx: &mut Context<Self>) {
-        let columns = self.thumb_columns;
-        if columns != Settings::of(cx).thumb_columns
-            && let Err(e) = Settings::change(cx, |s| s.thumb_columns = columns)
-        {
-            self.say(e, cx);
-        }
-    }
-
-    /// Follows a gesture over the sidebar. A whole step makes thumbnails larger by one less in a row.
-    fn pinch_thumbs(&mut self, steps: f32, cx: &mut Context<Self>) {
-        self.thumb_pinch += steps;
-        let whole = self.thumb_pinch.trunc();
-        if whole != 0.0 {
-            self.thumb_pinch -= whole;
-            self.set_thumb_columns((self.thumb_columns as f32 - whole).max(1.0) as usize);
-            self.keep_thumb_columns(cx);
-            cx.notify();
-        }
-    }
-
     /// Changes the size of thumbnails, keeping the same ones in view.
     fn keep_thumbs(&mut self, change: impl FnOnce(&mut Self)) {
         let above = -f32::from(self.thumb_scroll.offset().y);
@@ -1245,10 +1215,9 @@ impl Viewer {
         self.thumb_scroll.set_offset(point(px(0.0), px(-above)));
     }
 
-    /// How many thumbnails are in a row, which is less than wanted in a very narrow sidebar.
+    /// How many thumbnails are in a row: as many as fit without being too small to tell apart.
     fn thumbs_in_row(&self) -> usize {
-        let most = (self.sidebar_shown_width() / 40.0) as usize;
-        self.thumb_columns.min(most).max(1)
+        ((self.sidebar_shown_width() / THUMB_ROOM) as usize).clamp(1, MOST_IN_ROW)
     }
 
     /// The width of the place for a thumbnail.
@@ -1792,14 +1761,15 @@ impl Viewer {
             let (page, x, y) = self.point_on_page(e.position);
             let Some(text) = self.texts.get(&page) else { return };
             let position = (page, text.position(x, y));
-            let over = text.is_over(x, y);
+            let near = text.is_near(x, y);
             if e.click_count == 2 && self.markup.tool.is_none() && self.running_at(page, (x, y), window, cx) {
                 window.prevent_default();
                 return cx.notify();
             }
             let (unit, from) = match (e.click_count, self.selection) {
-                (2, _) if over => (Unit::Word, None),
-                (3.., _) if over => (Unit::Line, None),
+                // Between two lines, the word next to that is meant.
+                (2, _) if near => (Unit::Word, None),
+                (3.., _) if near => (Unit::Line, None),
                 (_, Some((anchor, _))) if e.modifiers.shift => (Unit::Character, Some((anchor, anchor))),
                 _ => (Unit::Character, Some((position, position))),
             };
@@ -1998,7 +1968,6 @@ impl Viewer {
     fn end_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.drag.take() {
             Some(Drag::SidebarEdge(_)) => self.keep_sidebar_size(cx),
-            Some(Drag::ThumbSlider) => self.keep_thumb_columns(cx),
             Some(Drag::Markup | Drag::Select(..)) => self.markup_up(window, cx),
             Some(Drag::Pages(page, _)) => self.drop_pages(page, cx),
             Some(Drag::Bookmark(id, _)) => self.drop_bookmark(id, cx),
@@ -2031,12 +2000,6 @@ impl Viewer {
             Some(Drag::SidebarEdge(grip)) => self.resize_sidebar(f32::from(self.mouse.x) + grip - self.corner.0),
             Some(Drag::Pages(_, start)) => self.drag_pages(start),
             Some(Drag::Bookmark(id, start)) => self.drag_bookmark(id, start),
-            Some(Drag::ThumbSlider) => {
-                let bar = self.thumb_slider.get();
-                let part = (f32::from(self.mouse.x - bar.left()) / f32::from(bar.size.width).max(1.0)).clamp(0.0, 1.0);
-                let most = (*THUMB_COLUMNS.end() - 1) as f32;
-                self.set_thumb_columns((part * most).round() as usize + 1);
-            }
             Some(Drag::Markup | Drag::Crop(_) | Drag::Extra(_)) | None => {}
         }
     }
@@ -2047,7 +2010,7 @@ impl Viewer {
         self.mouse = middle;
         let (x, y) = self.local(middle);
         if self.over_thumbs() {
-            return self.pinch_thumbs(larger.max(0.01).ln() * 4.0, cx);
+            return;
         }
         let covered = self.settings_open || self.signing.is_some() || self.about.is_some() || self.resizing.is_some() || self.locking.is_some() || self.linking.is_open() || self.compressing.is_some() || self.stamping.is_some() || self.splitting.is_some() || self.imaging.is_some() || self.password.is_some() || self.is_small() && self.sidebar_over;
         if self.document.is_none() || covered || x < 0.0 || y < 0.0 {
@@ -2805,13 +2768,8 @@ impl Viewer {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.thumb_scroll)
-            .on_pinch(cx.listener(|this, e: &PinchEvent, _, cx| this.pinch_thumbs(e.delta * 5.0, cx)))
             .child(div().id("thumb-list").relative().w_full().on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
-                if e.modifiers.secondary(cx) {
-                    cx.stop_propagation();
-                    // A notch of a mouse wheel is one step.
-                    this.pinch_thumbs(f32::from(e.delta.pixel_delta(px(60.0)).y) / 60.0, cx);
-                } else if Self::is_step(e, cx) {
+                if Self::is_step(e, cx) {
                     // Instead of what the list would do by itself.
                     cx.stop_propagation();
                     this.coast.thumbs -= f32::from(e.delta.pixel_delta(px(40.0)).y);
@@ -2821,37 +2779,6 @@ impl Viewer {
                     this.coast.thumbs = 0.0;
                 }
             })).h(px(height + pages::ADD)).children(rows).children(extra.into_iter().flatten()).child(touch::handle(Hold::Long, |_, _| true)))
-    }
-
-    /// At the bottom of the sidebar, for how many thumbnails are in a row.
-    fn draw_thumb_slider(&self, t: Theme, cx: &mut Context<Self>) -> Div {
-        let (columns, most) = (self.thumb_columns, *THUMB_COLUMNS.end());
-        let part = (columns - 1) as f32 / (most - 1) as f32;
-        let place = self.thumb_slider.clone();
-        const KNOB: f32 = 12.0;
-        // The line ends in the middle of where the knob can go.
-        let line = div().absolute().left_0().right_0().top(px(9.0)).h(px(2.0)).rounded(px(1.0)).bg(t.pressed);
-        let knob = div().absolute().left(relative(part)).ml(px(-KNOB / 2.0)).top(px(4.0)).size(px(KNOB)).rounded_full().bg(t.accent).shadow_sm();
-        let bar = div()
-            .id("thumb-slider")
-            .flex_1()
-            .h(px(20.0))
-            .relative()
-            .cursor(CursorStyle::PointingHand)
-            .tooltip(tip("Pages per row".into()))
-            .child(touch::handle(Hold::Touch, |_, _| true))
-            .child(canvas(move |area, _, _| place.set(area), |_, _, _, _| ()).absolute().size_full())
-            .child(line)
-            .child(knob)
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, _, cx| {
-                cx.stop_propagation();
-                this.mouse = e.position;
-                this.drag = Some(Drag::ThumbSlider);
-                this.update_drag();
-                cx.notify();
-            }));
-        let row = div().flex_none().h(px(30.0)).px(px(14.0)).gap(px(12.0)).flex().items_center().border_t_1().border_color(t.line);
-        row.child(bar).child(div().flex_none().text_size(px(12.0)).text_color(t.faint).child(format!("{columns} per row")))
     }
 
     fn draw_sidebar(&mut self, t: Theme, cx: &mut Context<Self>) -> Div {
@@ -2867,7 +2794,7 @@ impl Viewer {
             Side::Layers => self.draw_layers(t, cx),
         };
         let below = match self.side {
-            Side::Pages => Some(self.draw_thumb_slider(t, cx)),
+            Side::Pages => None,
             Side::Bookmarks => Some(self.draw_bookmark_bar(t, cx)),
             Side::Comments => Some(self.draw_comment_filter(t, cx)),
             Side::Attachments => Some(self.draw_attachment_bar(t, cx)),
@@ -3735,7 +3662,7 @@ impl Render for Viewer {
                         // The button is below, as there can be little room beside the tools.
                         .child(div().min_w_0().flex().flex_col().items_start().child(m).children(self.saved_at.as_ref().filter(|s| s.0 == self.said).map(|_| {
                             let button = div().id("show-saved").ml(px(-6.0)).px(px(6.0)).py(px(2.0)).rounded(px(5.0)).text_color(t.accent);
-                            button.hover(|s| s.bg(t.hover)).child("Show in folder").on_click(cx.listener(|this, _, _, cx| this.show_saved(cx)))
+                            button.hover(|s| s.bg(t.hover)).child(menu::SHOW).on_click(cx.listener(|this, _, _, cx| this.show_saved(cx)))
                         })))
                         .child(icon_button("close", "Dismiss", Look::Normal, t).on_click(cx.listener(|this, _, _, cx| {
                             this.message = None;
@@ -3784,6 +3711,7 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &RemovePersonal, window, cx| this.remove_personal(window, cx)))
             .on_action(cx.listener(|this, _: &ShowPrivacy, window, cx| this.show_about(Some(about::About::Privacy), window, cx)))
             .on_action(cx.listener(|_, _: &ShowSource, _, cx| cx.open_url(about::SOURCE)))
+            .on_action(cx.listener(|this, _: &ShowInFolder, _, cx| this.show_in_folder(cx)))
             .on_action(cx.listener(|this, _: &ShowDocument, window, cx| this.show_document(window, cx)))
             .on_action(cx.listener(|this, _: &Recognize, window, cx| this.recognize(window, cx)))
             .on_action(cx.listener(|this, _: &Redact, _, cx| this.pick(Some(markup::Tool::Redact), cx)))

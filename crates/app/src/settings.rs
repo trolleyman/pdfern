@@ -77,9 +77,8 @@ pub struct Settings {
     pub home_end: HomeEnd,
     pub spelling: Spelling,
     pub page_marks: PageMarks,
-    /// How many pages are next to each other, and how many thumbnails.
+    /// How many pages are next to each other.
     pub columns: usize,
-    pub thumb_columns: usize,
     /// Set by dragging its edge.
     pub sidebar_width: f32,
     /// Where the last file was opened, to start there next time.
@@ -103,12 +102,11 @@ fn read_color(text: &str) -> Option<([u8; 3], u8)> {
 }
 
 /// How wide the sidebar can be, and is at first.
-pub const SIDEBAR_WIDTHS: std::ops::RangeInclusive<f32> = 140.0..=480.0;
+pub const SIDEBAR_WIDTHS: std::ops::RangeInclusive<f32> = 140.0..=900.0;
 pub const SIDEBAR_WIDTH: f32 = 264.0;
 
-/// How many pages can be in a row, and thumbnails.
+/// How many pages can be in a row.
 pub const COLUMNS: std::ops::RangeInclusive<usize> = 1..=4;
-pub const THUMB_COLUMNS: std::ops::RangeInclusive<usize> = 1..=6;
 
 impl Global for Settings {}
 
@@ -134,7 +132,6 @@ impl Settings {
             spelling: Spelling::read(text),
             page_marks: PageMarks::read(text),
             columns: count("columns=", COLUMNS),
-            thumb_columns: count("thumbnail-columns=", THUMB_COLUMNS),
             sidebar_width: width.filter(|w| SIDEBAR_WIDTHS.contains(w)).unwrap_or(SIDEBAR_WIDTH),
             folder: folder.map(PathBuf::from).filter(|f| f.is_absolute()),
             recent: text.lines().filter_map(|l| l.strip_prefix("recent=")).map(PathBuf::from).filter(|f| f.is_absolute()).collect(),
@@ -156,7 +153,7 @@ impl Settings {
             + &self.home_end.line()
             + &self.spelling.line()
             + &self.page_marks.line()
-            + &format!("columns={}\nthumbnail-columns={}\n", self.columns, self.thumb_columns)
+            + &format!("columns={}\n", self.columns)
             + &format!("sidebar-width={}\n", self.sidebar_width)
             + &folder.map(|f| format!("folder={f}\n")).unwrap_or_default()
             + &self.recent.iter().filter_map(|p| p.to_str()).filter(|p| !p.contains(['\n', '\r'])).map(|p| format!("recent={p}\n")).collect::<String>()
@@ -382,7 +379,7 @@ mod tests {
     fn reads_back_what_it_writes() {
         // Without a drive, a path on Windows is not a whole one.
         let path = |p: &str| PathBuf::from(if cfg!(windows) { format!("C:{p}") } else { p.into() });
-        let settings = Settings { appearance: Appearance::Dark, zoom: Zoom::Width, sidebar: Sidebar::Hidden, acceleration: Acceleration::Off, tools: Tools::Hidden, tools_side: ToolsSide::Left, smooth: Smooth::Off, history: History::Hidden, home_end: HomeEnd::Off, spelling: Spelling::Off, page_marks: PageMarks::Shown, columns: 3, thumb_columns: 4, sidebar_width: 312.0, folder: Some(path("/a folder/=b ")), recent: vec![path("/b=c.pdf"), path("/a.pdf ")], author: "Ada = Ben".into(), colors: vec![([30, 139, 216], 60), ([0, 0, 1], 100)] };
+        let settings = Settings { appearance: Appearance::Dark, zoom: Zoom::Width, sidebar: Sidebar::Hidden, acceleration: Acceleration::Off, tools: Tools::Hidden, tools_side: ToolsSide::Left, smooth: Smooth::Off, history: History::Hidden, home_end: HomeEnd::Off, spelling: Spelling::Off, page_marks: PageMarks::Shown, columns: 3, sidebar_width: 312.0, folder: Some(path("/a folder/=b ")), recent: vec![path("/b=c.pdf"), path("/a.pdf ")], author: "Ada = Ben".into(), colors: vec![([30, 139, 216], 60), ([0, 0, 1], 100)] };
         assert_eq!(Settings::read(&settings.text()), settings);
     }
 
@@ -390,7 +387,7 @@ mod tests {
     fn uses_defaults_for_what_it_does_not_know() {
         let settings = Settings::read("appearance=purple\nnonsense\nzoom=actual\nsidebar-width=1e9\ncolumns=0\nthumbnail-columns=99");
         let expected =
-            Settings { appearance: Appearance::System, zoom: Zoom::Actual, sidebar: Sidebar::Shown, acceleration: Acceleration::On, tools: Tools::Shown, tools_side: ToolsSide::Bottom, smooth: Smooth::On, history: History::Shown, home_end: HomeEnd::Document, spelling: Spelling::On, page_marks: PageMarks::Hidden, columns: 1, thumb_columns: 1, sidebar_width: SIDEBAR_WIDTH, folder: None, recent: vec![], author: String::new(), colors: vec![] };
+            Settings { appearance: Appearance::System, zoom: Zoom::Actual, sidebar: Sidebar::Shown, acceleration: Acceleration::On, tools: Tools::Shown, tools_side: ToolsSide::Bottom, smooth: Smooth::On, history: History::Shown, home_end: HomeEnd::Document, spelling: Spelling::On, page_marks: PageMarks::Hidden, columns: 1, sidebar_width: SIDEBAR_WIDTH, folder: None, recent: vec![], author: String::new(), colors: vec![] };
         assert_eq!(settings, expected);
     }
 }

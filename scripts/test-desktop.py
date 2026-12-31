@@ -229,6 +229,21 @@ def main():
         check("highlight from the menu", b"/Highlight" in open(PAPER, "rb").read()[len(original):], True)
         d.stop_app()
 
+        # Two clicks and a drag with the highlighter, from between two lines. Without text there, it would have drawn a stroke.
+        shutil.copy(ORIGINAL, PAPER)
+        d.start(APP, PAPER)
+        time.sleep(1.5)
+        d.move(*at(600, 500))
+        time.sleep(1)
+        w = d.window()
+        d.click(*at((SIDE + w["w"]) / 2 - 146, w["h"] - TABS - 35))
+        select(2, (a[0], a[1] + 6), (b[0], b[1] + 6))
+        d.key("ctrl-s")
+        time.sleep(1)
+        marks = open(PAPER, "rb").read()[len(original):]
+        check("highlight words from between lines", (b"/Highlight" in marks, b"/Ink" in marks), (True, False))
+        d.stop_app()
+
         # The title goes into the gap above the abstract.
         shutil.copy(ORIGINAL, PAPER)
         d.start(APP, PAPER)

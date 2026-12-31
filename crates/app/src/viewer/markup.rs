@@ -417,6 +417,8 @@ pub(super) struct Markup {
     face: Face,
     pen: f32,
     marker: f32,
+    /// Whether the highlighter draws freely also where there is text.
+    freehand: bool,
     eraser: f32,
     /// For figures: the last one, its line and corners, and what is inside.
     figure: Figure,
@@ -490,6 +492,7 @@ impl Markup {
             face: Face::default(),
             pen: 2.0,
             marker: 14.0,
+            freehand: false,
             eraser: 12.0,
             figure: Figure::Box,
             edge: 2.0,
@@ -838,7 +841,16 @@ impl Viewer {
         // One for each page, but a single step to undo.
         for page in from.0..=to.0 {
             let text = self.texts.get(&page).cloned().unwrap_or_else(|| document.page_text(page).into());
-            let quads = text.quads(self.selected_on(page, text.len()));
+            // Without the spaces around the words, which are easy to select along with them.
+            let mut range = self.selected_on(page, text.len());
+            let blank = |i: usize| text.slice(i..i + 1).trim().is_empty();
+            while !range.is_empty() && blank(range.end - 1) {
+                range.end -= 1;
+            }
+            while !range.is_empty() && blank(range.start) {
+                range.start += 1;
+            }
+            let quads = text.quads(range);
             if quads.is_empty() {
                 continue;
             }
@@ -1871,7 +1883,7 @@ impl Viewer {
         let added = arranging && (marked || self.added_at(page, (x, y)));
         let below = arranging && !marked;
         match self.markup.tool {
-            Some(Tool::Mark(Mark::Highlight)) if inside && e.click_count == 1 && !self.is_over_text(page, (x, y)) => {
+            Some(Tool::Mark(Mark::Highlight)) if inside && self.marks_freely(page) => {
                 self.markup.chosen = None;
                 let paint = self.markup.paint(Tool::Mark(Mark::Highlight));
                 let look = Ink { width: self.markup.marker, color: paint.color, opacity: paint.opacity, marker: true };
@@ -2439,8 +2451,9 @@ impl Viewer {
         self.added_at(page, (x, y)) || self.chosen().is_some_and(|(page, a)| self.held_part(page, &a).is_some())
     }
 
-    fn is_over_text(&self, page: usize, (x, y): Spot) -> bool {
-        self.texts.get(&page).is_some_and(|t| t.is_over(x, y))
+    /// Whether the highlighter draws rather than marking text. On a page without text, such as a scan, there is nothing else that it could do.
+    fn marks_freely(&self, page: usize) -> bool {
+        self.markup.freehand || self.texts.get(&page).is_some_and(|t| t.slice(0..t.len()).trim().is_empty())
     }
 
     pub(super) fn markup_cursor(&mut self) -> Option<CursorStyle> {
@@ -2453,8 +2466,8 @@ impl Viewer {
         let over_added = self.markup.tool == Some(Tool::Arrange) && self.over_added();
         match self.markup.tool {
             Some(Tool::Mark(mark)) => {
-                let (page, x, y) = self.point_on_page(self.mouse);
-                let draws = mark == Mark::Highlight && !self.is_over_text(page, (x, y));
+                let (page, ..) = self.point_on_page(self.mouse);
+                let draws = mark == Mark::Highlight && self.marks_freely(page);
                 return Some(if draws { CursorStyle::Crosshair } else { self.cursor_of_text(page) });
             }
             Some(Tool::Arrange) if !over_added => return Some(self.arrange_cursor()),
@@ -3481,7 +3494,8 @@ impl Viewer {
                 let (all, now) = (Markup::palette(tool), self.color_now(chosen).unwrap_or(self.markup.paint(tool).color));
                 let size = match tool {
                     Tool::Text => Some(Measure::Text),
-                    Tool::Mark(Mark::Highlight) => Some(Measure::Marker),
+                    // Text is marked as high as its line.
+                    Tool::Mark(Mark::Highlight) => Some(Measure::Marker).filter(|_| self.marks_freely(self.current_page())),
                     Tool::Draw => Some(Measure::Pen),
                     _ => None,
                 };
@@ -3511,7 +3525,16 @@ impl Viewer {
                     self.figure_rows(figure, chosen, (true, room), more.unwrap_or_else(div), t, cx)
                 } else {
                     let row = div().flex().flex_wrap().items_center().gap(px(2.0)).child(self.colors(all, Some(now), chosen, true, t, cx));
-                    row.when(size.is_some(), |d| d.child(between(t))).children(size).children(more)
+                    let on = self.markup.freehand;
+                    let freehand = (tool == Tool::Mark(Mark::Highlight)).then(|| {
+                        let button = div().id("freehand").h(px(30.0)).px(px(8.0)).flex().items_center().rounded(px(6.0)).tooltip(tip("Draw freely, also over text".into()));
+                        button.map(|d| if on { d.bg(t.pressed) } else { d.hover(|s| s.bg(t.hover)) }).child("Freehand").on_click(cx.listener(|this, _, _, cx| {
+                            this.markup.freehand = !this.markup.freehand;
+                            cx.notify();
+                        }))
+                    });
+                    let row = row.when(size.is_some() || freehand.is_some(), |d| d.child(between(t))).children(freehand);
+                    row.children(size).children(more)
                 };
                 Some(bar(t).flex_col().items_start().max_w(px(self.view.0 - 16.0)).children(faces).child(row))
             }

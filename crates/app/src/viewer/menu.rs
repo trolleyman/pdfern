@@ -8,6 +8,9 @@ const KEYS: [&str; 5] = ["up", "down", "left", "right", "enter"];
 /// How long Alt can be held to open the menus. Longer, it is part of something else.
 const TAP: std::time::Duration = std::time::Duration::from_millis(500);
 
+/// Showing a file where it is, by the name that people know from their system.
+pub const SHOW: &str = if cfg!(windows) { "Show in Explorer" } else if cfg!(target_os = "macos") { "Show in Finder" } else { "Show in folder" };
+
 /// What there has to be for something in a menu to be of use.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Needs {
@@ -16,6 +19,8 @@ pub(super) enum Needs {
     Undo,
     Redo,
     Changes,
+    /// That it is a file already.
+    File,
     Place,
     Return,
     Scans,
@@ -60,6 +65,7 @@ pub(super) fn menus(about: About) -> Menus {
         e("print", "Print...", Document, Print),
     ];
     if !cfg!(target_family = "wasm") {
+        file.insert(file.len() - 2, e("open", SHOW, File, ShowInFolder));
         file.insert(1, e("page-add", "New tab", Nothing, NewTab));
         file.insert(4, e("open", "Reopen closed tab", Nothing, ReopenTab));
     }
@@ -303,6 +309,7 @@ impl Viewer {
             Needs::Document => open,
             Needs::Undo => open && self.can_undo(),
             Needs::Redo => open && self.can_redo(),
+            Needs::File => open && self.path().is_some(),
             Needs::Changes => open && self.can_save(cx),
             // Until they are counted, there may be some.
             Needs::Scans => open && self.recognition.is_none() && self.scan_count() != Some(0),

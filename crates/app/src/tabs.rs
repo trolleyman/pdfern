@@ -854,7 +854,7 @@ impl Tabs {
                     .child(close),
             )
             .occlude()
-            .when_some(full, |d, full| d.tooltip(tip(full)))
+            .when_some(full.filter(|_| self.menu.is_none()), |d, full| d.tooltip(tip(full)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, e: &MouseDownEvent, window, cx| {
@@ -1082,7 +1082,7 @@ impl Tabs {
                     this.menu = None;
                     cx.notify();
                 })))
-                .child(entry("tab-show", "Show in folder", path.is_some()).on_click(cx.listener(move |this, _, _, cx| {
+                .child(entry("tab-show", crate::viewer::menu::SHOW, path.is_some()).on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(path) = &shown {
                         cx.reveal_path(path);
                     }

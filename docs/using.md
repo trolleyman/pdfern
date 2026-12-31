@@ -21,7 +21,7 @@ They are at the bottom of the pages, or at one side, which is a setting. F6 hide
 | Rectangle select | Drag a rectangle around several things, to move, colour or delete them together. "Include page content" also takes what is part of the page. |
 | Edit text | Click on text and type, whether it is a text box or part of the page. The round handle turns text of the page, and the one at its side makes it wider or narrower. |
 | Move | Drag text, pictures and shapes, also to another page. The round handle turns them. A click on a highlight takes that, and one more click takes what is below it. Text that is moved stays apart from what is close to it, and a paragraph can be split into its lines. |
-| Highlight, underline, strikethrough | Drag over text. Beside text, the highlighter draws freely. |
+| Highlight, underline, strikethrough | Drag over text, or click twice and drag to mark whole words. With "Freehand", the highlighter draws anywhere, as it does on pages without text. |
 | Comment | Click where it should go. Comments can be answered and resolved in the sidebar. |
 | Text box | Click and type, or drag out how wide it should be. |
 | Draw, erase | What is drawn without a longer pause is one drawing. One can be split into its strokes, and several with the same look can become one. The eraser only takes away what it touches. |
