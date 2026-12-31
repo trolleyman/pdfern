@@ -122,7 +122,7 @@ pub fn keys(cx: &App) -> Vec<KeyBinding> {
 pub const GLIDING: f32 = 21.0;
 const TOOLBAR: f32 = 44.0;
 /// About how wide the bar with the tools is.
-const TOOLS: f32 = 590.0;
+const TOOLS: f32 = 558.0;
 /// The size of the text of the app.
 const TEXT: f32 = 13.0;
 /// Where the view was, to go back to.
@@ -1766,6 +1766,13 @@ impl Viewer {
             let Some(text) = self.texts.get(&page) else { return };
             let position = (page, text.position(x, y));
             let near = text.is_near(x, y);
+            let (w, h) = self.sizes[page];
+            let inside = (0.0..=w).contains(&x) && (0.0..=h).contains(&y);
+            // Away from text, dragging chooses what was added.
+            if self.markup.tool.is_none() && inside && !near && self.pressed_link.is_none() && e.click_count == 1 && !e.modifiers.shift {
+                self.start_band(page, (x, y), cx);
+                return;
+            }
             if e.click_count == 2 && self.markup.tool.is_none() && self.running_at(page, (x, y), window, cx) {
                 window.prevent_default();
                 return cx.notify();

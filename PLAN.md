@@ -10,7 +10,7 @@ written but nobody has used it, and the crash on a Mac with a Touch Bar.
 
 ## From feedback
 
-The numbers are only names for them. What is left, in this order: 12 and 13 on Windows, 15, 7, 21, 9, 8, 10
+The numbers are only names for them. What is left, in this order: 12 and 13 on Windows, 21, 9, 8, 10
 and 11. A release fits after 12 and 13.
 
 - [x] **1. Opacity of a fill.** The picker shows it, but `set_color` drops it. A shape has only one opacity now, so the fill needs one of its own, which
@@ -23,8 +23,8 @@ and 11. A release fits after 12 and 13.
 - [x] **5. Rotating**: two arrows in a circle on the handle itself, an open hand over it and a closed one while turning. The badge at the mouse goes.
 - [x] **6. Resizing a text box is slow.** What is dragged follows the mouse once a frame, not with each of up to 1000 events a second, and only the
   fonts that a box has are loaded. That is a tenth of the work. It could not be made to lag in a test here, so whoever found it slow should try again.
-- [ ] **7. Eraser**: a click deletes the whole stroke, not the whole drawing, and dragging rubs out bit by bit. It is dragging after a few pixels. The
-  stroke under the mouse is highlighted, so that one sees what a click takes.
+- [x] **7. Eraser**: a click deletes the whole stroke, not the whole drawing, and dragging rubs out bit by bit. The stroke under the mouse is
+  highlighted, so that one sees what a click takes.
 - [ ] **8. Signatures, stamps and images in the same kind of menu**: a list, level for the tools at the bottom and upright at the sides, with a `+` at
   the end to draw, make or open one. What is chosen follows the mouse, faintly, and a click places it. Images list the last ones by their
   paths, without those that are gone. Pasted ones and the web version have no path, so they are not in it. With none, the button opens a file.
@@ -46,9 +46,9 @@ and 11. A release fits after 12 and 13.
 - [ ] **13. Windows installer: no desktop shortcut** unless it is ticked. In the same template, and to be tried with it.
 - [x] **14. Tabs of the sidebar**: the open one with its icon and name, the others as icons, and all of them if there is room. If not, first the name
   goes, then the last ones go into `...`, but never the open one. The sidebar starts about 260 wide rather than 200, so that names fit.
-- [ ] **15. Two tools to select rather than three.** "Select" is for text and what was added, and dragging from an empty place makes a rectangle. With
-  Ctrl it does so over text too. "Move" becomes "Select page content", which also takes what is part of the page, by a click or with a
-  rectangle. "Rectangle select" and "Include page content" go.
+- [x] **15. Two tools to select rather than three.** "Select" is for text and what was added, and dragging from an empty place makes a rectangle. With
+  Ctrl it does so over text too. "Move" is "Select page content" now, which also takes what is part of the page, by a click, with a rectangle or
+  one by one with Shift. "Rectangle select" and "Include page content" are gone.
 - [x] **16. Show in folder** in the File menu: "Show in Explorer" on Windows, "Show in Finder" on macOS and "Show in folder" on Linux. The menu of a tab
   had it and "Copy path" already, but by the same name everywhere, and the name of the file covered its first lines.
 - [x] **17. Colours and options of tools are remembered** by the program, for all documents and after a restart: colour, opacity, thickness, font and the

@@ -73,6 +73,11 @@ fn holds(r: [f32; 4], (x, y): Spot) -> bool {
     x >= r[0] - 1.0 && x <= r[2] + 1.0 && y >= r[1] - 1.0 && y <= r[3] + 1.0
 }
 
+fn chosen_of(page: usize, item: &pdfrond::Item) -> Chosen {
+    let steps = item.lines.iter().flat_map(|l| l.1.iter().copied()).collect();
+    Chosen { page, kind: item.kind, rect: item.rect, shape: item.shape, steps }
+}
+
 /// With the frame and handles that annotations have.
 fn as_annotation(c: &Chosen, shape: Shape) -> Annotation {
     let corners = shape.corners();
@@ -130,9 +135,23 @@ impl Viewer {
         let near = 3.0 / self.zoom;
         let is_at = |i: &pdfrond::Item| if i.kind == ItemKind::Shape { i.is_at(at, near) } else { holds(i.rect, at) && i.is_at(at, 1.0) };
         let under = items.list.iter().filter(|i| is_at(i));
-        let item = under.min_by(|a, b| area(a.rect).total_cmp(&area(b.rect)))?;
-        let steps = item.lines.iter().flat_map(|l| l.1.iter().copied()).collect();
-        Some(Chosen { page, kind: item.kind, rect: item.rect, shape: item.shape, steps })
+        under.min_by(|a, b| area(a.rect).total_cmp(&area(b.rect))).map(|i| chosen_of(page, i))
+    }
+
+    /// The operators and the area of what is under a point.
+    pub(super) fn part_at(&mut self, page: usize, at: Spot) -> Option<(Vec<usize>, [f32; 4])> {
+        self.item_at(page, at).map(|c| (c.steps, c.rect))
+    }
+
+    /// Chooses one thing that is part of the page.
+    pub(super) fn arrange_take(&mut self, page: usize, item: &pdfrond::Item) {
+        self.arrange.chosen = Some(chosen_of(page, item));
+    }
+
+    /// Whether a press at a point is for something of the page, or for a handle of what is chosen.
+    pub(super) fn arrange_takes(&mut self, page: usize, at: Spot) -> bool {
+        let handle = self.arrange.chosen.as_ref().is_some_and(|c| self.held_part(c.page, &as_annotation(c, c.shape)).is_some());
+        handle || self.item_at(page, at).is_some()
     }
 
     pub(super) fn arrange_down(&mut self, page: usize, at: Spot, clicks: usize, window: &mut Window, cx: &mut Context<Self>) {

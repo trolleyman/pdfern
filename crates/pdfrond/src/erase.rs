@@ -92,7 +92,28 @@ fn cut(line: &[Spot], c: Spot, d: Spot, reach: f32) -> Option<Vec<Vec<Spot>>> {
     any.then_some(left)
 }
 
+impl crate::Annotation {
+    /// Which of the strokes of a drawing an eraser of this radius touches at a point. The last one is on top.
+    pub fn stroke_at(&self, at: Spot, radius: f32) -> Option<usize> {
+        let reach = radius + self.width / 2.0;
+        let touches = |s: &Vec<Spot>| cut(s, at, at, reach).is_some();
+        (self.kind == Kind::Drawing && !self.locked).then(|| self.strokes.iter().rposition(touches))?
+    }
+}
+
 impl Document {
+    /// A version without one stroke of a drawing, or without the drawing if that was the last one.
+    pub fn remove_stroke(&self, page: usize, id: usize, stroke: usize) -> Result<Document, Error> {
+        let missing = || Error("this stroke is not there any more".into());
+        let drawing = self.annotations(page).into_iter().find(|a| a.id == id && !a.locked).ok_or_else(missing)?;
+        let mut strokes = (*drawing.strokes).clone();
+        if stroke >= strokes.len() {
+            return Err(missing());
+        }
+        strokes.remove(stroke);
+        if strokes.is_empty() { self.remove_several(page, &[id]) } else { self.redraw(page, id, &strokes) }
+    }
+
     /// A version without what an eraser touches of the drawings on a page, or `None` if there is nothing. It goes along `path`, and
     /// takes away everything up to `radius` from it.
     pub fn erase(&self, page: usize, path: &[Spot], radius: f32) -> Result<Option<Document>, Error> {
@@ -177,6 +198,17 @@ mod tests {
         assert_eq!(one.annotations(0)[0].strokes.len(), 1);
         let none = one.erase(0, &[(10.0, 150.0), (70.0, 150.0)], 3.0).unwrap().unwrap();
         assert!(none.annotations(0).is_empty());
+    }
+
+    #[test]
+    fn one_stroke_goes_as_a_whole() {
+        let page = drawn(&[vec![(20.0, 50.0), (60.0, 50.0)], vec![(40.0, 20.0), (40.0, 80.0)]]);
+        let drawing = page.annotations(0).remove(0);
+        // Where they cross, the upper one.
+        assert_eq!([(40.0, 50.0), (25.0, 52.0), (40.0, 75.0), (90.0, 90.0)].map(|at| drawing.stroke_at(at, 3.0)), [Some(1), Some(0), Some(1), None]);
+        let one = page.remove_stroke(0, drawing.id, 0).unwrap();
+        assert_eq!(*one.annotations(0)[0].strokes, [vec![(40.0, 20.0), (40.0, 80.0)]]);
+        assert!(one.remove_stroke(0, drawing.id, 0).unwrap().annotations(0).is_empty() && one.remove_stroke(0, drawing.id, 1).is_err());
     }
 
     #[test]

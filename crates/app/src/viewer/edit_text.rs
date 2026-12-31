@@ -1,4 +1,4 @@
-//! Typing in the text that is part of a page, with the tool for that or a double click with the Move tool. A hidden field takes the keys, and the passage lays out the text.
+//! Typing in the text that is part of a page, with the tool for that or a double click with the one for page content. A hidden field takes the keys, and the passage lays out the text.
 //! While somebody types, the app draws that part of the page itself, so that the letters and the cursor are always in the same frame.
 use super::markup::{Kept, Spot, Tool, lines};
 use super::steps::{Did, Steps};
@@ -224,7 +224,7 @@ impl Viewer {
         (angle - self.typed.turning.as_ref().map_or(0.0, |t| t.more)).rem_euclid(360.0)
     }
 
-    /// Puts the text in the document to turn it there, as with the Move tool.
+    /// Puts the text in the document to turn it there, as with the one for page content.
     fn turn_typing(&mut self, cx: &mut Context<Self>) {
         let Some(edit) = &self.typed.now else { return };
         let (page, angle) = (edit.page, edit.passage.angle());

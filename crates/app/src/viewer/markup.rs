@@ -32,11 +32,9 @@ pub(super) enum Tool {
     /// Rubbing out parts of drawings.
     Erase,
     Figure(Figure),
-    /// Choosing things with a rectangle.
-    Select,
     /// Typing in the text of the page.
     Edit,
-    /// Moving what is part of the page.
+    /// Selecting what is part of the page, to move and change it.
     Arrange,
     /// Making a form.
     Field,
@@ -56,8 +54,8 @@ enum Action {
     Resize(Spot, Annotation),
     Turn(Annotation),
     Draw,
-    /// The page and place where the eraser is.
-    Erase(usize, Spot),
+    /// The page and place where the eraser is, and whether it rubs. Until the mouse moves, it is a click, which takes a whole stroke.
+    Erase(usize, Spot, bool),
     /// Selecting text to mark.
     Mark(Mark),
     /// Dragging out a new text box.
@@ -1485,6 +1483,12 @@ impl Viewer {
         self.markup.tool == Some(Tool::Erase)
     }
 
+    /// The drawing and which of its strokes a click with the eraser takes.
+    fn stroke_under(&mut self, page: usize, at: Spot) -> Option<(usize, usize)> {
+        let radius = self.markup.options.eraser / 2.0;
+        self.annotations(page).iter().rev().find_map(|a| Some((a.id, a.stroke_at(at, radius)?)))
+    }
+
     /// Rubs out what is along a path. Until the mouse is let go, all of it is one step to undo.
     fn erase(&mut self, page: usize, path: &[Spot], cx: &mut Context<Self>) {
         cx.notify();
@@ -1844,7 +1848,7 @@ impl Viewer {
         let on_comment = self.annotations(page).iter().any(|a| a.kind == Kind::Comment && a.contains((x, y)));
         let on_figure = matches!(self.markup.tool, Some(Tool::Figure(_))) && self.figure_at(page, (x, y));
         let arranging = self.markup.tool == Some(Tool::Arrange);
-        // With the Move tool, a press on a mark is for that, unless what is below was chosen already. Two presses are for the text.
+        // With the tool for page content, a press on a mark is for that, unless what is below was chosen already. Two presses are for the text.
         let marked = arranging && e.click_count == 1 && self.mark_at(page, (x, y));
         let added = arranging && (marked || self.added_at(page, (x, y)));
         let below = arranging && !marked;
@@ -1942,13 +1946,11 @@ impl Viewer {
             }
             Some(Tool::Erase) if inside => {
                 self.markup.chosen = None;
-                self.markup.action = Some(Action::Erase(page, (x, y)));
+                self.markup.action = Some(Action::Erase(page, (x, y), false));
                 self.drag = Some(Drag::Markup);
-                self.erase(page, &[(x, y)], cx);
                 return true;
             }
             Some(Tool::Comment) if inside => {}
-            Some(Tool::Select) => {}
             Some(_) => return true,
             None => {}
         }
@@ -2045,14 +2047,14 @@ impl Viewer {
         if self.text_drag(window, cx) {
             return;
         }
+        if self.group_move(cx) {
+            return;
+        }
         if (self.is_arranging() || self.is_turning_text()) && self.markup.action.is_none() {
             return self.arrange_move(cx);
         }
         if self.is_certifying() {
             return cx.notify();
-        }
-        if self.group_move(cx) {
-            return;
         }
         self.markup.shift = window.modifiers().shift;
         let (page, x, y) = self.point_on_page(self.mouse);
@@ -2071,7 +2073,11 @@ impl Viewer {
                 cx.notify();
                 return;
             }
-            Some(Action::Erase(on, last)) => {
+            Some(Action::Erase(on, last, rubs)) => {
+                if !*rubs && *on == page && (x - last.0).hypot(y - last.1) * self.zoom < 4.0 {
+                    return;
+                }
+                *rubs = true;
                 // On the way to another page there is nothing.
                 let path = if *on == page { vec![*last, (x, y)] } else { vec![(x, y)] };
                 (*on, *last) = (page, (x, y));
@@ -2248,16 +2254,25 @@ impl Viewer {
         if self.turned_text(window, cx) {
             return;
         }
+        if self.group_up(cx) {
+            return;
+        }
         if self.is_arranging() && self.markup.action.is_none() {
             return self.arrange_up(cx);
         }
         if self.is_certifying() {
             return self.certify_up(window, cx);
         }
-        if self.group_up(cx) {
-            return;
-        }
         match self.markup.action.take() {
+            Some(Action::Erase(page, at, false)) => {
+                if let (Some((id, stroke)), Some(document)) = (self.stroke_under(page, at), self.document.clone()) {
+                    self.forget_kept();
+                    match document.remove_stroke(page, id, stroke) {
+                        Ok(new) => self.edit(new, "erase", cx),
+                        Err(e) => self.say(failed(e), cx),
+                    }
+                }
+            }
             Some(Action::Mark(mark)) => {
                 let before = self.document.clone();
                 self.mark_selection(mark, cx);
@@ -2402,7 +2417,7 @@ impl Viewer {
         framed || self.annotations(page).iter().any(|a| !matches!(a.kind, Kind::Mark(_)) && a.contains(at))
     }
 
-    /// Whether a mark is what the Move tool would take at a point. What is chosen comes before the marks on it.
+    /// Whether a mark is what the tool for page content would take at a point. What is chosen comes before the marks on it.
     pub(super) fn mark_at(&mut self, page: usize, at: Spot) -> bool {
         let chosen = self.chosen().is_some_and(|(on, a)| on == page && !matches!(a.kind, Kind::Mark(_)) && a.contains(at));
         let top = self.annotations(page).iter().rev().find(|a| a.contains(at)).is_some_and(|a| matches!(a.kind, Kind::Mark(_)) && !a.locked);
@@ -2443,7 +2458,7 @@ impl Viewer {
             Some(Tool::Link) => return Some(self.link_cursor()),
             Some(Tool::Edit) if self.markup.draft.is_none() => return Some(self.edit_cursor()),
             // What is chosen or typed in comes first, as it does for a press.
-            Some(Tool::Select | Tool::Edit | Tool::Text | Tool::Figure(_) | Tool::Draw) | None => {}
+            Some(Tool::Edit | Tool::Text | Tool::Figure(_) | Tool::Draw) | None => {}
             Some(_) => return Some(CursorStyle::Crosshair),
         }
         let at = self.local(self.mouse);
@@ -2488,9 +2503,6 @@ impl Viewer {
             let held = |a: &Annotation| (a.rect[0]..=a.rect[2]).contains(&x) && (a.rect[1]..=a.rect[3]).contains(&y);
             if self.chosen().is_some_and(|(on, a)| on == page && a.kind == Kind::Drawing && !a.locked && held(&a)) {
                 return Some(CursorStyle::OpenHand);
-            }
-            if self.markup.tool == Some(Tool::Select) {
-                return Some(CursorStyle::Crosshair);
             }
             let fields = self.form_fields(page);
             let field = fields.iter().rev().find(|f| !f.read_only && super::forms::holds(f, (x, y)))?;
@@ -2547,6 +2559,14 @@ impl Viewer {
         if self.is_erasing() && self.point_on_page(self.mouse).0 == page {
             let ((x, y), (w, h), side) = (self.mouse_on(page), self.sizes[page], self.markup.options.eraser * zoom);
             if (0.0..=w).contains(&x) && (0.0..=h).contains(&y) {
+                if !matches!(self.markup.action, Some(Action::Erase(_, _, true)))
+                    && let Some((id, stroke)) = self.stroke_under(page, (x, y))
+                    && let Some(a) = self.annotation((page, id))
+                {
+                    // What a click takes.
+                    let points: Vec<Spot> = a.strokes[stroke].iter().map(|p| (p.0 * zoom, p.1 * zoom)).collect();
+                    out.push(lines(move |at| vec![points.iter().map(|p| at(*p)).collect()], a.width * zoom + 4.0, t.accent.opacity(0.5)));
+                }
                 let ring = div().absolute().left(px(x * zoom - side / 2.0)).top(px(y * zoom - side / 2.0)).size(px(side)).rounded_full();
                 out.push(ring.border_1().border_color(black().opacity(0.6)).bg(white().opacity(0.5)).into_any_element());
             }
@@ -3529,15 +3549,6 @@ impl Viewer {
                 Some(bar(t).flex_col().items_start().max_w(px(self.view.0 - 16.0)).children(faces).child(row))
             }
             Some(Tool::Erase) => Some(bar(t).child(self.size_control(Measure::Eraser, false, (true, room), t, cx))),
-            Some(Tool::Select) => {
-                let on = self.group.deep;
-                let deep = div().id("deep").h(px(30.0)).px(px(8.0)).flex().items_center().rounded(px(6.0));
-                let deep = deep.map(|d| if on { d.bg(t.pressed) } else { d.hover(|s| s.bg(t.hover)) }).child("Include page content");
-                Some(bar(t).child(deep.on_click(cx.listener(|this, _, _, cx| {
-                    this.group.deep = !this.group.deep;
-                    cx.notify();
-                }))))
-            }
             Some(Tool::Field) => self.field_bar(room - 50.0, t, cx),
             Some(Tool::Redact) => Some(self.redact_bar(t, cx)),
             Some(Tool::Link) => Some(self.link_bar(t)),
@@ -3565,9 +3576,8 @@ impl Viewer {
         let mut groups = vec![
             vec![
                 Slot::Pointer,
-                One("select", "Rectangle select", Tool::Select),
+                One("select", "Select page content", Tool::Arrange),
                 One("edit-text", "Edit text", Tool::Edit),
-                One("arrange", "Move", Tool::Arrange),
             ],
             vec![
                 One("highlight", "Highlight (Ctrl+H)", Tool::Mark(Mark::Highlight)),

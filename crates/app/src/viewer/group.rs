@@ -1,5 +1,6 @@
-//! Several things that are chosen at once: with a rectangle, or one by one with Shift.
-use super::markup::{Spot, Tool, line_box};
+//! Several things that are chosen at once: with a rectangle, or one by one with Shift. The usual tool chooses what was added, and the one
+//! for the content of the page also what is part of that.
+use super::markup::{Spot, line_box};
 use super::*;
 use pdfrond::{Annotation, Change, Kind, Rework, Rgb, Shape};
 
@@ -9,8 +10,6 @@ pub(super) struct Group {
     marks: Vec<(usize, usize)>,
     /// What is part of a page: the operators that draw it, and the area of each thing.
     items: Vec<Part>,
-    /// Whether the rectangle also chooses what is part of the page.
-    pub(super) deep: bool,
     /// Where the mouse was pressed on a page, for a rectangle.
     band: Option<(usize, Spot)>,
     /// Where it was pressed in the document, for moving, and how far it is from there.
@@ -49,7 +48,7 @@ impl Group {
 
     pub(super) fn clear(&mut self) -> bool {
         let was = !self.is_empty() || self.band.is_some();
-        *self = Group { deep: self.deep, ..Default::default() };
+        *self = Group::default();
         was
     }
 }
@@ -99,8 +98,9 @@ pub(super) fn move_marks(document: Document, page: usize, marks: &[usize], by: S
 impl Viewer {
     /// A press with the mouse, for choosing several things or for what is chosen. Whether it was for that.
     pub(super) fn group_down(&mut self, e: &MouseDownEvent, page: usize, at: Spot, cx: &mut Context<Self>) -> bool {
-        let selecting = self.markup.tool() == Some(Tool::Select);
-        if !selecting && self.markup.tool().is_some() {
+        // The other tools make something with a press.
+        let deep = self.is_arranging();
+        if !deep && self.markup.tool().is_some() {
             return false;
         }
         let (w, h) = self.sizes[page];
@@ -109,13 +109,11 @@ impl Viewer {
         }
         let under = self.annotations(page).iter().rev().find(|a| a.contains(at) && !a.locked).cloned();
         if e.modifiers.shift || e.modifiers.secondary(cx) {
+            // With Ctrl there can be something below the start of a rectangle, such as text or a picture as large as the page.
             let Some(a) = under else {
-                // Shift also selects more text.
-                return selecting && self.start_band(page, at, cx);
+                return if deep && e.modifiers.shift { self.group_toggle_part(page, at, cx) } else { e.modifiers.secondary(cx) && self.link_at(e.position).is_none() && self.start_band(page, at, cx) };
             };
-            if self.group.is_empty() {
-                self.group.marks.extend(self.markup.take_chosen());
-            }
+            self.group_chosen();
             let place = (page, a.id);
             if self.group.marks.contains(&place) {
                 self.group.marks.retain(|m| *m != place);
@@ -136,12 +134,50 @@ impl Viewer {
             return true;
         }
         self.group.clear();
-        // What a click chooses by itself has its own bar and handles.
-        selecting && under.is_none() && self.start_band(page, at, cx)
+        // What a click chooses by itself has its own bar and handles. Without the tool for the content of the page, text comes first.
+        deep && e.click_count == 1 && under.is_none() && !self.arrange_takes(page, at) && self.start_band(page, at, cx)
     }
 
-    fn start_band(&mut self, page: usize, at: Spot, cx: &mut Context<Self>) -> bool {
+    /// What was chosen by itself becomes one of several.
+    fn group_chosen(&mut self) {
+        if self.group.is_empty() {
+            self.group.marks.extend(self.markup.take_chosen());
+            if let Some((page, steps, _, rect)) = self.arrange_chosen() {
+                self.group.items.push(Part { page, steps, rects: vec![rect] });
+            }
+        }
+        self.arrange_release();
+    }
+
+    /// Chooses one more thing that is part of the page, or lets go of it.
+    fn group_toggle_part(&mut self, page: usize, at: Spot, cx: &mut Context<Self>) -> bool {
+        let Some((steps, rect)) = self.part_at(page, at) else { return self.start_band(page, at, cx) };
+        self.group_chosen();
+        // All of a page is changed at once, as its operators get other numbers with each change.
+        if !self.group.items.iter().any(|p| p.page == page) {
+            self.group.items.push(Part { page, steps: vec![], rects: vec![] });
+        }
+        if let Some(part) = self.group.items.iter_mut().find(|p| p.page == page) {
+            if part.rects.contains(&rect) {
+                part.rects.retain(|r| *r != rect);
+                part.steps.retain(|s| !steps.contains(s));
+            } else {
+                part.rects.push(rect);
+                part.steps.extend(steps);
+                part.steps.sort();
+                part.steps.dedup();
+            }
+        }
+        self.group.items.retain(|p| !p.rects.is_empty());
+        self.group_of_one();
+        cx.notify();
+        true
+    }
+
+    pub(super) fn start_band(&mut self, page: usize, at: Spot, cx: &mut Context<Self>) -> bool {
         self.finish_markup(cx);
+        self.arrange_release();
+        self.selection = None;
         self.group.clear();
         self.group.band = Some((page, at));
         self.drag = Some(Drag::Markup);
@@ -213,22 +249,10 @@ impl Viewer {
     pub(super) fn group_up(&mut self, cx: &mut Context<Self>) -> bool {
         if let Some((page, from)) = self.group.band.take() {
             let area = self.dragged_rect(page, from, false);
-            self.group.marks = self.annotations(page).iter().filter(|a| !a.locked && touches(a.rect, area)).map(|a| (page, a.id)).collect();
-            if self.group.deep
-                && let Some(items) = self.items(page)
-            {
-                // A frame around what is wanted, or a line that goes past, is not meant.
-                let within = |r: [f32; 4]| r[0] >= area[0] && r[1] >= area[1] && r[2] <= area[2] && r[3] <= area[3];
-                let is_in = |i: &&pdfrond::Item| if i.kind == pdfrond::ItemKind::Shape { within(i.rect) } else { touches(i.rect, area) };
-                let under: Vec<_> = items.list.iter().filter(is_in).collect();
-                let mut steps: Vec<usize> = under.iter().flat_map(|i| i.lines.iter().flat_map(|l| l.1.iter().copied())).collect();
-                steps.sort();
-                steps.dedup();
-                if !steps.is_empty() {
-                    self.group.items = vec![Part { page, steps, rects: under.iter().map(|i| i.rect).collect() }];
-                }
+            // A click where nothing is only lets go of what was chosen.
+            if (area[2] - area[0]).max(area[3] - area[1]) * self.zoom >= 3.0 {
+                self.choose_area(page, area);
             }
-            self.group_of_one();
             cx.notify();
             return true;
         }
@@ -249,6 +273,29 @@ impl Viewer {
         }
         cx.notify();
         true
+    }
+
+    /// Chooses what was added within an area, and with the tool for that also what is part of the page.
+    fn choose_area(&mut self, page: usize, area: [f32; 4]) {
+        self.group.marks = self.annotations(page).iter().filter(|a| !a.locked && touches(a.rect, area)).map(|a| (page, a.id)).collect();
+        if self.is_arranging()
+            && let Some(items) = self.items(page)
+        {
+            // A frame around what is wanted, or a line that goes past, is not meant.
+            let within = |r: [f32; 4]| r[0] >= area[0] && r[1] >= area[1] && r[2] <= area[2] && r[3] <= area[3];
+            let is_in = |i: &&pdfrond::Item| if i.kind == pdfrond::ItemKind::Shape { within(i.rect) } else { touches(i.rect, area) };
+            let under: Vec<_> = items.list.iter().filter(is_in).collect();
+            if let ([one], true) = (&under[..], self.group.marks.is_empty()) {
+                return self.arrange_take(page, one);
+            }
+            let mut steps: Vec<usize> = under.iter().flat_map(|i| i.lines.iter().flat_map(|l| l.1.iter().copied())).collect();
+            steps.sort();
+            steps.dedup();
+            if !steps.is_empty() {
+                self.group.items = vec![Part { page, steps, rects: under.iter().map(|i| i.rect).collect() }];
+            }
+        }
+        self.group_of_one();
     }
 
     /// Deletes what is chosen, as one step to undo. Whether there was something.
@@ -307,15 +354,16 @@ impl Viewer {
         self.change_group(apply, trying, cx);
     }
 
-    /// Chooses everything that was added to the page in view, with the tool for that.
+    /// Chooses everything on the page in view, with the tool for that.
     pub(super) fn group_all(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.markup.tool() != Some(Tool::Select) || self.sizes.is_empty() {
+        if !self.is_arranging() || self.is_typing_over() || self.sizes.is_empty() {
             return false;
         }
         let page = self.current_page();
         self.finish_markup(cx);
-        self.group.marks = self.annotations(page).iter().filter(|a| !a.locked).map(|a| (page, a.id)).collect();
-        self.group_of_one();
+        self.arrange_release();
+        self.group.clear();
+        self.choose_area(page, [0.0, 0.0, self.sizes[page].0, self.sizes[page].1]);
         cx.notify();
         true
     }
@@ -421,7 +469,7 @@ impl Viewer {
         match document.paste(&things, page, (shift, shift)) {
             Ok((new, ids)) => {
                 self.edit(new, "paste", cx);
-                if self.markup.tool() != Some(Tool::Select) {
+                if !self.is_arranging() {
                     self.pick(None, cx);
                 }
                 self.group.clear();

@@ -130,7 +130,7 @@ def main():
         d.key("ctrl-h")
         w = d.window()
         # The bar with the tools is in the middle of the space beside the sidebar.
-        d.click(*at((SIDE + w["w"]) / 2 - 49, w["h"] - TABS - 35))
+        d.click(*at((SIDE + w["w"]) / 2 - 65, w["h"] - TABS - 35))
         d.click(*at(420, 300))
         d.type("needs a source")
         d.key("escape")
@@ -236,7 +236,7 @@ def main():
         d.move(*at(600, 500))
         time.sleep(1)
         w = d.window()
-        d.click(*at((SIDE + w["w"]) / 2 - 146, w["h"] - TABS - 35))
+        d.click(*at((SIDE + w["w"]) / 2 - 162, w["h"] - TABS - 35))
         select(2, (a[0], a[1] + 6), (b[0], b[1] + 6))
         d.key("ctrl-s")
         time.sleep(1)
@@ -251,7 +251,7 @@ def main():
         d.move(*at(600, 500))
         time.sleep(1)
         w = d.window()
-        d.click(*at((SIDE + w["w"]) / 2 - 188, w["h"] - TABS - 35))
+        d.click(*at((SIDE + w["w"]) / 2 - 236, w["h"] - TABS - 35))
         middle = (SIDE + w["w"]) / 2
         d.drag(at(middle, 165), at(middle, 473))
         d.key("ctrl-s")
@@ -268,13 +268,13 @@ def main():
         time.sleep(1)
         w = d.window()
         middle = (SIDE + w["w"]) / 2
-        d.click(*at(middle + 26, w["h"] - TABS - 35))
+        d.click(*at(middle + 10, w["h"] - TABS - 35))
         d.drag(at(middle - 150, 200), at(middle + 150, 200))
         time.sleep(2)
-        d.click(*at(middle + 58, w["h"] - TABS - 35))
+        d.click(*at(middle + 42, w["h"] - TABS - 35))
         d.drag(at(middle, 150), at(middle, 250))
         # Then one click with the tool for text, and typing in it.
-        d.click(*at(middle - 220, w["h"] - TABS - 35))
+        d.click(*at(middle - 204, w["h"] - TABS - 35))
         d.click(*a)
         d.type("QQ")
         d.key("ctrl-s")

@@ -17,14 +17,13 @@ They are at the bottom of the pages, or at one side, which is a setting. F6 hide
 
 | Tool | What it does |
 | --- | --- |
-| Select | The usual one: select text, and choose what was added. A click on the tool that is in use comes back to it. |
-| Rectangle select | Drag a rectangle around several things, to move, colour or delete them together. "Include page content" also takes what is part of the page. |
+| Select | The usual one: select text, and choose what was added. A click on the tool that is in use comes back to it. Dragging from an empty place chooses what was added within a rectangle, and with Ctrl also from text. |
 | Edit text | Click on text and type, whether it is a text box or part of the page. The round handle turns text of the page, and the one at its side makes it wider or narrower. |
-| Move | Drag text, pictures and shapes, also to another page. The round handle turns them. A click on a highlight takes that, and one more click takes what is below it. Text that is moved stays apart from what is close to it, and a paragraph can be split into its lines. |
+| Select page content | Drag text, pictures and shapes, also to another page. The round handle turns them. A click on a highlight takes that, and one more click takes what is below it. Text that is moved stays apart from what is close to it, and a paragraph can be split into its lines. Drag a rectangle around several things, with Ctrl also from a place where there is something, or add one with Shift. |
 | Highlight, underline, strikethrough | Drag over text, or click twice and drag to mark whole words. With "Freehand", the highlighter draws anywhere, as it does on pages without text. |
 | Comment | Click where it should go. Comments can be answered and resolved in the sidebar. |
 | Text box | Click and type, or drag out how wide it should be. |
-| Draw, erase | What is drawn without a longer pause is one drawing. One can be split into its strokes, and several with the same look can become one. The eraser only takes away what it touches. |
+| Draw, erase | What is drawn without a longer pause is one drawing. One can be split into its strokes, and several with the same look can become one. A click with the eraser takes the stroke that lights up, and dragging only what it touches. |
 | Shape | Boxes, ovals, triangles, lines and arrows. With Shift, sides are equal and lines are straight. |
 | Image, signature, stamp | Signatures and stamps are kept for the next time. |
 | Form field | Add and change the fields of a form. Without this tool, forms are filled in. |
