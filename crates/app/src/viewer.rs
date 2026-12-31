@@ -77,7 +77,7 @@ actions!(
         Open, Print, Find, FindNext, FindPrevious, FindReplace, CopyText, SelectAll, ZoomIn, ZoomOut, ActualSize, FitWidth, FitPage, OneColumn, TwoColumns, ThreeColumns, FourColumns, NewDocument, NewWindow, Quit, ToggleSidebar,
         LineUp, LineDown, ScrollLeft, ScrollRight, PageUp, PageDown, FirstPage, LastPage, Dismiss, Close, Back, Forward, Home, End, ToPage, DeleteAnnotations, Flatten, FindAction, ShowSettings,
         Highlight, Underline, TextBox, Markup, PastePicture, Remove, Save, SaveAs, SaveClean, SaveWord, SaveImages, SplitFile, AddAttachment, SetPassword, Compress, Undo, Redo, UndoTyping, RedoTyping, RotateRight, RotateLeft, Confirm,
-        ShowInFolder, ShowAbout, ShowLicences, ShowPrivacy, ShowSource, ShowDocument, RemovePersonal, Recognize, Redact, AddSignature, AddStamp, SignWithCertificate, AddPageNumbers, EditHeaderFooter, EditWatermark, CropPages, AddLink,
+        ShowInFolder, CopyPath, ShowAbout, ShowLicences, ShowPrivacy, ShowSource, ShowDocument, RemovePersonal, Recognize, Redact, AddSignature, AddStamp, SignWithCertificate, AddPageNumbers, EditHeaderFooter, EditWatermark, CropPages, AddLink,
         Bold, Italic, EditText, Hide, HideOthers, ShowAll, Minimize, ZoomWindow, FullScreen, NewTab, NextTab, PreviousTab, ReopenTab, ShowRecent, CloseWindow, AddTextBox
     ]
 );
@@ -777,6 +777,13 @@ impl Viewer {
     pub fn show_in_folder(&self, cx: &App) {
         if let Some(path) = self.path() {
             cx.reveal_path(&std::path::absolute(path).unwrap_or(path.into()));
+        }
+    }
+
+    fn copy_path(&self, cx: &mut App) {
+        if let Some(path) = self.path() {
+            let path = std::path::absolute(path).unwrap_or(path.into());
+            cx.write_to_clipboard(ClipboardItem::new_string(path.to_string_lossy().into_owned()));
         }
     }
 
@@ -3752,6 +3759,7 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &RemovePersonal, window, cx| this.remove_personal(window, cx)))
             .on_action(cx.listener(|this, _: &ShowPrivacy, window, cx| this.show_about(Some(about::About::Privacy), window, cx)))
             .on_action(cx.listener(|_, _: &ShowSource, _, cx| cx.open_url(about::SOURCE)))
+            .on_action(cx.listener(|this, _: &CopyPath, _, cx| this.copy_path(cx)))
             .on_action(cx.listener(|this, _: &ShowInFolder, _, cx| this.show_in_folder(cx)))
             .on_action(cx.listener(|this, _: &ShowDocument, window, cx| this.show_document(window, cx)))
             .on_action(cx.listener(|this, _: &Recognize, window, cx| this.recognize(window, cx)))

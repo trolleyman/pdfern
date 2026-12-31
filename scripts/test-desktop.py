@@ -343,6 +343,10 @@ def main():
             d.key(key)
         time.sleep(1)
         check("open a recent file from the menu", d.window()["title"], lambda t: "other" in t)
+        # Up from the top is the last entry, Quit, and before that are Print and "Show in folder".
+        for key in ["alt", "down", "enter"] + ["up"] * 4 + ["enter"]:
+            d.key(key)
+        check("copy the path from the menu", d.clipboard(), OTHER)
         d.stop_app()
 
         # The title goes into the gap above the abstract.

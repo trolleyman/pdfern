@@ -69,7 +69,8 @@ pub(super) fn menus(about: About) -> Menus {
         e("print", "Print...", Document, Print),
     ];
     if !cfg!(target_family = "wasm") {
-        file.insert(file.len() - 2, e("open", SHOW, File, ShowInFolder));
+        let at = file.len() - 2;
+        file.splice(at..at, [None, e("copy", "Copy path", File, CopyPath), e("open", SHOW, File, ShowInFolder)]);
         file.insert(1, e("page-add", "New tab", Nothing, NewTab));
         file.insert(4, e("reopen-tab", "Reopen closed tab", Closed, ReopenTab));
         // The menu bar of macOS gets one of its own.
@@ -573,6 +574,14 @@ mod tests {
         let names: Vec<_> = file.iter().map(|e| e.as_ref().map(|e| e.name)).collect();
         let at = names.iter().position(|n| *n == Some("Open...")).unwrap();
         assert_eq!(names[at + 1], Some("Open recent"));
+    }
+
+    #[test]
+    fn where_the_file_is_stands_apart() {
+        let file = menus(About::default()).swap_remove(0).1;
+        let names: Vec<_> = file.iter().map(|e| e.as_ref().map(|e| e.name)).collect();
+        let at = names.iter().position(|n| *n == Some("Save as images...")).unwrap();
+        assert_eq!(names[at + 1..at + 6], [None, Some("Copy path"), Some(super::SHOW), None, Some("Print...")]);
     }
 
     #[test]
