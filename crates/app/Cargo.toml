@@ -106,6 +106,7 @@ info-plist-path = "assets/app/Info.plist"
 
 [package.metadata.packager.nsis]
 installer-mode = "currentUser"
+template = "assets/windows/installer.nsi"
 preinstall-section = '''
 Section OpenMarkdownWith
   WriteRegStr SHCTX "Software\Classes\PDFrond.Markdown" "" "Markdown document"

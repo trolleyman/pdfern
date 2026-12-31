@@ -349,6 +349,31 @@ impl Scrolled {
     }
 }
 
+/// The tabs of the sidebar in their order: the icon, about how wide the name is, and the name.
+const SIDES: [(Side, &str, f32, &str); 5] = [
+    (Side::Pages, "page", 37.0, "Pages"),
+    (Side::Bookmarks, "bookmark", 66.0, "Bookmarks"),
+    (Side::Comments, "comment", 66.0, "Comments"),
+    (Side::Attachments, "attachment", 75.0, "Attachments"),
+    (Side::Layers, "layers", 42.0, "Layers"),
+];
+
+/// Which tabs a sidebar has room for, and whether the open one has its name too. First the name goes, and then the last ones that are not open.
+fn tabs_in(width: f32, open: usize) -> (Vec<usize>, bool) {
+    /// A tab with only an icon and the gap after it, what a name needs beside that, and the button for the others.
+    const TAB: f32 = 33.0;
+    const NAME: f32 = 9.0;
+    const MORE: f32 = 27.0;
+    let room = width - 12.0;
+    let all = TAB * SIDES.len() as f32;
+    if all <= room {
+        return ((0..SIDES.len()).collect(), all + NAME + SIDES[open].2 <= room);
+    }
+    let count = (((room - MORE) / TAB) as usize).max(1);
+    let shown = if open < count { (0..count).collect() } else { (0..count - 1).chain([open]).collect() };
+    (shown, false)
+}
+
 impl Viewer {
     // Reading them
 
@@ -754,28 +779,11 @@ impl Viewer {
         row.child(choice("all-comments", format!("All {all}"), !only)).child(choice("open-comments", format!("Open {open}"), only))
     }
 
-    /// What the sidebar can show, as tabs that belong to what is below them. Pages and bookmarks are always there. The rest is in a
-    /// list, and has a tab while it is open.
+    /// What the sidebar can show, as tabs that belong to what is below them. What there is no room for is in a list.
     pub(super) fn draw_tabs(&self, t: Theme, cx: &mut Context<Self>) -> Div {
-        let more = [
-            (Side::Comments, "comment", "Comments"),
-            (Side::Attachments, "attachment", "Attachments"),
-            (Side::Layers, "layers", "Layers"),
-        ];
         let side = self.side;
-        let third = more.iter().find(|m| m.0 == side).copied();
-        let rest: Vec<_> = more.into_iter().filter(|m| m.0 != side).collect();
-        let tabs: Vec<_> = [(Side::Pages, "page", "Pages"), (Side::Bookmarks, "bookmark", "Bookmarks")].into_iter().chain(third).collect();
-        // Beside the edges and the button for the others.
-        let room = self.sidebar_shown_width() - 12.0 - 27.0;
-        // About how wide a tab with its name is.
-        let long = |name: &str| 18.0 + match name { "Pages" => 37.0, "Layers" => 42.0, "Attachments" => 75.0, _ => 66.0 };
-        const ICON: f32 = 22.0;
-        let names: f32 = tabs.iter().map(|m| long(m.2) + 2.0).sum();
-        let own = tabs.iter().find(|m| m.0 == side).map_or(0.0, |m| long(m.2) + 2.0);
-        // With icons and names, with names, with the name of the one that is open, or only with icons.
-        let (with_icons, with_names) = (names + ICON * tabs.len() as f32 <= room, names <= room);
-        let with_own = own + (tabs.len() - 1) as f32 * 33.0 <= room;
+        let (shown, with_name) = tabs_in(self.sidebar_shown_width(), SIDES.iter().position(|s| s.0 == side).unwrap_or(0));
+        let (tabs, rest): (Vec<_>, Vec<_>) = SIDES.into_iter().enumerate().partition(|(i, _)| shown.contains(i));
         let tab = |to: Side, icon: &'static str, name: &'static str| {
             let on = side == to;
             div()
@@ -793,10 +801,8 @@ impl Viewer {
                 .flex_none()
                 .gap(px(5.0))
                 .map(|d| {
-                    let named = with_names || on && with_own;
-                    let drawn = || svg().path(icon).size(px(17.0)).flex_none().text_color(if on { t.text } else { t.faint });
-                    d.when(with_icons || !named, |d| d.child(drawn()))
-                        .map(|d| if named { d.child(div().whitespace_nowrap().child(name)) } else { d.px(px(6.0)).tooltip(tip(name.into())) })
+                    d.child(svg().path(icon).size(px(17.0)).flex_none().text_color(if on { t.text } else { t.faint }))
+                        .map(|d| if on && with_name { d.child(div().whitespace_nowrap().child(name)) } else { d.px(px(6.0)).tooltip(tip(name.into())) })
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.side = to;
@@ -813,7 +819,7 @@ impl Viewer {
                     cx.notify();
                 }));
             let list = self.side_list.then(|| {
-                let rows = rest.into_iter().map(|(to, icon, name)| {
+                let rows = rest.into_iter().map(|(_, (to, icon, _, name))| {
                     let row = div().id(("side", to as usize)).h(px(28.0)).px_2().flex().items_center().gap_3().rounded(px(5.0)).hover(|s| s.bg(t.hover));
                     row.child(svg().path(icon).size(px(18.0)).flex_none().text_color(t.text)).child(div().whitespace_nowrap().child(name)).on_click(cx.listener(
                         move |this, _, _, cx| {
@@ -846,7 +852,7 @@ impl Viewer {
             .bg(t.desk)
             // The one that is open covers it.
             .child(div().absolute().left_0().right_0().bottom_0().h(px(1.0)).bg(t.line))
-            .children(tabs.iter().map(|(to, icon, name)| tab(*to, icon, name)))
+            .children(tabs.into_iter().map(|(_, (to, icon, _, name))| tab(to, icon, name)))
             .child(div().flex_1())
             .children(button)
     }
@@ -1000,7 +1006,21 @@ impl Viewer {
 
 #[cfg(test)]
 mod tests {
-    use super::{friendly, stamp};
+    use super::{friendly, stamp, tabs_in};
+
+    #[test]
+    fn tabs_go_with_the_room() {
+        let all: Vec<usize> = (0..5).collect();
+        // By default there is room for the longest name.
+        assert!((0..5).all(|open| tabs_in(crate::settings::SIDEBAR_WIDTH, open) == (all.clone(), true)));
+        assert_eq!(tabs_in(250.0, 0), (all.clone(), true));
+        assert_eq!(tabs_in(250.0, 3), (all.clone(), false));
+        assert_eq!(tabs_in(180.0, 0), (all, false));
+        // The one that is open stays.
+        assert_eq!(tabs_in(140.0, 0), (vec![0, 1, 2], false));
+        assert_eq!(tabs_in(140.0, 4), (vec![0, 1, 4], false));
+        assert_eq!(tabs_in(0.0, 4), (vec![4], false));
+    }
 
     #[test]
     fn dates_as_people_say_them() {

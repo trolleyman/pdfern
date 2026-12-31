@@ -1350,7 +1350,7 @@ mod tests {
             let old = pages(rotate, PLAIN);
             let (w, h) = old.page_size(0);
             let shape = crate::annotate::Shape::new([w - 60.0, h - 40.0, w - 20.0, h - 20.0]);
-            let new = crate::New::Figure { figure: crate::Figure::Box, shape, width: 0.0, color: [0; 3], fill: Some([0, 0, 255]), round: 0.0, dash: crate::Dash::Solid, ends: Default::default() };
+            let new = crate::New::Figure { figure: crate::Figure::Box, shape, width: 0.0, color: [0; 3], fill: Some([0, 0, 255]), fill_opacity: 1.0, round: 0.0, dash: crate::Dash::Solid, ends: Default::default() };
             let (added, id) = old.annotate(0, new).unwrap();
             let (base, extras) = added.repeatable(0, &[id]).unwrap();
             assert!(base.annotations(0).is_empty());

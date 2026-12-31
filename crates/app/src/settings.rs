@@ -104,7 +104,7 @@ fn read_color(text: &str) -> Option<([u8; 3], u8)> {
 
 /// How wide the sidebar can be, and is at first.
 pub const SIDEBAR_WIDTHS: std::ops::RangeInclusive<f32> = 140.0..=480.0;
-pub const SIDEBAR_WIDTH: f32 = 200.0;
+pub const SIDEBAR_WIDTH: f32 = 264.0;
 
 /// How many pages can be in a row, and thumbnails.
 pub const COLUMNS: std::ops::RangeInclusive<usize> = 1..=4;

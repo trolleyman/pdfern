@@ -360,6 +360,8 @@ pub struct Viewer {
     size_field: Entity<Field>,
     /// The shape of the mouse over something that can be changed.
     cursor: Option<CursorStyle>,
+    /// What is dragged on a page goes to the mouse with the next frame.
+    move_waits: bool,
     name: SharedString,
     path: Option<PathBuf>,
     /// The picture or Word file that the document was made from, until it is saved as a PDF.
@@ -627,6 +629,7 @@ impl Viewer {
             markup,
             comments,
             cursor: None,
+            move_waits: false,
             stale_texts: HashSet::new(),
             pages: HashMap::new(),
             details: HashMap::new(),
@@ -1819,6 +1822,12 @@ impl Viewer {
             self.end_drag(window, cx);
         }
         match self.drag {
+            // Once a frame is enough, as each step makes a new version, and some mice tell where they are 1000 times a second.
+            Some(Drag::Markup) if self.markup.is_dragging() => {
+                if !std::mem::replace(&mut self.move_waits, true) {
+                    cx.on_next_frame(window, |this, window, cx| this.catch_up(window, cx));
+                }
+            }
             Some(Drag::Markup) => self.markup_move(window, cx),
             Some(Drag::Crop(page)) => self.drag_crop(page, cx),
             Some(Drag::Extra(page)) => self.drag_extra(page, cx),
@@ -1849,8 +1858,7 @@ impl Viewer {
                 let over = inside && self.texts.get(&page).is_some_and(|t| t.is_over(x, y));
                 let link = if inside && self.markup.tool.is_none() { self.link_at(e.position).cloned() } else { None };
                 let cursor = if inside { self.markup_cursor() } else { None };
-                let knob = inside && self.is_at_knob();
-                if knob || self.is_arranging() || self.is_erasing() || self.is_editing_text() || self.is_linking() {
+                if self.is_arranging() || self.is_erasing() || self.is_editing_text() || self.is_linking() {
                     // For the outline of what is under the mouse, or of the eraser.
                     cx.notify();
                 }
@@ -3493,7 +3501,7 @@ impl Viewer {
             .overflow_hidden()
             .bg(t.desk)
             .map(|d| match () {
-                _ if self.drag == Some(Drag::Markup) => d.cursor(match self.cursor {
+                _ if matches!(self.drag, Some(Drag::Markup | Drag::Crop(_) | Drag::Extra(_))) => d.cursor(match self.cursor {
                     Some(CursorStyle::OpenHand) => CursorStyle::ClosedHand,
                     other => other.unwrap_or(CursorStyle::Arrow),
                 }),
@@ -3566,7 +3574,9 @@ impl Viewer {
         let typing = self.draw_typing(t, cx).or_else(|| self.draw_text_field());
         let form_menu = self.draw_form_menu(t, cx);
         let card = self.card(t, cx).or_else(|| self.text_card(t, cx)).or_else(|| self.arrange_card(t, cx)).or_else(|| self.group_card(t, cx));
-        let turning = self.draw_turning(t);
+        // What is dragged in the sidebar is held wherever the mouse goes.
+        let holds = self.holds_pages() || self.marking.held;
+        let hand = holds.then(|| canvas(|_, _, _| (), |_, _, window, _| window.set_window_cursor_style(CursorStyle::ClosedHand)).absolute().size_0());
         let tools = (self.markup.open && self.document.is_some() && self.beside.is_none()).then(|| self.tools(t, cx));
         div()
             .relative()
@@ -3580,7 +3590,7 @@ impl Viewer {
             .children(typing)
             .children(form_menu)
             .children(card)
-            .children(turning)
+            .children(hand)
             .children(tools)
             .when(self.search.open, |d| d.child(self.search_panel(t, cx)))
     }

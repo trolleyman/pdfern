@@ -95,6 +95,7 @@ fn as_annotation(c: &Chosen, shape: Shape) -> Annotation {
         width: 0.0,
         opacity: 1.0,
         fill: None,
+        fill_opacity: 1.0,
         round: 0.0,
         dash: Default::default(),
         ends: Default::default(),
@@ -372,18 +373,6 @@ impl Viewer {
         let items = self.items(page)?;
         let own = items.list.iter().find(|i| i.kind == ItemKind::Text && i.is_at(at, 1.0)).map(|i| i.angle);
         own.or_else(|| self.texts_in_forms(page).iter().find(|i| i.is_at(at, 1.0)).map(|i| i.angle))
-    }
-
-    /// Whether the mouse is on the knob that turns what is chosen, or is turning it.
-    pub(super) fn arrange_turns(&self) -> bool {
-        if !(self.is_arranging() || self.is_turning_text()) || self.arrange.chosen.is_none() {
-            return false;
-        }
-        match (&self.arrange.action, &self.arrange.chosen) {
-            (Some(action), _) => matches!(action, Action::Turn),
-            (None, Some(c)) => self.held_part(c.page, &as_annotation(c, c.shape)) == Some(None),
-            _ => false,
-        }
     }
 
     pub(super) fn arrange_cursor(&mut self) -> CursorStyle {

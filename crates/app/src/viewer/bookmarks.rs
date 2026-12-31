@@ -43,7 +43,7 @@ pub(super) struct Marking {
     /// The one whose title is being typed.
     naming: Option<u32>,
     /// One is being dragged, rather than only pressed.
-    held: bool,
+    pub(super) held: bool,
     gap: Option<Gap>,
     /// The row in the list without the one that is dragged before which there is room for it.
     room: usize,

@@ -215,10 +215,6 @@ impl Viewer {
         self.text_handles(edit).into_iter().find(|h| near(h.1)).map(|h| h.0)
     }
 
-    pub(super) fn is_at_text_knob(&self) -> bool {
-        self.drag.is_none() && self.frame_part() == Some(Part::Knob)
-    }
-
     pub(super) fn is_turning_text(&self) -> bool {
         self.typed.turning.is_some()
     }
@@ -729,7 +725,10 @@ impl Viewer {
         let stem = [at(edit.passage.to_page(((l + r) / 2.0, top))), handles[0].1];
         out.push(lines(move |to| vec![frame.map(to).to_vec(), stem.map(to).to_vec()], 1.0, t.accent));
         out.extend(handles.map(|(part, p)| {
-            let dot = div().absolute().left(px(p.0 - 5.0)).top(px(p.1 - 5.0)).size(px(10.0)).rounded(px(if part == Part::Knob { 5.0 } else { 2.0 }));
+            if part == Part::Knob {
+                return markup::turning_knob(p, t).into_any_element();
+            }
+            let dot = div().absolute().left(px(p.0 - 5.0)).top(px(p.1 - 5.0)).size(px(10.0)).rounded(px(2.0));
             dot.bg(white()).border(px(1.5)).border_color(t.accent).into_any_element()
         }));
         if !edit.wrong.is_empty() {

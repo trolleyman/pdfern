@@ -1,11 +1,8 @@
-//! What a shape or drawing looks like: a row for its fill, one for its outline, and a button that shows the line and opens a panel for it.
+//! What a shape or drawing looks like: a row for its fill, one for its outline, and a button that shows the line and opens a panel for its dashes and ends.
 use super::*;
 
 /// How long the line in the button is.
 const SHOWN: f32 = 46.0;
-/// How long those in the panel are, so that they fill it: with nothing beside them, and with the ends of a line below.
-const ROW: f32 = 128.0;
-const WIDE_ROW: f32 = 176.0;
 /// Thicker lines than this are not shown any thicker, as they would not fit.
 const THICKEST: f32 = 14.0;
 
@@ -120,7 +117,9 @@ impl Viewer {
     /// Everything about how a figure looks. `tail` is what else can be done with it, which stays in its place at the end of the first row.
     pub(super) fn figure_rows(&mut self, figure: Figure, chosen: bool, (up, room): (bool, f32), tail: Div, t: Theme, cx: &mut Context<Self>) -> Div {
         let row = || div().w_full().flex().flex_wrap().items_center().gap(px(2.0));
-        let line = self.line_button(Measure::Edge, chosen, t, cx);
+        let line = self.line_button(chosen, t, cx);
+        let thickness = self.size_control(Measure::Edge, chosen, (up, room), t, cx);
+        let line = div().flex().flex_none().items_center().gap(px(2.0)).child(line).child(thickness);
         if figure.is_line() {
             let colors = self.part_colors(false, chosen, up, t, cx);
             return row().child(colors).child(between(t)).child(line).child(div().flex_1()).child(tail);
@@ -138,15 +137,14 @@ impl Viewer {
         div().w_full().flex().flex_col().gap(px(2.0)).child(first).child(second)
     }
 
-    /// Shows the line as it is, and opens the panel for it. The wheel over it makes it thicker or thinner.
-    pub(super) fn line_button(&mut self, what: Measure, chosen: bool, t: Theme, cx: &mut Context<Self>) -> Div {
+    /// Shows the line of a figure as it is, and opens the panel for its style. The wheel over it makes it thicker or thinner.
+    fn line_button(&mut self, chosen: bool, t: Theme, cx: &mut Context<Self>) -> Div {
         let open = self.markup.list == Some(List::Line);
-        let now = self.size_now(what, chosen);
-        let (dash, ends) = self.line_look(what, chosen);
-        let ink = color(self.line_color(chosen).unwrap_or(STRONG[2])).opacity(self.opacity_now(chosen));
+        let now = self.size_now(Measure::Edge, chosen);
+        let (dash, ends) = self.line_look(chosen);
+        let ink = self.line_ink(chosen);
         let wide = (now * self.zoom).clamp(0.75, THICKEST);
         let shown = lines(move |at| strokes((7.0, 10.0), (SHOWN - 7.0, 10.0), wide, dash, ends).iter().map(|l| l.iter().map(|p| at(*p)).collect()).collect(), wide, ink);
-        let hint = if now > 0.0 { format!("Line: {} pt", what.label(now)) } else { "No outline".into() };
         let button = div()
             .id("line-button")
             .h(px(30.0))
@@ -154,25 +152,22 @@ impl Viewer {
             .flex()
             .items_center()
             .rounded(px(6.0))
-            .map(|d| if open { d.bg(t.pressed) } else { d.hover(|s| s.bg(t.hover)).tooltip(crate::style::tip(hint)) })
+            .map(|d| if open { d.bg(t.pressed) } else { d.hover(|s| s.bg(t.hover)).tooltip(crate::style::tip("Line style".into())) })
             .child(div().relative().flex_none().overflow_hidden().w(px(SHOWN)).h(px(20.0)).map(|d| if now > 0.0 { d.child(shown) } else { d.text_center().text_color(t.faint).child("None") }))
             .child(svg().path("down").size(px(12.0)).flex_none().text_color(t.faint))
             .on_hover(cx.listener(|this, over: &bool, _, _| this.markup.over_list = *over))
-            .on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| this.wheel_size(what, chosen, e, cx)))
+            .on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| this.wheel_size(Measure::Edge, chosen, e, cx)))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.close_picker(cx);
                 this.close_sizes(window, cx);
                 this.markup.list = (this.markup.list != Some(List::Line)).then_some(List::Line);
             }));
-        let panel = open.then(|| self.line_panel(what, chosen, t, cx));
+        let panel = open.then(|| self.line_panel(chosen, t, cx));
         div().relative().flex_none().child(button).children(panel)
     }
 
     /// The dashes and ends of what a bar is about.
-    fn line_look(&mut self, what: Measure, chosen: bool) -> (Dash, [End; 2]) {
-        if what != Measure::Edge {
-            return (Dash::Solid, [End::None; 2]);
-        }
+    fn line_look(&mut self, chosen: bool) -> (Dash, [End; 2]) {
         if let Some((_, a)) = self.chosen().filter(|_| chosen) {
             return (a.dash, a.ends);
         }
@@ -180,26 +175,10 @@ impl Viewer {
         (self.markup.dash, ends)
     }
 
-    fn line_panel(&mut self, what: Measure, chosen: bool, t: Theme, cx: &mut Context<Self>) -> Div {
-        let now = self.size_now(what, chosen);
-        let (dash, ends) = self.line_look(what, chosen);
-        let zoom = self.zoom;
+    fn line_panel(&mut self, chosen: bool, t: Theme, cx: &mut Context<Self>) -> Div {
+        let (dash, ends) = self.line_look(chosen);
         // A plain line has no ends to choose, or it would be an arrow.
-        let has_ends = what == Measure::Edge && self.figure_now(chosen) == Some(Figure::Arrow);
-        let long = if has_ends { WIDE_ROW } else { ROW };
-        let sizes = what.choices().iter().filter(|s| **s > 0.0).enumerate().map(|(i, size)| {
-            let wide = (size * zoom).clamp(0.75, THICKEST);
-            let shown = lines(move |at| vec![vec![at((wide / 2.0, 8.0)), at((long - wide / 2.0, 8.0))]], wide, t.text);
-            let row = div().id(("line-size", i)).h(px(24.0)).px(px(6.0)).flex().items_center().gap_2().rounded(px(5.0));
-            row.map(|d| if *size == now { d.bg(t.pressed) } else { d.hover(|s| s.bg(t.hover)) })
-                .child(div().w(px(24.0)).text_right().child(what.label(*size)))
-                .child(div().relative().w(px(long)).h(px(16.0)).child(shown))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.use_size(what, chosen, *size, cx);
-                    this.close_sizes(window, cx);
-                }))
-        });
-        let sizes: Vec<_> = sizes.collect();
+        let has_ends = self.figure_now(chosen) == Some(Figure::Arrow);
         let picture = |path: &'static str, back: bool| {
             let picture = svg().path(path).size(px(20.0)).flex_none().text_color(t.text);
             if back { picture.with_transformation(Transformation::rotate(percentage(0.5))) } else { picture }
@@ -209,13 +188,10 @@ impl Viewer {
             one.map(|d| if on { d.bg(t.pressed) } else { d.hover(|s| s.bg(t.hover)) }).child(picture(path, back))
         };
         let part = |name: &'static str| div().flex().items_center().gap(px(2.0)).child(div().flex_none().w(px(40.0)).pl(px(6.0)).text_color(t.faint).child(name));
-        let rule = || div().h(px(1.0)).mx(px(4.0)).my(px(4.0)).flex_none().bg(t.line);
-        let dashes = (what == Measure::Edge).then(|| {
-            part("Style").children(Dash::ALL.into_iter().enumerate().map(|(i, d)| {
-                let (path, name) = dash_look(d);
-                choice(("line-dash", i), path, name, false, d == dash).on_click(cx.listener(move |this, _, _, cx| this.use_dash(chosen, d, cx)))
-            }))
-        });
+        let dashes = part("Style").children(Dash::ALL.into_iter().enumerate().map(|(i, d)| {
+            let (path, name) = dash_look(d);
+            choice(("line-dash", i), path, name, false, d == dash).on_click(cx.listener(move |this, _, _, cx| this.use_dash(chosen, d, cx)))
+        }));
         let ends = has_ends.then(|| {
             let row = |which: usize| {
                 part(["Start", "End"][which]).children(End::ALL.into_iter().enumerate().map(|(i, end)| {
@@ -227,25 +203,6 @@ impl Viewer {
             };
             div().flex().flex_col().child(row(0)).child(row(1))
         });
-        // As elsewhere, a press on the number is for typing one. There it opens a list too, which is right below here.
-        let step = |by: f32| cx.listener(move |this, _: &ClickEvent, _, cx| this.step_size(what, chosen, by, cx));
-        let (thinner, thicker) = (step(-1.0), step(1.0));
-        let number = if self.markup.sizes == Some((what, chosen)) {
-            boxed(&self.size_field, t).w(px(40.0)).px(px(4.0)).into_any_element()
-        } else {
-            let number = div().id("line-number").w(px(40.0)).py(px(5.0)).text_center().rounded(px(6.0)).hover(|s| s.bg(t.hover)).child(what.label(now));
-            number.on_click(cx.listener(move |this, _, window, cx| this.type_size(what, chosen, window, cx))).into_any_element()
-        };
-        let other = div()
-            .pl(px(6.0))
-            .pb(px(4.0))
-            .flex()
-            .items_center()
-            .on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| this.wheel_size(what, chosen, e, cx)))
-            .child(div().flex_1().text_color(t.faint).child("Thickness"))
-            .child(icon_button("minus", "Thinner line", Look::Normal, t).on_click(thinner))
-            .child(number)
-            .child(icon_button("plus", "Thicker line", Look::Normal, t).on_click(thicker));
         let panel = div()
             .p(px(6.0))
             .flex()
@@ -257,17 +214,14 @@ impl Viewer {
             .shadow_lg()
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 // A click on the button closes it too, by itself.
                 if !this.markup.over_list {
                     this.markup.list = None;
-                    this.close_sizes(window, cx);
+                    cx.notify();
                 }
             }))
-            .child(other)
-            .children(sizes)
-            .when(dashes.is_some(), |d| d.child(rule()))
-            .children(dashes)
+            .child(dashes)
             .children(ends);
         // Where there is room, above the button or below it.
         let place = anchored().anchor(Anchor::BottomLeft).snap_to_window_with_margin(px(8.0)).child(panel);

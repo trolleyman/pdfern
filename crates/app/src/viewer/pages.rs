@@ -581,6 +581,11 @@ impl Viewer {
         if y > middle { page + 1 } else { page }
     }
 
+    /// Whether pages are being dragged.
+    pub(super) fn holds_pages(&self) -> bool {
+        self.picked.hold.is_some()
+    }
+
     pub(super) fn over_thumbs(&self) -> bool {
         self.shows_sidebar() && self.side == Side::Pages && self.thumb_scroll.bounds().contains(&self.mouse)
     }

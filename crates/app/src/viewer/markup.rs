@@ -428,6 +428,9 @@ pub(super) struct Markup {
     /// Of an arrow.
     ends: [End; 2],
     inside: Option<Rgb>,
+    inside_opacity: f32,
+    /// As in `Paint`.
+    inside_custom: Option<(Rgb, f32)>,
     /// The colours are for the inside of a figure rather than its line.
     for_inside: bool,
     /// Page and id.
@@ -495,6 +498,8 @@ impl Markup {
             dash: Dash::Solid,
             ends: [End::None, End::Arrow],
             inside: None,
+            inside_opacity: 1.0,
+            inside_custom: None,
             list: None,
             over_list: false,
             for_inside: false,
@@ -2241,7 +2246,15 @@ impl Viewer {
         (to.0 - middle.0, to.1 - middle.1)
     }
 
+    /// Moves what is dragged to where the mouse is by now, if that waits for the next frame.
+    pub(super) fn catch_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.move_waits) && self.markup.is_dragging() {
+            self.markup_move(window, cx);
+        }
+    }
+
     pub(super) fn markup_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.catch_up(window, cx);
         if self.is_making_forms() {
             return self.maker_up(cx);
         }
@@ -2300,6 +2313,7 @@ impl Viewer {
                     width: 0.0,
                     opacity: self.markup.paint(Tool::Text).opacity,
                     fill: None,
+                    fill_opacity: 1.0,
                     round: 0.0,
                     dash: Default::default(),
                     ends: Default::default(),
@@ -2324,7 +2338,7 @@ impl Viewer {
                     figure.between(from, self.dragged_end(page, from, window.modifiers().shift), width)
                 };
                 let ends = if figure == Figure::Arrow { self.markup.ends } else { [End::None; 2] };
-                let new = New::Figure { figure, shape, width, color, fill, round, dash: self.markup.dash, ends };
+                let new = New::Figure { figure, shape, width, color, fill, fill_opacity: self.markup.inside_opacity, round, dash: self.markup.dash, ends };
                 self.markup.chosen = self.add(page, new, self.markup.paint(Tool::Figure(figure)).opacity, cx).map(|id| (page, id));
             }
             // One more click on a text box, without moving it.
@@ -2426,27 +2440,6 @@ impl Viewer {
 
     fn is_over_text(&self, page: usize, (x, y): Spot) -> bool {
         self.texts.get(&page).is_some_and(|t| t.is_over(x, y))
-    }
-
-    /// Whether the mouse is on a knob for turning, or is turning something.
-    pub(super) fn is_at_knob(&mut self) -> bool {
-        if self.document.is_none() || self.arrange_turns() || self.is_at_text_knob() {
-            return self.document.is_some();
-        }
-        match &self.markup.action {
-            Some(action) => matches!(action, Action::Turn(_)),
-            None => self.drag.is_none() && self.chosen().is_some_and(|(page, a)| self.held_part(page, &a) == Some(None)),
-        }
-    }
-
-    /// Beside the mouse there, what it will do. Systems have no cursor for that.
-    pub(super) fn draw_turning(&mut self, t: Theme) -> Option<Div> {
-        if !self.is_at_knob() {
-            return None;
-        }
-        let (x, y) = self.local(self.mouse);
-        let badge = div().absolute().left(px(x + 14.0)).top(px(y - 26.0)).size(px(24.0)).flex().items_center().justify_center().rounded_full();
-        Some(badge.bg(t.panel).border_1().border_color(t.line).shadow_sm().child(svg().path("rotate").size(px(16.0)).text_color(t.text)))
     }
 
     pub(super) fn markup_cursor(&mut self) -> Option<CursorStyle> {
@@ -2766,13 +2759,13 @@ impl Viewer {
         let turns = matches!(a.kind, Kind::Picture | Kind::Text | Kind::Figure(_)) || turning.is_some();
         let [p, q, r, s] = if turns { a.shape } else { Shape::new(a.rect) }.corners().map(view);
         out.push(lines(move |at| vec![[p, q, r, s, p].map(at).to_vec()], 1.5, t.accent));
-        let dot = |p: Spot, round: bool| {
+        let dot = |p: Spot| {
             div()
                 .absolute()
                 .left(px(p.0 - 5.0))
                 .top(px(p.1 - 5.0))
                 .size(px(10.0))
-                .rounded(px(if round { 5.0 } else { 2.0 }))
+                .rounded(px(2.0))
                 .bg(white())
                 .border(px(1.5))
                 .border_color(t.accent)
@@ -2781,9 +2774,9 @@ impl Viewer {
         if self.can_turn(a) {
             let (from, to) = (view(Self::handle_place(a, (0.0, -1.0))), view(self.knob_place(a)));
             out.push(lines(move |at| vec![vec![at(from), at(to)]], 1.5, t.accent));
-            out.push(dot(to, true));
+            out.push(turning_knob(to, t).into_any_element());
         }
-        out.extend(self.handles(a).iter().map(|side| dot(view(Self::handle_place(a, *side)), false)));
+        out.extend(self.handles(a).iter().map(|side| dot(view(Self::handle_place(a, *side)))));
         out
     }
 
@@ -2808,6 +2801,9 @@ impl Viewer {
 
     /// The custom colour of what a bar is about.
     pub(super) fn custom_now(&mut self, chosen: bool) -> Option<(Rgb, f32)> {
+        if self.colors_inside(chosen) {
+            return self.markup.inside_custom;
+        }
         let tool = self.painting(chosen);
         self.markup.paint(tool).custom
     }
@@ -2832,12 +2828,24 @@ impl Viewer {
         figure && self.markup.for_inside
     }
 
-    /// Fills a figure, or takes its filling away.
-    fn set_inside(&mut self, chosen: bool, c: Option<Rgb>, trying: bool, cx: &mut Context<Self>) {
+    /// Fills a figure with a colour that is as opaque as that says, or takes its filling away.
+    fn set_inside(&mut self, chosen: bool, c: Option<(Rgb, f32)>, trying: bool, cx: &mut Context<Self>) {
         cx.notify();
-        self.markup.inside = c;
+        self.markup.inside = c.map(|c| c.0);
+        if let Some((c, opacity)) = c {
+            self.markup.inside_opacity = opacity;
+            if is_custom(&STRONG, c, opacity) {
+                self.markup.inside_custom = Some((c, opacity));
+            }
+        }
         let Some((page, a)) = self.chosen().filter(|_| chosen) else { return };
-        let changed = self.base().map(|b| b.change_annotation(page, a.id, Change::Fill(c)));
+        let changed = self.base().map(|b| {
+            let new = b.change_annotation(page, a.id, Change::Fill(c.map(|c| c.0)))?;
+            match c {
+                Some((_, opacity)) if (a.fill_opacity - opacity).abs() > 0.004 => new.change_annotation(page, a.id, Change::FillOpacity(opacity)),
+                _ => Ok(new),
+            }
+        });
         changed.into_iter().for_each(|new| self.show_change(new, trying, cx));
     }
 
@@ -2853,8 +2861,7 @@ impl Viewer {
             return self.change_group_look(|| vec![Change::Color(c), Change::Opacity(opacity)], trying, cx);
         }
         if self.colors_inside(chosen) {
-            // How opaque it is goes for all of the figure.
-            return self.set_inside(chosen, Some(c), trying, cx);
+            return self.set_inside(chosen, Some((c, opacity)), trying, cx);
         }
         if !chosen {
             // What is already drawn keeps its colour.
@@ -2923,6 +2930,9 @@ impl Viewer {
         }
         if chosen && !self.group.is_empty() {
             return self.group_opacity();
+        }
+        if self.colors_inside(chosen) {
+            return if chosen { self.chosen().map_or(1.0, |(_, a)| a.fill_opacity) } else { self.markup.inside_opacity };
         }
         if chosen {
             return self.chosen().map_or(1.0, |(_, a)| a.opacity);
@@ -3167,12 +3177,12 @@ impl Viewer {
 
     // Sizes
 
-    /// The colour of lines, also while the colours are for the inside.
-    fn line_color(&mut self, chosen: bool) -> Option<Rgb> {
+    /// How lines look, also while the colours are for the inside.
+    fn line_ink(&mut self, chosen: bool) -> Hsla {
         let inside = std::mem::take(&mut self.markup.for_inside);
-        let line = self.color_now(chosen);
+        let ink = color(self.color_now(chosen).unwrap_or(STRONG[2])).opacity(self.opacity_now(chosen));
         self.markup.for_inside = inside;
-        line
+        ink
     }
 
     fn size_now(&mut self, what: Measure, chosen: bool) -> f32 {
@@ -3379,10 +3389,10 @@ impl Viewer {
             let place = div().absolute().left(px(-20.0)).map(|d| if up { d.bottom(px(34.0)) } else { d.top(px(34.0)) });
             place.child(deferred(panel))
         });
-        // How thick the line is on the page, as it is shown now.
-        let dot = (!matches!(what, Measure::Text | Measure::Field | Measure::Round | Measure::Eraser)).then(|| {
+        // How thick the line is on the page, as it is shown now. A figure has a picture of its line for that.
+        let dot = matches!(what, Measure::Pen | Measure::Marker).then(|| {
             let wide = px((now * self.zoom).clamp(1.0, DOT));
-            let ink = color(self.line_color(chosen).unwrap_or(STRONG[2])).opacity(self.opacity_now(chosen));
+            let ink = self.line_ink(chosen);
             div().size(px(DOT)).mx(px(2.0)).flex_none().flex().items_center().justify_center().child(div().size(wide).rounded_full().bg(ink))
         });
         div()
@@ -3400,8 +3410,7 @@ impl Viewer {
     pub(super) fn colors(&mut self, all: Palette, now: Option<Rgb>, chosen: bool, up: bool, t: Theme, cx: &mut Context<Self>) -> Div {
         // A figure has a row for its inside and one for its line, and a press says which it is for.
         let inside = self.markup.for_inside;
-        // How opaque something is goes for all of it, so inside of a figure only the colour counts.
-        let opacity = if self.colors_inside(chosen) { 1.0 } else { self.opacity_now(chosen) };
+        let opacity = self.opacity_now(chosen);
         let own = now.filter(|c| is_custom(&all, *c, opacity)).map(|c| (c, opacity));
         // The custom one stays there while another is in use.
         let custom = own.or_else(|| self.custom_now(chosen));
@@ -3472,10 +3481,10 @@ impl Viewer {
                 let size = match tool {
                     Tool::Text => Some(Measure::Text),
                     Tool::Mark(Mark::Highlight) => Some(Measure::Marker),
+                    Tool::Draw => Some(Measure::Pen),
                     _ => None,
                 };
                 let size = size.map(|what| self.size_control(what, chosen, (true, room), t, cx));
-                let pen = (tool == Tool::Draw).then(|| self.line_button(Measure::Pen, chosen, t, cx));
                 // On two rows, as one would be too wide for many windows.
                 let faces = (tool == Tool::Text).then(|| self.face_control(chosen, t, cx));
                 let figure = if let Tool::Figure(figure) = tool { Some(figure) } else { None };
@@ -3501,7 +3510,7 @@ impl Viewer {
                     self.figure_rows(figure, chosen, (true, room), more.unwrap_or_else(div), t, cx)
                 } else {
                     let row = div().flex().flex_wrap().items_center().gap(px(2.0)).child(self.colors(all, Some(now), chosen, true, t, cx));
-                    row.when(size.is_some() || pen.is_some(), |d| d.child(between(t))).children(size).children(pen).children(more)
+                    row.when(size.is_some(), |d| d.child(between(t))).children(size).children(more)
                 };
                 Some(bar(t).flex_col().items_start().max_w(px(self.view.0 - 16.0)).children(faces).child(row))
             }
@@ -3727,7 +3736,7 @@ impl Viewer {
         let room = if up { row_at } else { self.view.1 - row_at - 42.0 } - 16.0;
         let now = if figure.is_none() { self.color_now(true) } else { None };
         let colors = palette.zip(a.as_ref()).filter(|_| !locked && figure.is_none()).map(|(all, a)| self.colors(all, now.or(Some(a.color)), true, up, t, cx));
-        let pen = is_drawn.then(|| self.line_button(Measure::Pen, true, t, cx));
+        let pen = is_drawn.then(|| self.size_control(Measure::Pen, true, (up, room), t, cx));
         let size = measure.map(|what| self.size_control(what, true, (up, room), t, cx));
         let stack = (!locked && !comment).then(|| self.stack_control(up, t, cx));
         let crop = is_cropped.then(|| {
@@ -3749,7 +3758,7 @@ impl Viewer {
                 d.child(small("unjoin", "Split into strokes", Look::Normal, t).on_click(cx.listener(move |this, _, _, cx| this.split_drawing(page, id, cx))))
             })
             .when_some(a.as_ref().filter(|a| !a.locked && !matches!(a.kind, Kind::Comment | Kind::Mark(_))).map(|a| a.id), |d, id| {
-                d.child(small("header-footer", "Put on every page", Look::Normal, t).on_click(cx.listener(move |this, _, window, cx| {
+                d.child(small("header-footer", "Repeat on all pages...", Look::Normal, t).on_click(cx.listener(move |this, _, window, cx| {
                     this.repeat_things(page, &[id], window, cx);
                 })))
             })
@@ -3873,6 +3882,13 @@ fn outline(figure: Figure, [l, t, r, b]: [f32; 4], round: f32) -> Vec<Spot> {
 /// A line between things in a bar.
 fn between(t: Theme) -> Div {
     div().flex_none().w(px(1.0)).h(px(18.0)).mx(px(3.0)).bg(t.line)
+}
+
+/// What something is turned by, with its middle at a point.
+pub(super) fn turning_knob((x, y): Spot, t: Theme) -> Div {
+    let side = 2.0 * REACH;
+    let knob = div().absolute().left(px(x - REACH)).top(px(y - REACH)).size(px(side)).flex().items_center().justify_center().rounded_full();
+    knob.bg(white()).border(px(1.5)).border_color(t.accent).child(svg().path("turn").size(px(12.0)).text_color(t.accent))
 }
 
 /// What tools and their options are on.

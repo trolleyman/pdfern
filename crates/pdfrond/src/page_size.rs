@@ -631,7 +631,7 @@ mod tests {
         let (blue, shape) = ([0, 0, 255], |r: [f32; 4], angle| Shape { angle, ..Shape::new(r) });
         let picture = crate::Picture::from_rgba(2, 1, &[255, 0, 0, 255, 0, 255, 0, 255]).unwrap();
         let stroke = [vec![(30.0, 30.0), (60.0, 50.0), (90.0, 30.0)]];
-        let figure = |figure, shape| New::Figure { figure, shape, width: 2.0, color: blue, fill: None, round: 4.0, dash: Default::default(), ends: Default::default() };
+        let figure = |figure, shape| New::Figure { figure, shape, width: 2.0, color: blue, fill: None, fill_opacity: 1.0, round: 4.0, dash: Default::default(), ends: Default::default() };
         for new in [
             New::Mark { mark: Mark::Highlight, parts: &[[20.0, 20.0, 80.0, 32.0], [20.0, 34.0, 60.0, 46.0]], turn: 0, color: blue },
             New::Comment { at: (50.0, 60.0), text: "Hello", color: blue },

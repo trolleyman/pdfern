@@ -223,8 +223,9 @@ pub struct Annotation {
     pub width: f32,
     /// From 0 for invisible to 1.
     pub opacity: f32,
-    /// Inside of a figure.
+    /// Inside of a figure, and how opaque that is. `opacity` is only for its line.
     pub fill: Option<Rgb>,
+    pub fill_opacity: f32,
     /// The radius of the corners of a box.
     pub round: f32,
     /// How the lines of a figure are, and what a line begins and ends with.
@@ -379,7 +380,7 @@ pub enum New<'a> {
     /// `scale` is how large it is compared to `Document::stamp_size`. From then on it is like a picture.
     Stamp { stamp: RubberStamp<'a>, center: (f32, f32), scale: f32 },
     /// Without a line if that has no width.
-    Figure { figure: Figure, shape: Shape, width: f32, color: Rgb, fill: Option<Rgb>, round: f32, dash: Dash, ends: [End; 2] },
+    Figure { figure: Figure, shape: Shape, width: f32, color: Rgb, fill: Option<Rgb>, fill_opacity: f32, round: f32, dash: Dash, ends: [End; 2] },
 }
 
 /// A word in a frame, such as "Approved", with who and when below it.
@@ -403,6 +404,8 @@ pub enum Change<'a> {
     Width(f32),
     /// Inside of a figure.
     Fill(Option<Rgb>),
+    /// The same as `Opacity` for the inside of a figure.
+    FillOpacity(f32),
     /// The radius of the corners of a box.
     Round(f32),
     /// How the lines of a figure are.
@@ -410,7 +413,7 @@ pub enum Change<'a> {
     /// What a line begins and ends with.
     Ends([End; 2]),
     Color(Rgb),
-    /// From 0 for invisible to 1.
+    /// From 0 for invisible to 1. Of a figure, that is only its line.
     Opacity(f32),
     /// Moves anything.
     Move(f32, f32),
@@ -689,14 +692,14 @@ impl<'a> Edit<'a> {
     /// Makes what is drawn as see-through as the annotation is, and blends it as that says.
     fn with_state(&self, annotation: &Dict, content: &str, mut resources: Dict) -> (String, Dict) {
         let file = &self.document.file;
-        let opacity = file.get(annotation, "CA").num().filter(|v| (0.0..1.0).contains(v));
+        let (line, fill) = opacities(file, annotation);
         let multiply = file.get(annotation, "BM").name() == Some("Multiply");
-        if resources.has("ExtGState") || opacity.is_none() && !multiply {
+        if resources.has("ExtGState") || line.min(fill) >= 1.0 && !multiply {
             return (content.into(), resources);
         }
         let mut state = Dict::default();
-        if let Some(v) = opacity {
-            state.0.extend([("CA".into(), Object::Real(v)), ("ca".into(), Object::Real(v))]);
+        if line.min(fill) < 1.0 {
+            state.0.extend([("CA".into(), Object::Real(line)), ("ca".into(), Object::Real(fill))]);
         }
         if multiply {
             state.0.insert("BM".into(), name("Multiply"));
@@ -1033,7 +1036,7 @@ impl<'a> Edit<'a> {
         };
         let width = width.min(w.min(h) / 2.0);
         let mut content = String::new();
-        let see_through = self.document.file.get(annotation, "CA").num().is_some_and(|v| v < 1.0);
+        let see_through = opacities(&self.document.file, annotation).0 < 1.0;
         if let Some([r, g, b]) = fill.map(fraction) {
             // Up to the middle of the line, or to its edge where both would show.
             let _ = writeln!(content, "{r:.3} {g:.3} {b:.3} rg {}f", path(if see_through { width } else { width / 2.0 }));
@@ -1150,11 +1153,24 @@ const GROWS: &str = "PdfrondGrows";
 /// The side of the icon of a comment.
 const ICON: f32 = 20.0;
 fn set_opacity(annotation: &mut Dict, v: f32) {
-    if v < 1.0 {
-        annotation.0.insert("CA".into(), Object::Real((v.max(0.0) as f64 * 1000.0).round() / 1000.0));
-    } else {
-        annotation.0.remove("CA");
-    }
+    set_opacities(annotation, v, v);
+}
+
+/// Of the lines, and of what is filled.
+fn set_opacities(annotation: &mut Dict, line: f32, fill: f32) {
+    let [line, fill] = [line, fill].map(|v| (v.clamp(0.0, 1.0) as f64 * 1000.0).round() / 1000.0);
+    let mut set = |key: &str, wanted: Option<f64>| match wanted {
+        Some(v) => drop(annotation.0.insert(key.into(), Object::Real(v))),
+        None => drop(annotation.0.remove(key)),
+    };
+    set("CA", (line < 1.0).then_some(line));
+    set("ca", (fill != line).then_some(fill));
+}
+
+/// The same as the file has it. Without one for what is filled, that of the lines goes for both.
+fn opacities(file: &crate::document::File, annotation: &Dict) -> (f64, f64) {
+    let line = file.get(annotation, "CA").num().map_or(1.0, |v| v.clamp(0.0, 1.0));
+    (line, file.get(annotation, "ca").num().map_or(line, |v| v.clamp(0.0, 1.0)))
 }
 
 /// Around the text of a text box, and between its lines, in multiples of the text size.
@@ -1272,7 +1288,7 @@ pub(crate) fn lay_out(document: &Document, font: &Dict, text: &str, size: f32, w
 /// The same with the faces of a text box.
 fn lay_out_faces(document: &Document, faces: &[(usize, Face)], text: &str, size: f32, width: f32) -> Vec<Vec<Run>> {
     let looks = looks(faces);
-    let fonts: Vec<Font> = looks.iter().map(|l| Font::new(&document.file, &standard_font(*l))).collect();
+    let fonts = face_fonts(document, &looks);
     let look = |at| looks.iter().position(|l| *l == Face::at(faces, at)).unwrap_or(0);
     break_lines(&fonts, &look, text, size, width)
 }
@@ -1288,9 +1304,9 @@ fn looks(faces: &[(usize, Face)]) -> Vec<Face> {
     looks
 }
 
-/// The fonts of all faces, by their number.
-fn face_fonts(document: &Document) -> Vec<Font> {
-    (0..Face::COUNT).map(|n| Font::new(&document.file, &standard_font(Face::from_number(n)))).collect()
+/// The font of each.
+fn face_fonts(document: &Document, looks: &[Face]) -> Vec<Font> {
+    looks.iter().map(|l| Font::new(&document.file, &standard_font(*l))).collect()
 }
 
 /// `face` tells which look the character at a byte of the text has. There is a font for each.
@@ -1536,8 +1552,11 @@ impl Document {
             Some((now.text_size, now.shape.size.0 - 2.0 * PADDING, self.text_align(a, text), now.faces))
         };
         let Some((size, width, align, faces)) = find() else { return vec![] };
-        let fonts = face_fonts(self);
-        place_rows(text, &|i, c| measured(&fonts[Face::at(&faces, i).number()], c, size).1, width, width, align)
+        // Only those it has, as this is done again and again while it is resized.
+        let looks = looks(&faces);
+        let fonts = face_fonts(self, &looks);
+        let font = |at| &fonts[looks.iter().position(|l| *l == Face::at(&faces, at)).unwrap_or(0)];
+        place_rows(text, &|i, c| measured(font(i), c, size).1, width, width, align)
     }
 
     /// The same for text in one font. It is broken to fit `wrap`, and aligned in `room`.
@@ -1648,6 +1667,7 @@ impl Document {
                 [r, g, b] if matches!(kind, Kind::Figure(_)) => Some([r, g, b].map(|v| (v * 255.0).round() as u8)),
                 _ => None,
             },
+            fill_opacity: opacities(&self.file, a).1 as f32,
             dash: if matches!(kind, Kind::Figure(_)) { self.dash(a, width) } else { Dash::Solid },
             ends: self.ends(a).filter(|_| kind == Kind::Figure(Figure::Arrow)).unwrap_or_default(),
             round: self.file.get(a, "PdfrondRound").num().unwrap_or(0.0) as f32,
@@ -1780,7 +1800,7 @@ impl Document {
                 edit.drawing(&mut a, strokes, width, color);
                 a
             }
-            New::Figure { figure, shape, width, color, fill, round, dash, ends } => {
+            New::Figure { figure, shape, width, color, fill, fill_opacity, round, dash, ends } => {
                 if !shape.is_valid() || !(0.0..1000.0).contains(&width) || !(0.0..1e5).contains(&round) {
                     return Err(invalid());
                 }
@@ -1792,6 +1812,9 @@ impl Document {
                 };
                 let figure = if figure.is_line() { Figure::with_ends(ends) } else { figure };
                 let mut a = edit.base(subtype, color);
+                if fill.is_some() && !figure.is_line() {
+                    set_opacities(&mut a, 1.0, fill_opacity);
+                }
                 edit.figure(&mut a, figure, shape, FigureLook { width, color, fill, round, dash, ends });
                 a
             }
@@ -1875,7 +1898,7 @@ impl Document {
                 }
                 edit.drawing(&mut a, &strokes, width, now.color);
             }
-            Change::Width(_) | Change::Fill(_) | Change::Round(_) | Change::Color(_) | Change::Opacity(_) | Change::Shape(_) | Change::Dash(_) | Change::Ends(_)
+            Change::Width(_) | Change::Fill(_) | Change::FillOpacity(_) | Change::Round(_) | Change::Color(_) | Change::Opacity(_) | Change::Shape(_) | Change::Dash(_) | Change::Ends(_)
                 if let Kind::Figure(mut figure) = now.kind =>
             {
                 let (mut look, mut shape) = (now.figure_look(), now.shape);
@@ -1889,7 +1912,9 @@ impl Document {
                         look.ends = ends;
                         figure = Figure::with_ends(ends);
                     }
-                    Change::Opacity(v) => set_opacity(&mut a, v),
+                    Change::Opacity(v) if figure.is_line() => set_opacity(&mut a, v),
+                    Change::Opacity(v) => set_opacities(&mut a, v, now.fill_opacity),
+                    Change::FillOpacity(v) if !figure.is_line() => set_opacities(&mut a, now.opacity, v),
                     Change::Shape(new) if new.is_valid() => shape = new,
                     _ => return Err(Error("it has no size".into())),
                 }
@@ -2619,7 +2644,7 @@ mod tests {
         let (blue, white) = ([0, 0, 255], [255; 3]);
         let shape = Shape { center: (100.0, 50.0), size: (80.0, 40.0), ..Shape::new([0.0; 4]) };
         for figure in [Figure::Box, Figure::Oval] {
-            let new = New::Figure { figure, shape, width: 4.0, color: RED, fill: Some(blue), round: 10.0, dash: Default::default(), ends: Default::default() };
+            let new = New::Figure { figure, shape, width: 4.0, color: RED, fill: Some(blue), fill_opacity: 1.0, round: 10.0, dash: Default::default(), ends: Default::default() };
             let (page, id) = blank(0).annotate(0, new).unwrap();
             // The line, the inside and a corner, which is round in both.
             let at = |p: &Document| [(61.0, 50.0), (100.0, 50.0), (61.0, 31.0)].map(|(x, y)| pixel(p, x, y));
@@ -2645,7 +2670,7 @@ mod tests {
         let white = [255; 3];
         let shape = Figure::Line.between((20.0, 50.0), (180.0, 50.0), 4.0);
         let new = |ends, dash| {
-            let new = New::Figure { figure: Figure::Line, shape, width: 4.0, color: RED, fill: None, round: 0.0, dash, ends };
+            let new = New::Figure { figure: Figure::Line, shape, width: 4.0, color: RED, fill: None, fill_opacity: 1.0, round: 0.0, dash, ends };
             let (page, id) = blank(0).annotate(0, new).unwrap();
             (Document::open(page.save()).unwrap(), id)
         };
@@ -2676,7 +2701,7 @@ mod tests {
         }
         let shape = Shape::new([20.0, 20.0, 180.0, 80.0]);
         for figure in [Figure::Box, Figure::Oval, Figure::Triangle] {
-            let new = New::Figure { figure, shape, width: 3.0, color: RED, fill: None, round: 0.0, dash: Dash::Dotted, ends: Default::default() };
+            let new = New::Figure { figure, shape, width: 3.0, color: RED, fill: None, fill_opacity: 1.0, round: 0.0, dash: Dash::Dotted, ends: Default::default() };
             let (page, id) = blank(0).annotate(0, new).unwrap();
             assert_eq!(Document::open(page.save()).unwrap().annotations(0)[id].dash, Dash::Dotted);
         }
@@ -2688,7 +2713,7 @@ mod tests {
         for (turned, figure) in [(0, Figure::Line), (90, Figure::Line), (0, Figure::Arrow), (180, Figure::Arrow)] {
             let shape = figure.between((40.0, 30.0), (120.0, 90.0), 4.0);
             let ends = if figure == Figure::Arrow { [End::None, End::Arrow] } else { Default::default() };
-            let new = New::Figure { figure, shape, width: 4.0, color: RED, fill: None, round: 0.0, dash: Dash::Solid, ends };
+            let new = New::Figure { figure, shape, width: 4.0, color: RED, fill: None, fill_opacity: 1.0, round: 0.0, dash: Dash::Solid, ends };
             let (page, id) = blank(turned).annotate(0, new).unwrap();
             let page = Document::open(page.save()).unwrap();
             let a = page.annotations(0).remove(id);
@@ -2701,7 +2726,7 @@ mod tests {
             assert_eq!(beside, figure == Figure::Arrow, "{turned}");
         }
         let shape = Shape { center: (100.0, 50.0), size: (80.0, 60.0), ..Shape::new([0.0; 4]) };
-        let new = New::Figure { figure: Figure::Triangle, shape, width: 2.0, color: RED, fill: Some([0, 0, 255]), round: 0.0, dash: Default::default(), ends: Default::default() };
+        let new = New::Figure { figure: Figure::Triangle, shape, width: 2.0, color: RED, fill: Some([0, 0, 255]), fill_opacity: 1.0, round: 0.0, dash: Default::default(), ends: Default::default() };
         let (page, id) = blank(0).annotate(0, new).unwrap();
         assert_eq!([pixel(&page, 100.0, 60.0), pixel(&page, 100.0, 79.0), pixel(&page, 64.0, 25.0)], [[0, 0, 255], RED, white]);
         let a = page.annotations(0).remove(id);
@@ -2749,6 +2774,39 @@ mod tests {
         let (there, _) = from.transfer(0, id, 1, (70.0, 80.0)).unwrap();
         let r = there.render_some(1, 1.0, [70, 80, 1, 1], crate::Show::All).unwrap();
         assert_eq!(r.rgba[..3], RED);
+    }
+
+    #[test]
+    fn fills_have_their_own_opacity() {
+        let shape = Shape { center: (100.0, 50.0), size: (80.0, 40.0), ..Shape::new([0.0; 4]) };
+        let look = |p: &Document, id: usize| {
+            let a = p.annotations(0).remove(id);
+            (a.opacity, a.fill_opacity)
+        };
+        // The line and the inside, as green, which neither of the colours has.
+        let green = |p: &Document| [(61.0, 50.0), (100.0, 50.0)].map(|(x, y)| pixel(p, x, y)[1]);
+        let half = 120..136;
+        let new = New::Figure { figure: Figure::Box, shape, width: 4.0, color: RED, fill: Some([0, 0, 255]), fill_opacity: 0.5, round: 0.0, dash: Dash::Solid, ends: Default::default() };
+        let (page, id) = blank(0).annotate(0, new).unwrap();
+        let page = Document::open(page.save()).unwrap();
+        assert_eq!(look(&page, id), (1.0, 0.5));
+        let red = pixel(&page, 61.0, 50.0)[1];
+        assert!(red == RED[1] && half.contains(&green(&page)[1]), "{:?}", green(&page));
+        // Each stays as it is while the other changes.
+        let whole = page.change_annotation(0, id, Change::FillOpacity(1.0)).unwrap();
+        assert_eq!((look(&whole, id), green(&whole)[1]), ((1.0, 1.0), 0));
+        let line = whole.change_annotation(0, id, Change::Opacity(0.5)).unwrap();
+        assert_eq!((look(&line, id), green(&line)[1]), ((0.5, 1.0), 0));
+        assert!(green(&line)[0] > RED[1] + 80, "{:?}", green(&line));
+        let wider = page.change_annotation(0, id, Change::Width(6.0)).unwrap();
+        assert_eq!(look(&wider, id), (1.0, 0.5));
+        let both = page.change_annotation(0, id, Change::Opacity(0.5)).unwrap();
+        assert_eq!(look(&both, id), (0.5, 0.5));
+        // A line has nothing to fill.
+        let new = New::Figure { figure: Figure::Line, shape, width: 4.0, color: RED, fill: None, fill_opacity: 0.5, round: 0.0, dash: Dash::Solid, ends: Default::default() };
+        let (page, id) = blank(0).annotate(0, new).unwrap();
+        assert_eq!(look(&page, id), (1.0, 1.0));
+        assert!(page.change_annotation(0, id, Change::FillOpacity(0.5)).is_err());
     }
 
     #[test]

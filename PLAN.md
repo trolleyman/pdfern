@@ -8,6 +8,48 @@ Finished things are ticked, and removed with the next release.
 What only somebody at a computer can tell is listed under [known limits](docs/limits.md#not-tried-by-a-person). First of all Windows, where printing is
 written but nobody has used it, and the crash on a Mac with a Touch Bar.
 
+## From feedback
+
+The numbers are only names for them. In this order: the quick ones (1 to 5 and 12 to 14), the text box (6), the eraser and selecting (7 and 15),
+the shared menu (8), the options at the side (9), then cursors and updates (10 and 11).
+
+- [x] **1. Opacity of a fill.** The picker shows it, but `set_color` drops it. A shape has only one opacity now, so the fill needs one of its own, which
+  is kept in the file and read back. That of the outline stays separate.
+- [x] **2. Thickness as `- 2 +` everywhere**, as the highlighter has it. The pen has only that. Shapes have a list for the line style before it, with
+  dashes and the ends of arrows, and no thicknesses in it.
+- [x] **3. "Put on every page"** becomes "Repeat on all pages...". It is in [using.md](docs/using.md) too.
+- [x] **4. Hands as cursors**: a closed one while dragging pages or bookmarks in the sidebar, the frame for cropping, or something of a header or
+  footer. Over pages and bookmarks it stays the normal pointer.
+- [x] **5. Rotating**: two arrows in a circle on the handle itself, an open hand over it and a closed one while turning. The badge at the mouse goes.
+- [x] **6. Resizing a text box is slow.** What is dragged follows the mouse once a frame, not with each of up to 1000 events a second, and only the
+  fonts that a box has are loaded. That is a tenth of the work. It could not be made to lag in a test here, so whoever found it slow should try again.
+- [ ] **7. Eraser**: a click deletes the whole stroke, not the whole drawing, and dragging rubs out bit by bit. It is dragging after a few pixels. The
+  stroke under the mouse is highlighted, so that one sees what a click takes.
+- [ ] **8. Signatures, stamps and images in the same kind of menu**: a list, level for the tools at the bottom and upright at the sides, with a `+` at
+  the end to draw, make or open one. What is chosen follows the mouse, faintly, and a click places it. Images list the last ones by their
+  paths, without those that are gone. Pasted ones and the web version have no path, so they are not in it. With none, the button opens a file.
+- [ ] **9. Options beside the tools when those are at the left or right**, not at the bottom. All in one panel without a list for the line style, as there
+  is room to show it.
+- [ ] **10. Cursors that say what a click does.** GPUI only has those of the system, so first small pictures beside the cursor: a chain for a new link,
+  the comment where it will be, a black box for redacting, a dropper with the colour below it, a "T" for a text box, and a dot as thick as
+  the pen or highlighter. Cursors of our own need changes to GPUI for each system, only if the pictures lag too much.
+- [ ] **11. Updates.** A small file on trolleyman.org says which version is the newest, and the download comes from GitHub.
+  - Windows: "Restart to update" downloads the installer, checks it, and runs it with `/P /R /NS`: only a progress bar, then the app again,
+    and no new shortcuts. It closes the app without asking, so unsaved changes come first.
+  - macOS, Linux and the portable version: at first only a message with a link. The `.deb` needs root, and the Mac app is not signed.
+  - Updates are signed with a key of our own, which the app checks. A checksum from the same place would not help if that is broken into.
+  - The website goes online before the release is published, so the file may only change when it is published.
+  - Ask once whether to look for updates, and change [PRIVACY.md](PRIVACY.md), which promises no network use unless requested
+- [ ] **12. Windows installer: no question about uninstalling** when there is an older version, as it installs over it. Written, in our own copy of the
+  template of `cargo packager` (`crates/app/assets/windows/installer.nsi`), and it compiles, but nobody has tried it yet. A newer version goes straight to
+  the progress bar. The first time there is one page before that, with the folder and "Install".
+- [ ] **13. Windows installer: no desktop shortcut** unless it is ticked. In the same template, and to be tried with it.
+- [x] **14. Tabs of the sidebar**: the open one with its icon and name, the others as icons, and all of them if there is room. If not, first the name
+  goes, then the last ones go into `...`, but never the open one. The sidebar starts about 260 wide rather than 200, so that names fit.
+- [ ] **15. Two tools to select rather than three.** "Select" is for text and what was added, and dragging from an empty place makes a rectangle. With
+  Ctrl it does so over text too. "Move" becomes "Select page content", which also takes what is part of the page, by a click or with a
+  rectangle. "Rectangle select" and "Include page content" go.
+
 ## Signing and package managers
 
 The rules and prices are those of 30 December 2026. Nothing is applied for or submitted yet. Releases have checksums and attestations, and mise installs
@@ -91,7 +133,6 @@ Nice to have, none of them agreed on. The first three would help the most for th
 - **Several pages on one sheet** when printing, and booklets
 - **Fill in forms with what is known**: name, address and so on, kept only on the computer
 - **Keys of one's own**, as a list in the settings
-- **Say when there is a new version**, only if somebody turns it on, as it has to ask GitHub
 
 ## Later
 

@@ -78,7 +78,7 @@ fn looks_same(a: &Annotation, b: &Annotation) -> bool {
     let (p, q) = (size(a.rect), size(b.rect));
     a.kind == b.kind
         && (a.color, a.opacity, a.text_size, a.width, a.shape.crop) == (b.color, b.opacity, b.text_size, b.width, b.shape.crop)
-        && (a.fill, a.round) == (b.fill, b.round)
+        && (a.fill, a.fill_opacity, a.round) == (b.fill, b.fill_opacity, b.round)
         && near(a.shape.angle, b.shape.angle)
         && near(p.0, q.0)
         && near(p.1, q.1)

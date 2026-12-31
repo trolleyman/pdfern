@@ -46,7 +46,7 @@ Click twice at the top or bottom of a page, or use "Header and footer" in the me
 right. The buttons beside the page put in its number, how many there are, the date or the name of the file, which are right on every page. Two clicks
 on the rest of the page finish it.
 
-Images go there too, and so does anything else that was added to a page: choose it and use "Put on every page". A header or footer of another program
+Images go there too, and so does anything else that was added to a page: choose it and use "Repeat on all pages...". A header or footer of another program
 can be changed in the same way. Only the pages that say the same get the change.
 
 ## Keys

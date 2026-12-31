@@ -17,6 +17,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 APP = os.path.join(os.environ.get("CARGO_TARGET_DIR", ROOT + "/target"), "release/pdfrond")
 ORIGINAL = ROOT + "/corpus/pdfjs/tracemonkey.pdf"
 FORM = ROOT + "/corpus/pdfjs/annotation-text-widget.pdf"
+SIDE = 264  # How wide the sidebar is.
 TABS = 38  # The height of the bar with the tabs, which moves the window.
 
 
@@ -92,7 +93,7 @@ def main():
         time.sleep(0.6)
         check("another restores", d.window()["max"], lambda m: not m)
 
-        a, b, below = at(482, 560), at(602, 560), at(532, 590)
+        a, b, below = at(514, 560), at(634, 560), at(564, 590)
         check("select characters", select(1, a, b), "lable, traditional compile")
         check("select a word", select(2, a, a), "available")
         check("select words", select(2, a, b), "available, traditional compilers")
@@ -129,7 +130,7 @@ def main():
         d.key("ctrl-h")
         w = d.window()
         # The bar with the tools is in the middle of the space beside the sidebar.
-        d.click(*at((200 + w["w"]) / 2 - 49, w["h"] - TABS - 35))
+        d.click(*at((SIDE + w["w"]) / 2 - 49, w["h"] - TABS - 35))
         d.click(*at(420, 300))
         d.type("needs a source")
         d.key("escape")
@@ -158,7 +159,7 @@ def main():
         time.sleep(1)
         w = d.window()
         # Tab goes to a field from the one before it, so only the first has to be found.
-        left = (200 + w["w"]) / 2 - 408
+        left = (SIDE + w["w"]) / 2 - 408
         d.click(*at(left + 300, 140))
         d.key("ctrl-a")
         d.type("first")
@@ -235,8 +236,8 @@ def main():
         d.move(*at(600, 500))
         time.sleep(1)
         w = d.window()
-        d.click(*at((200 + w["w"]) / 2 - 188, w["h"] - TABS - 35))
-        middle = (200 + w["w"]) / 2
+        d.click(*at((SIDE + w["w"]) / 2 - 188, w["h"] - TABS - 35))
+        middle = (SIDE + w["w"]) / 2
         d.drag(at(middle, 165), at(middle, 473))
         d.key("ctrl-s")
         time.sleep(1)
@@ -251,7 +252,7 @@ def main():
         d.move(*at(600, 500))
         time.sleep(1)
         w = d.window()
-        middle = (200 + w["w"]) / 2
+        middle = (SIDE + w["w"]) / 2
         d.click(*at(middle + 26, w["h"] - TABS - 35))
         d.drag(at(middle - 150, 200), at(middle + 150, 200))
         time.sleep(2)
@@ -283,7 +284,7 @@ def main():
         time.sleep(1.5)
         d.move(*at(600, 500))
         time.sleep(1)
-        d.drag(at(95, 150), at(95, 440))
+        d.drag(at(127, 150), at(127, 560))
         time.sleep(1)
         d.key("ctrl-s")
         time.sleep(1)
