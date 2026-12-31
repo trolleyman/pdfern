@@ -49,7 +49,7 @@ The numbers are only names for them. 12 and 13 come first, as updates need an in
 - [ ] **42. The watermark as a normal tool too**, in the `...` menu, with the same options.
 - [ ] **43. "Open recent" in the File menu**, after "Open...", with the files that the start page lists. The menu bar of macOS has it already.
 - [ ] **44. An icon of its own for "Reopen closed tab"**, not the folder.
-- [ ] **45. Undo takes back the last area marked for redacting** while its tool is in use, before anything in the document, and redo marks it again.
+- [x] **45. Undo takes back the last area marked for redacting** while its tool is in use, before anything in the document, and redo marks it again.
 - [ ] **46. The Links tool says "Edit" before where a link goes**, as a click there edits it and does not follow it.
 
 ## Signing and package managers

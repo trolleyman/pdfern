@@ -27,6 +27,9 @@ enum Action {
 #[derive(Default)]
 pub(super) struct Redaction {
     areas: Vec<Area>,
+    /// How they were before each step, and after those that were undone.
+    past: Vec<Vec<Area>>,
+    future: Vec<Vec<Area>>,
     action: Option<Action>,
     /// Whether the panel that asks is open.
     asking: bool,
@@ -36,7 +39,23 @@ pub(super) struct Redaction {
 impl Redaction {
     /// Follows pages to their new places. Areas on pages that are gone go too.
     pub(super) fn renumber(&mut self, to: &HashMap<usize, usize>) {
-        self.areas = self.areas.iter().filter_map(|a| Some(Area { page: *to.get(&a.page)?, ..*a })).collect();
+        let moved = |all: &Vec<Area>| all.iter().filter_map(|a| Some(Area { page: *to.get(&a.page)?, ..*a })).collect();
+        self.areas = moved(&self.areas);
+        self.past.iter_mut().chain(&mut self.future).for_each(|a| *a = moved(a));
+    }
+
+    /// Makes a step of a change, if it changes something.
+    fn step(&mut self, before: Vec<Area>) {
+        let same = before.len() == self.areas.len() && before.iter().zip(&self.areas).all(|(a, b)| (a.page, a.rect) == (b.page, b.rect));
+        if !same {
+            self.past.push(before);
+            self.future.clear();
+        }
+    }
+
+    /// Without any, and without steps, as they are redacted now or given up.
+    fn forget(&mut self) {
+        (self.areas, self.past, self.future) = Default::default();
     }
 }
 
@@ -62,6 +81,24 @@ fn counted(count: usize) -> String {
 impl Viewer {
     pub(super) fn is_redacting(&self) -> bool {
         self.markup.tool() == Some(Tool::Redact)
+    }
+
+    /// Whether marking an area can be undone or done again, which only counts while the tool is in use.
+    pub(super) fn can_step_marks(&self, redo: bool) -> bool {
+        self.is_redacting() && !if redo { &self.redaction.future } else { &self.redaction.past }.is_empty()
+    }
+
+    pub(super) fn step_marks(&mut self, redo: bool, cx: &mut Context<Self>) -> bool {
+        if !self.can_step_marks(redo) || self.redaction.working {
+            return false;
+        }
+        let r = &mut self.redaction;
+        let (from, to) = if redo { (&mut r.future, &mut r.past) } else { (&mut r.past, &mut r.future) };
+        if let Some(areas) = from.pop() {
+            to.push(std::mem::replace(&mut r.areas, areas));
+        }
+        cx.notify();
+        true
     }
 
     /// The areas that still fit their pages, which can have been turned or resized since.
@@ -112,14 +149,18 @@ impl Viewer {
         if let Some(i) = self.redaction.areas.iter().rposition(|a| a.page == page && holds(a.rect, (x, y))) {
             // The second press of a double click marks the word, and this would take it away again.
             if e.click_count == 1 {
+                let before = self.redaction.areas.clone();
                 self.redaction.areas.remove(i);
+                self.redaction.step(before);
             }
             return;
         }
         let text = self.texts.get(&page).cloned();
         let over = text.filter(|text| text.is_over(x, y));
         if let (Some(text), 2) = (&over, e.click_count) {
-            return self.mark_text(page, text.word(x, y));
+            let before = self.redaction.areas.clone();
+            self.mark_text(page, text.word(x, y));
+            return self.redaction.step(before);
         }
         self.drag = Some(Drag::Markup);
         self.redaction.action = Some(match over {
@@ -136,11 +177,13 @@ impl Viewer {
     }
 
     pub(super) fn redact_up(&mut self, cx: &mut Context<Self>) {
+        let steps = self.redaction.areas.clone();
         match self.redaction.action.take() {
             Some(Action::Box(page, from)) => self.mark_area(page, self.dragged_rect(page, from, false)),
             Some(Action::Text(page, from)) => self.mark_text(page, self.dragged_text(page, from)),
             None => {}
         }
+        self.redaction.step(steps);
         cx.notify();
     }
 
@@ -173,6 +216,7 @@ impl Viewer {
     fn mark_matches(&mut self, cx: &mut Context<Self>) {
         let hits: Vec<(usize, std::ops::Range<usize>)> =
             self.search.hits.iter().flat_map(|(page, hits)| hits.iter().map(|h| (*page, h.clone()))).collect();
+        let start = self.redaction.areas.clone();
         for (page, range) in hits {
             let before = self.redaction.areas.len();
             self.mark_text(page, range);
@@ -182,6 +226,7 @@ impl Viewer {
             let new: Vec<Area> = new.into_iter().filter(is_new).collect();
             self.redaction.areas.extend(new);
         }
+        self.redaction.step(start);
         cx.notify();
     }
 
@@ -209,7 +254,7 @@ impl Viewer {
                 }
                 match done {
                     Ok((new, pages, fonts)) => {
-                        this.redaction.areas.clear();
+                        this.redaction.forget();
                         this.edit(new, "redact", cx);
                         let also = if pages.is_empty() { String::new() } else { format!(" The same text is still on {}.", listed(&pages)) };
                         let fonts = match &fonts[..] {
@@ -261,7 +306,8 @@ impl Viewer {
             })
             .when(count > 0, |d| {
                 d.child(text_button("redact-clear", "Clear", false, t).on_click(cx.listener(|this, _, _, cx| {
-                    this.redaction.areas.clear();
+                    let before = std::mem::take(&mut this.redaction.areas);
+                    this.redaction.step(before);
                     cx.notify();
                 })))
                 .child(text_button("redact-apply", "Apply...", true, t).on_click(cx.listener(|this, _, _, cx| {
@@ -293,7 +339,8 @@ impl Viewer {
                     .flex_wrap()
                     .justify_end()
                     .child(text_button("redact-discard", "Discard marks", false, t).on_click(cx.listener(|this, _, _, cx| {
-                        (this.redaction.asking, this.redaction.areas) = (false, vec![]);
+                        this.redaction.asking = false;
+                        this.redaction.forget();
                         cx.notify();
                     })))
                     .child(div().flex_1())
@@ -309,11 +356,27 @@ impl Viewer {
 
 #[cfg(test)]
 mod tests {
-    use super::listed;
+    use super::{Area, Redaction, listed};
 
     #[test]
     fn pages_in_a_sentence() {
         assert_eq!([&[0][..], &[0, 6], &[1, 2, 6]].map(listed), ["page 1", "pages 1 and 7", "pages 2, 3 and 7"]);
         assert_eq!(listed(&[0, 1, 2, 3, 4, 5, 6, 7]), "pages 1, 2, 3, 4, 5, 6 and 2 more");
+    }
+
+    #[test]
+    fn only_changes_are_steps() {
+        let area = Area { page: 0, rect: [0.0, 0.0, 9.0, 9.0], size: (99.0, 99.0), turn: 0 };
+        let mut r = Redaction::default();
+        r.step(vec![]);
+        assert!(r.past.is_empty());
+        r.areas.push(area);
+        r.step(vec![]);
+        assert_eq!((r.past.len(), r.past[0].len()), (1, 0));
+        // Its page went behind another one.
+        r.renumber(&[(0, 1)].into());
+        assert_eq!((r.areas[0].page, r.past.len()), (1, 1));
+        r.forget();
+        assert!(r.areas.is_empty() && r.past.is_empty());
     }
 }

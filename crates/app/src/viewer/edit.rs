@@ -94,17 +94,19 @@ impl Viewer {
     }
 
     pub(super) fn can_undo(&self) -> bool {
-        self.can_step(false) || !self.versions.undo.is_empty()
+        self.can_step(false) || self.can_step_marks(false) || !self.versions.undo.is_empty()
     }
 
     pub(super) fn can_redo(&self) -> bool {
-        self.can_step(true) || !self.versions.redo.is_empty()
+        self.can_step(true) || self.can_step_marks(true) || !self.versions.redo.is_empty()
     }
 
     /// What undoing takes back, and what redoing does again. Empty if there is nothing or it has no name.
     pub(super) fn steps(&self) -> [SharedString; 2] {
         [(&self.versions.undo, false), (&self.versions.redo, true)].map(|(steps, redo)| {
-            if self.can_step(redo) { if self.can_step_strokes(redo) { "draw".into() } else { "typing".into() } } else { steps.last().map(|s| s.1.clone()).unwrap_or_default() }
+            if self.can_step_marks(redo) {
+                "mark".into()
+            } else if self.can_step(redo) { if self.can_step_strokes(redo) { "draw".into() } else { "typing".into() } } else { steps.last().map(|s| s.1.clone()).unwrap_or_default() }
         })
     }
 
@@ -224,7 +226,7 @@ impl Viewer {
         if self.signing.is_some() {
             return self.undo_stroke(cx);
         }
-        if self.step_typing(false, cx) {
+        if self.step_typing(false, cx) || self.step_marks(false, cx) {
             return;
         }
         if self.leave_beside(cx) {
@@ -238,7 +240,7 @@ impl Viewer {
     }
 
     pub(super) fn redo(&mut self, cx: &mut Context<Self>) {
-        if self.signing.is_some() || self.step_typing(true, cx) {
+        if self.signing.is_some() || self.step_typing(true, cx) || self.step_marks(true, cx) {
             return;
         }
         self.finish_markup(cx);
