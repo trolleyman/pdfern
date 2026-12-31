@@ -302,6 +302,35 @@ def main():
         check("a click at the top while cropping", d.app.poll(), None)
         d.stop_app()
 
+        # Two files with changes, when the app ends without a warning. Both open again.
+        shutil.copy(ORIGINAL, PAPER)
+        OTHER = shutil.copy(FORM, os.environ["PDFROND_TEST_HOME"] + "/other.pdf")
+        d.start(APP, PAPER)
+        time.sleep(1.5)
+        d.move(*at(600, 500))
+        time.sleep(1)
+        d.key("ctrl-]")
+        subprocess.run([APP, OTHER], env=d.env, stdout=d.log, stderr=d.log, timeout=10)
+        time.sleep(1.5)
+        d.key("ctrl-]")
+        time.sleep(6)
+        d.app.kill()
+        d.app.wait()
+        time.sleep(1)
+        d.start(APP)
+        time.sleep(1)
+        d.key("enter")
+        time.sleep(2.5)
+        titles = {d.window()["title"]}
+        d.key("ctrl-tab")
+        time.sleep(0.5)
+        titles.add(d.window()["title"])
+        check("both files open after a crash", sorted(name in " ".join(titles) for name in ["tracemonkey", "other"]), [True, True])
+        if shots:
+            d.shot(f"{shots}/after-a-crash.png")
+        d.app.kill()
+        d.app.wait()
+
         # The title goes into the gap above the abstract.
         shutil.copy(ORIGINAL, PAPER)
         d.start(APP, PAPER)

@@ -478,6 +478,8 @@ pub struct Viewer {
     generation: u64,
     /// The number of the last file chosen to open.
     opening: u64,
+    /// Whether that is still on its way, so that this tab is not free for another file.
+    is_opening: bool,
     sidebar: bool,
     /// The same where it goes over the pages. It never starts like that, as it would cover them.
     sidebar_over: bool,
@@ -673,6 +675,7 @@ impl Viewer {
             clock: 0,
             generation: 0,
             opening: 0,
+            is_opening: false,
             sidebar: Settings::of(cx).sidebar == Sidebar::Shown,
             sidebar_over: false,
             attached: attachments::Attached::new(window, cx),
@@ -854,6 +857,7 @@ impl Viewer {
 
     fn try_open(&mut self, mut opening: edit::Opening, key: Key, window: &mut Window, cx: &mut Context<Self>) {
         self.opening += 1;
+        self.is_opening = true;
         let number = self.opening;
         let data = std::mem::take(&mut opening.file.data);
         let origin = crate::open::Origin::of(&opening.file);
@@ -877,6 +881,7 @@ impl Viewer {
                 // Another file was chosen since.
                 _ if this.opening != number => {}
                 Ok((document, bookmarks, picture, signed)) => {
+                    this.is_opening = false;
                     this.password = None;
                     this.finish_markup(cx);
                     let same = match (&this.document, &opening.instead_of) {
@@ -889,6 +894,7 @@ impl Viewer {
                 }
                 Err(e) => match key.missing(&e) {
                     Some((asks, wrong)) => {
+                        this.is_opening = false;
                         opening.file.data = data;
                         this.password = Some(Password { file: Some(opening), adding: None, begins: false, asks, wrong });
                         this.password_field.update(cx, |f, cx| {
@@ -897,7 +903,10 @@ impl Viewer {
                         });
                         cx.notify();
                     }
-                    None => this.say(format!("Could not open {}: {}", opening.file.name, e.0), cx),
+                    None => {
+                        this.is_opening = false;
+                        this.say(format!("Could not open {}: {}", opening.file.name, e.0), cx)
+                    }
                 },
             });
         })

@@ -50,7 +50,7 @@ impl Viewer {
 
     /// Whether a file can be opened here without giving something up.
     pub fn is_empty(&self) -> bool {
-        self.document.is_none() && self.password.is_none()
+        self.document.is_none() && self.password.is_none() && !self.is_opening
     }
 
     pub fn has_changes(&self, cx: &App) -> bool {
