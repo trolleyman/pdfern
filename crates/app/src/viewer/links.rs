@@ -340,8 +340,9 @@ impl Viewer {
         let (page, x, y) = self.point_on_page(self.mouse);
         let under = self.links.get(&page).and_then(|links| links.iter().rev().find(|l| holds(l.rect, (x, y))));
         let text = match under.map(|l| &l.target) {
-            Some(Target::Address(address)) => address.clone(),
-            Some(Target::Page(page, _)) => format!("Page {}", page + 1),
+            // A click does not go there.
+            Some(Target::Address(address)) => format!("Edit {address}"),
+            Some(Target::Page(page, _)) => format!("Edit link to page {}", page + 1),
             None => "Drag over text or an area to add a link, or click one to change it".into(),
         };
         let text = div().px_2().py(px(3.0)).truncate().when(under.is_none(), |d| d.text_color(t.faint)).child(text);
