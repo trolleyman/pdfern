@@ -1037,7 +1037,8 @@ impl Element for TextElement {
             cx,
         );
         // What was selected to be copied is not of interest later.
-        let hidden = self.input.read(cx).read_only && !focus_handle.is_focused(window);
+        // The one that was left keeps its selection for when it is used again, but only shows it then.
+        let hidden = !focus_handle.is_focused(window);
         for quad in prepaint.selection.drain(..).filter(|_| !hidden) {
             window.paint_quad(quad)
         }

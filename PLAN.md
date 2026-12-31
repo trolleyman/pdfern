@@ -51,7 +51,7 @@ The numbers are only names for them. 12 and 13 come first, as updates need an in
 - [x] **44. An icon of its own for "Reopen closed tab"**, not the folder.
 - [x] **45. Undo takes back the last area marked for redacting** while its tool is in use, before anything in the document, and redo marks it again.
 - [x] **46. The Links tool says "Edit" before where a link goes**, as a click there edits it and does not follow it.
-- [ ] **47. Only the field in use shows a selection.** With Tab in the details of a document, all of the fields before kept theirs.
+- [x] **47. Only the field in use shows a selection.** With Tab in the details of a document, all of the fields before kept theirs.
 - [ ] **48. The frame of a picture that was dragged off the page and back** is as large as the picture again, not only as the part that was in view.
 - [ ] **49. Several bookmarks can be selected**, with Ctrl and Shift as for pages.
 - [ ] **50. Delete removes the bookmarks that are selected.**
