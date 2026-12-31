@@ -17,6 +17,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 APP = os.path.join(os.environ.get("CARGO_TARGET_DIR", ROOT + "/target"), "release/pdfrond")
 ORIGINAL = ROOT + "/corpus/pdfjs/tracemonkey.pdf"
 FORM = ROOT + "/corpus/pdfjs/annotation-text-widget.pdf"
+MARKED = ROOT + "/corpus/pdfjs/outlines_for_editor.pdf"
 SIDE = 264  # How wide the sidebar is.
 TABS = 38  # The height of the bar with the tabs, which moves the window.
 
@@ -24,6 +25,12 @@ TABS = 38  # The height of the bar with the tabs, which moves the window.
 def page_text(path, page, length=200):
     """The start of a page as Poppler reads it."""
     return subprocess.run(["pdftotext", "-f", str(page), "-l", str(page), path, "-"], capture_output=True, text=True).stdout[:length]
+
+
+def bookmarks(path):
+    """The titles of the bookmarks as Poppler reads them."""
+    text = subprocess.run(["pdftohtml", "-xml", "-i", "-stdout", path], capture_output=True, text=True).stdout
+    return re.findall(r"<item[^>]*>(.*?)</item>", text)
 
 
 def main():
@@ -396,6 +403,33 @@ def main():
         d.start(APP, notes)
         time.sleep(1.5)
         check("open a Markdown file", d.window()["title"], lambda t: "notes.md" in t)
+        d.stop_app()
+
+        # Two bookmarks, the second with Ctrl. While one is renamed, the key is for its title.
+        shutil.copy(MARKED, PAPER)
+        d.start(APP, PAPER)
+        time.sleep(1.5)
+        d.move(*at(600, 500))
+        time.sleep(1)
+        d.click(*at(97, 66))
+        d.click(*at(150, 95))
+        d.remote("NotifyKeyboardKeysym", "ub", 0xFFE3, True)
+        d.click(*at(150, 95 + 28))
+        d.remote("NotifyKeyboardKeysym", "ub", 0xFFE3, False)
+        d.key("delete")
+        d.key("ctrl-s")
+        time.sleep(1)
+        before, after = bookmarks(MARKED), bookmarks(PAPER)
+        check("delete several bookmarks", ([t for t in before if t not in after], len(before) - len(after)), (before[:2], 2))
+        d.key("ctrl-z")
+        time.sleep(0.5)
+        d.click(*at(150, 95), 2)
+        d.key("delete")
+        d.type("Start")
+        d.key("enter")
+        d.key("ctrl-s")
+        time.sleep(1)
+        check("rename a bookmark", bookmarks(PAPER), ["Start"] + before[1:])
         d.stop_app()
 
         # The first page goes behind the second, and then away.

@@ -3791,7 +3791,7 @@ impl Render for Viewer {
                 this.toggle_face(None, false, cx);
             }))
             .on_action(cx.listener(|this, _: &PastePicture, _, cx| this.paste(cx)))
-            .on_action(cx.listener(|this, _: &Remove, _, cx| this.remove_chosen(cx)))
+            .on_action(cx.listener(|this, _: &Remove, _, cx| if this.has_bookmarks_chosen() { this.delete_bookmarks(cx) } else { this.remove_chosen(cx) }))
             .on_action(cx.listener(|this, _: &RotateRight, _, cx| this.rotate(1, cx)))
             .on_action(cx.listener(|this, _: &RotateLeft, _, cx| this.rotate(-1, cx)))
             .on_action(cx.listener(|this, _: &Confirm, window, cx| {

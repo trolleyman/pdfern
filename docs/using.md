@@ -48,7 +48,7 @@ Pages are changed in the sidebar. Drag them to another place, choose several wit
 A PDF or picture that is dropped there is added. Pages can also be dragged onto the tab of another file, or out of the window.
 
 Bookmarks have a list of their own in the sidebar. A click goes to where one leads, and two clicks rename it. Several can be selected with Ctrl or Shift,
-to delete them together with the right mouse button.
+to delete them together with Delete or the right mouse button.
 
 ### Headers and footers
 

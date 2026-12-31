@@ -256,7 +256,14 @@ impl Viewer {
         let ids = outermost(&self.bookmarks, &chosen);
         let Some(document) = self.document.clone().filter(|_| !ids.is_empty()) else { return };
         let what = if chosen.len() == 1 { "delete bookmark" } else { "delete bookmarks" };
+        let (first, count) = (self.bookmark_at(ids[0]).unwrap_or(0), self.bookmarks.len());
         self.change_bookmarks(document.remove_bookmarks(&ids), what, cx);
+        if self.bookmarks.len() < count {
+            // The next one is chosen, so that several can be deleted one by one.
+            let shown = self.shown_bookmarks();
+            let next = shown.iter().find(|i| **i >= first).or(shown.last()).map(|i| self.bookmarks[*i].id);
+            self.marking.choose(next);
+        }
     }
 
     /// Chooses every one that shows, if the last press was on one.

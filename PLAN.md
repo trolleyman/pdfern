@@ -54,7 +54,7 @@ The numbers are only names for them. 12 and 13 come first, as updates need an in
 - [x] **47. Only the field in use shows a selection.** With Tab in the details of a document, all of the fields before kept theirs.
 - [x] **48. The frame of a picture that was dragged off the page and back** is as large as the picture again, not only as the part that was in view.
 - [x] **49. Several bookmarks can be selected**, with Ctrl and Shift as for pages.
-- [ ] **50. Delete removes the bookmarks that are selected.**
+- [x] **50. Delete removes the bookmarks that are selected.**
 - [x] **51. "Copy path" above "Show in folder" in the File menu**, both apart from what saves.
 
 ## Signing and package managers
