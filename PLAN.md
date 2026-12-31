@@ -10,8 +10,8 @@ written but nobody has used it, and the crash on a Mac with a Touch Bar.
 
 ## From feedback
 
-The numbers are only names for them. In this order: the quick ones (1 to 5 and 12 to 14), the text box (6), the eraser and selecting (7 and 15),
-the shared menu (8), the options at the side (9), then cursors and updates (10 and 11).
+The numbers are only names for them. What is left, in this order: 18, 16 and 23, 19 and 20, 17, 22, then 12 and 13 on Windows, 15, 7, 21, 9, 8, 10
+and 11. A release fits after 12 and 13.
 
 - [x] **1. Opacity of a fill.** The picker shows it, but `set_color` drops it. A shape has only one opacity now, so the fill needs one of its own, which
   is kept in the file and read back. That of the outline stays separate.
@@ -49,6 +49,21 @@ the shared menu (8), the options at the side (9), then cursors and updates (10 a
 - [ ] **15. Two tools to select rather than three.** "Select" is for text and what was added, and dragging from an empty place makes a rectangle. With
   Ctrl it does so over text too. "Move" becomes "Select page content", which also takes what is part of the page, by a click or with a
   rectangle. "Rectangle select" and "Include page content" go.
+- [ ] **16. Show in folder**, in the File menu and the menu of a tab: "Show in Explorer" on Windows, "Show in Finder" on macOS and "Show in folder" on
+  Linux. The menu of a tab also gets "Copy path". Both are off for what is not saved yet, and not in the web version.
+- [ ] **17. Colours and options of tools are remembered** by the program, for all documents and after a restart: colour, opacity, thickness, font and the
+  custom colour of each tool. The pen and text boxes start blue. Changing the colour of something on the page leaves that of the tool alone.
+- [ ] **18. Highlighted words disappear while a text box is chosen.** What was added after the box is drawn once more on top of the page, where a highlight
+  has nothing to tint and covers its words. Only what overlaps the box should be drawn again, and never highlights. Marks on a box that is
+  emptied while typing seem to vanish as well.
+- [ ] **19. The highlighter only marks text.** Between lines or just beside text it takes the nearest, rather than starting a stroke. Drawing freely is
+  "Freehand" in its bar, off at first, and always on for pages without text.
+- [ ] **20. Double click and drag marks whole words.** It is written, for selecting too, but only works right on a line. To be tested with 19.
+- [ ] **21. "Add text" as well as "Text box".** With "Edit text", a click on an empty place starts typing there.
+- [ ] **22. Scrolling with the wheel button.** After a click, the pages scroll the faster the further the mouse is from there, until another click or Esc.
+  Holding the button works too. Our own on all systems, with a setting that is only on by default on Windows.
+- [ ] **23. The sidebar chooses its columns** by its width, about 150 pixels for each page, which still grow to fill it. The slider, its setting, and
+  Ctrl with the wheel go. It can be up to about 900 wide, and at most half of the window.
 
 ## Signing and package managers
 
