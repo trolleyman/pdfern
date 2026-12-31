@@ -254,7 +254,7 @@ impl Viewer {
 
     /// The size of the text and how far it is from the edges, or the usual while something else is entered.
     fn line_measures(&self, cx: &App) -> (f32, f32) {
-        let Some(panel) = &self.beside else { return (10.0, 12.7 * MM) };
+        let Some(panel) = self.beside.as_ref().filter(|_| self.lines_now().is_some()) else { return (10.0, 12.7 * MM) };
         let size = read_number(&panel.text(SIZE, cx), "pt", 1.0..=200.0).unwrap_or(10.0);
         (size, read_number(&panel.text(MARGIN, cx), "mm", 0.0..=500.0).map_or(12.7 * MM, |m| m * MM))
     }
@@ -309,6 +309,10 @@ impl Viewer {
 
     /// A press on the pages while headers and footers are edited.
     pub(super) fn lines_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // The other panels have fields of their own.
+        if self.lines_now().is_none() {
+            return;
+        }
         let (page, x, y) = self.point_on_page(e.position);
         if let Some(at) = self.extra_at(page, (x, y)) {
             if let Some(lines) = self.lines_mut() {

@@ -40,13 +40,15 @@ The numbers are only names for them. 12 and 13 come first, as updates need an in
 - [x] **35. Links have a slight fill** while their tool is in use, and the one under the mouse a stronger one with a thicker line.
 - [x] **36. Redacting takes only what is below the area** from drawings and text boxes, as it does from the page. The rest of a stroke and the other words
   stay, and what was covered is really gone from the file.
-- [ ] **37. Crash while cropping**: `beside.rs` asked for a page that was not there any more.
+- [x] **37. Crash while cropping** at a click near the top or bottom of a page. What is for headers there looked for its fields in the panel for cropping.
 - [ ] **38. After a crash, all files with unsaved changes open again**, not only the first one.
 - [ ] **39. "Reopen closed tab" as in Chrome**: off when there is nothing to reopen, and after a whole window was closed it brings back all of its tabs.
 - [ ] **40. "Add or edit text" is just "Edit text"** again. It still adds text on empty places.
 - [ ] **41. Headers and footers like a normal tool**, in the `...` menu, rather than something of its own: any colour, the font size with - and +, the
   number and date themselves shown instead of what stands for them, and each part aligned while typing as it will be.
 - [ ] **42. The watermark as a normal tool too**, in the `...` menu, with the same options.
+- [ ] **43. "Open recent" in the File menu**, after "Open...", with the files that the start page lists. The menu bar of macOS has it already.
+- [ ] **44. An icon of its own for "Reopen closed tab"**, not the folder.
 
 ## Signing and package managers
 

@@ -287,6 +287,21 @@ def main():
         check("add text to a page", ("newer" in page_text(PAPER, 1, 10 ** 6), b"/FreeText" in open(PAPER, "rb").read()[len(original):]), (True, False))
         d.stop_app()
 
+        # A click at the top of a page while cropping, where headers are typed otherwise.
+        shutil.copy(ORIGINAL, PAPER)
+        d.start(APP, PAPER)
+        time.sleep(1.5)
+        d.move(*at(600, 500))
+        time.sleep(1)
+        # Alt, down to Tools, and in there to "Crop pages...".
+        for key in ["alt"] + ["down"] * 6 + ["enter"] + ["down"] * 10 + ["enter"]:
+            d.key(key)
+        time.sleep(0.5)
+        d.click(*at(600, 75))
+        d.click(*at(700, 75))
+        check("a click at the top while cropping", d.app.poll(), None)
+        d.stop_app()
+
         # The title goes into the gap above the abstract.
         shutil.copy(ORIGINAL, PAPER)
         d.start(APP, PAPER)
