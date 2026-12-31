@@ -29,7 +29,7 @@ They are at the bottom of the pages, or at one side, which is a setting. F6 hide
 | Shape | Boxes, ovals, triangles, lines and arrows. With Shift, sides are equal and lines are straight. |
 | Image, signature, stamp | Choose one, and click where it should go. Signatures and stamps are kept for the next time, and the last images are listed as long as their files are there. The `+` opens or makes a new one. Signatures and stamps can be dragged into another order, and the last one is chosen again the next time. The tool for stamps stays in use, for several of them. |
 | Form field | Add and change the fields of a form. Without this tool, forms are filled in. |
-| Header and footer, links, redact, sign with a certificate | Behind "..." |
+| Header and footer, watermark, links, redact, sign with a certificate | Behind "..." |
 
 Each tool has its own colour, thickness and so on, which all documents share and which stay after a restart. Changing something that was only chosen, without its tool, leaves those alone. The last colour in the row can be any: pick it, type it as `#1f5fbf` or `31, 95, 191`, or take it from the page.
 
@@ -59,6 +59,11 @@ number to start at. Escape or a click on the rest of the page finishes it.
 
 Images go there too, and so does anything else that was added to a page: choose it and use "Repeat on all pages...". A header or footer of another program
 can be changed in the same way. Only the pages that say the same get the change.
+
+### Watermarks
+
+"Watermark" behind "..." or in the menu puts a text or an image across the pages. Its bar has the colour, size, angle and opacity, whether it is in front
+of the page or behind it, and behind the gear the pages it is for. The pages show it while it changes, and Escape or a click on the page finishes it.
 
 ## Keys
 

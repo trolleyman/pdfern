@@ -1,9 +1,6 @@
-//! The panels beside the pages for watermarks and cropping. Unlike others they do not cover the pages, which
-//! show what will come of it. Until it is applied, the version before is kept as for any change that is still going on.
-use super::color::{from_number, number};
-use super::markup::{STRONG, color};
+//! The panel beside the pages for cropping. Unlike others it does not cover the pages, which show what will come of it.
+//! Until it is applied, the version before is kept as for any change that is still going on.
 use super::*;
-use pdfrond::Rgb;
 
 const WIDTH: f32 = 336.0;
 /// Points in a millimetre.
@@ -11,22 +8,14 @@ pub(super) const MM: f32 = 72.0 / 25.4;
 
 /// The panel while it is open.
 pub(super) struct Beside {
-    pub(super) form: Form,
+    pub(super) crop: crop::Crop,
     /// In the order of the Tab key. The last is for the pages.
     pub(super) fields: Vec<Entity<Field>>,
     pub(super) which: Which,
     /// The current page when it was opened.
     pub(super) page: usize,
-    pub(super) color: Rgb,
-    /// The pages that show it already.
-    shown: HashSet<usize>,
     pub(super) problem: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
-}
-
-pub(super) enum Form {
-    Mark(running::Mark),
-    Crop(crop::Crop),
 }
 
 /// Which pages it is for.
@@ -108,9 +97,8 @@ pub(super) fn labelled(name: &'static str, t: Theme) -> Div {
 impl Viewer {
     pub(super) fn open_beside(
         &mut self,
-        form: Form,
+        crop: crop::Crop,
         texts: Vec<(&'static str, String)>,
-        focus: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -130,11 +118,10 @@ impl Viewer {
         let fields: Vec<Entity<Field>> = texts.into_iter().map(make).collect();
         let subscriptions = fields.iter().map(|f| cx.subscribe_in(f, window, Self::beside_event)).collect();
         if !self.is_small() {
-            fields[focus].update(cx, |f, cx| f.take_focus(window, cx));
+            fields[0].update(cx, |f, cx| f.take_focus(window, cx));
         }
         let page = self.current_page();
-        let (which, color) = (Which::All, STRONG[0]);
-        self.beside = Some(Beside { form, fields, which, page, color, shown: HashSet::new(), problem: None, _subscriptions: subscriptions });
+        self.beside = Some(Beside { crop, fields, which: Which::All, page, problem: None, _subscriptions: subscriptions });
         cx.notify();
     }
 
@@ -160,15 +147,7 @@ impl Viewer {
     fn beside_event(&mut self, from: &Entity<Field>, event: &FieldEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(panel) = &mut self.beside else { return };
         match event {
-            FieldEvent::Changed => {
-                if let Form::Mark(_) = panel.form
-                    && Some(from) == panel.fields.iter().rev().nth(1)
-                    && let Some(new) = from_number(from.read(cx).text())
-                {
-                    panel.color = new;
-                }
-                self.beside_changed(cx);
-            }
+            FieldEvent::Changed => self.beside_changed(cx),
             FieldEvent::Enter { .. } => self.apply_beside(window, cx),
             FieldEvent::Escape => {
                 self.close_beside(window, cx);
@@ -176,7 +155,7 @@ impl Viewer {
             FieldEvent::Tab { back } => {
                 let count = panel.fields.len();
                 let at = panel.fields.iter().position(|f| f == from).unwrap_or(0);
-                let is_hidden = |i: usize| i + 1 == count && panel.which != Which::Range || i == 0 && matches!(&panel.form, Form::Mark(m) if m.by_picture);
+                let is_hidden = |i: usize| i + 1 == count && panel.which != Which::Range;
                 let step = if *back { count - 1 } else { 1 };
                 let next = (1..=count).map(|n| (at + n * step) % count).find(|i| !is_hidden(*i)).unwrap_or(at);
                 panel.fields[next].clone().update(cx, |f, cx| f.take_focus(window, cx));
@@ -187,53 +166,19 @@ impl Viewer {
     /// Shows what was changed in the panel.
     pub(super) fn beside_changed(&mut self, cx: &mut Context<Self>) {
         let Some(panel) = &mut self.beside else { return };
-        panel.shown.clear();
         panel.problem = None;
-        if let Form::Crop(_) = panel.form {
-            self.read_margins(cx);
-        }
-        self.show_beside(cx);
+        self.read_margins(cx);
         cx.notify();
     }
 
-    /// Shows it on the pages in view. Others get it when they come into view, as there can be many.
-    pub(super) fn show_beside(&mut self, cx: &mut Context<Self>) {
-        let visible = self.visible();
-        let Some(panel) = &mut self.beside else { return };
-        if let Form::Crop(_) = panel.form {
-            return;
-        }
-        let pages: Vec<usize> = visible.filter(|p| !panel.shown.contains(p)).collect();
-        if pages.is_empty() {
-            return;
-        }
-        let anew = panel.shown.is_empty();
-        panel.shown.extend(&pages);
-        let Some(document) = (if anew { self.base() } else { self.document.clone() }) else { return };
-        match self.with_running(&document, Some(&pages), cx) {
-            Ok(new) => self.preview(new, "", cx),
-            Err(problem) => {
-                if let Some(panel) = &mut self.beside {
-                    panel.problem = Some(problem);
-                }
-            }
-        }
-    }
-
     pub(super) fn apply_beside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(panel), Some(document)) = (&self.beside, self.base()) else { return };
-        let is_crop = matches!(panel.form, Form::Crop(_));
-        let new = if is_crop { self.with_crop(&document, cx) } else { self.with_running(&document, None, cx) };
-        match new {
+        let Some(document) = self.base().filter(|_| self.beside.is_some()) else { return };
+        match self.with_crop(&document, cx) {
             Ok(new) => {
-                let what = match panel.form {
-                    Form::Mark(_) => "watermark",
-                    Form::Crop(_) => "crop pages",
-                };
                 let differs = (0..new.page_count()).any(|p| !new.same_page(&document, p));
                 self.beside = None;
                 self.cursor = None;
-                if differs { self.edit(new, what, cx) } else { self.abandon(cx) }
+                if differs { self.edit(new, "crop pages", cx) } else { self.abandon(cx) }
                 self.focus.focus(window, cx);
                 cx.notify();
             }
@@ -246,33 +191,7 @@ impl Viewer {
         }
     }
 
-    // Parts of the panels
-
-    /// The colours, and a field for any other.
-    pub(super) fn color_row(&self, t: Theme, cx: &mut Context<Self>) -> Div {
-        let Some(panel) = &self.beside else { return div() };
-        let at = panel.fields.len() - 2;
-        let one = |(i, c): (usize, Rgb)| {
-            div()
-                .id(("beside-color", i))
-                .size(px(18.0))
-                .flex_none()
-                .rounded_full()
-                .border_2()
-                .border_color(if c == panel.color { t.accent } else { gpui::transparent_black() })
-                .p(px(2.0))
-                .child(div().size_full().rounded_full().bg(color(c)).when(c == [255; 3], |d| d.border_1().border_color(t.line)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(panel) = &mut this.beside {
-                        panel.color = c;
-                        panel.set(at, number(c), cx);
-                    }
-                    this.beside_changed(cx);
-                }))
-        };
-        let all = div().flex().flex_1().justify_between().children(STRONG.into_iter().enumerate().map(one));
-        div().flex().items_center().gap_2().child(all).child(boxed(&panel.fields[at], t).w(px(84.0)).flex_none())
-    }
+    // Parts of the panel
 
     pub(super) fn pages_row(&self, t: Theme, cx: &mut Context<Self>) -> Div {
         let Some(panel) = &self.beside else { return div() };
@@ -295,16 +214,13 @@ impl Viewer {
     }
 
     /// All of the panel, from its title to its buttons.
-    fn beside_frame(&self, title: &'static str, rows: Vec<AnyElement>, can_remove: bool, t: Theme, cx: &mut Context<Self>) -> Div {
+    fn beside_frame(&self, title: &'static str, rows: Vec<AnyElement>, t: Theme, cx: &mut Context<Self>) -> Div {
         let problem = self.beside.as_ref().and_then(|p| p.problem.clone());
         let can = problem.is_none();
         let buttons = div()
             .pt_1()
             .flex()
             .gap_2()
-            .when(can_remove, |d| {
-                d.child(text_button("beside-remove", "Remove", false, t).on_click(cx.listener(|this, _, window, cx| this.remove_running(window, cx))))
-            })
             .child(div().flex_1())
             .child(text_button("beside-cancel", "Cancel", false, t).on_click(cx.listener(|this, _, window, cx| {
                 this.close_beside(window, cx);
@@ -338,11 +254,9 @@ impl Viewer {
     }
 
     pub(super) fn draw_beside(&self, t: Theme, cx: &mut Context<Self>) -> Option<Div> {
-        let (title, rows, can_remove) = match &self.beside.as_ref()?.form {
-            Form::Mark(mark) => ("Watermark", self.mark_rows(t, cx), mark.has_old),
-            Form::Crop(_) => ("Crop pages", self.crop_rows(t, cx), false),
-        };
-        Some(self.beside_frame(title, rows, can_remove, t, cx))
+        self.beside.as_ref()?;
+        let rows = self.crop_rows(t, cx);
+        Some(self.beside_frame("Crop pages", rows, t, cx))
     }
 }
 

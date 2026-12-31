@@ -46,7 +46,7 @@ The numbers are only names for them. 12 and 13 come first, as updates need an in
 - [x] **40. The tool is called "Edit text"** again. It still adds text on empty places.
 - [x] **41. Headers and footers like a normal tool**, in the `...` menu, rather than something of its own: any colour, the font size with - and +, the
   number and date themselves shown instead of what stands for them, and each part aligned while typing as it will be.
-- [ ] **42. The watermark as a normal tool too**, in the `...` menu, with the same options.
+- [x] **42. The watermark as a normal tool too**, in the `...` menu, with the same options.
 - [x] **43. "Open recent" in the File menu**, after "Open...", with the files that the start page lists. The menu bar of macOS has it already.
 - [x] **44. An icon of its own for "Reopen closed tab"**, not the folder.
 - [x] **45. Undo takes back the last area marked for redacting** while its tool is in use, before anything in the document, and redo marks it again.

@@ -1,5 +1,5 @@
 //! Cropping pages: a frame on the page whose edges can be dragged, and a panel with the margins.
-use super::beside::{Form, MM, Which, read_number, short, written_pages};
+use super::beside::{MM, Which, read_number, short, written_pages};
 use super::*;
 use pdfrond::Margins;
 
@@ -71,7 +71,7 @@ impl Viewer {
         let margins = document.margins(page);
         let mut fields: Vec<(&'static str, String)> = margins.iter().map(|m| ("0", short(m / MM))).collect();
         fields.push(("1-3, 5", written_pages(&pages)));
-        self.open_beside(Form::Crop(Crop { margins, held: None, work: None }), fields, 0, window, cx);
+        self.open_beside(Crop { margins, held: None, work: None }, fields, window, cx);
         if let Some(panel) = &mut self.beside {
             panel.which = if pages.len() > 1 { Which::Range } else { Which::Current };
             panel.page = page;
@@ -91,12 +91,11 @@ impl Viewer {
 
     pub(super) fn with_crop(&self, document: &Document, cx: &App) -> Result<Document, SharedString> {
         let Some(panel) = &self.beside else { return Err(SharedString::default()) };
-        let Form::Crop(crop) = &panel.form else { return Err(SharedString::default()) };
         if self.typed_margins(cx).is_none() {
             return Err("Enter margins in millimetres.".into());
         }
         let pages = panel.pages(document.page_count(), cx)?;
-        document.crop_pages(&pages, crop.margins).map_err(|e| format!("Could not crop the pages: {}.", e.0).into())
+        document.crop_pages(&pages, panel.crop.margins).map_err(|e| format!("Could not crop the pages: {}.", e.0).into())
     }
 
     fn typed_margins(&self, cx: &App) -> Option<Margins> {
@@ -111,7 +110,7 @@ impl Viewer {
         let count = self.sizes.len();
         let Some(panel) = &mut self.beside else { return };
         let pages = panel.pages(count, cx);
-        let Form::Crop(crop) = &mut panel.form else { return };
+        let crop = &mut panel.crop;
         match typed {
             // Only what was typed, as the fields are less exact than the frame.
             Some(typed) => {
@@ -128,9 +127,7 @@ impl Viewer {
 
     fn set_margins(&mut self, margins: Margins, cx: &mut Context<Self>) {
         let Some(panel) = &mut self.beside else { return };
-        if let Form::Crop(crop) = &mut panel.form {
-            crop.margins = margins;
-        }
+        panel.crop.margins = margins;
         margins.iter().enumerate().for_each(|(i, m)| panel.set(i, short(m / MM), cx));
         self.beside_changed(cx);
     }
@@ -138,9 +135,8 @@ impl Viewer {
     /// The frame on a page, or none if it is not one of those to crop.
     fn frame_on(&self, page: usize, cx: &App) -> Option<Margins> {
         let panel = self.beside.as_ref()?;
-        let Form::Crop(crop) = &panel.form else { return None };
         let is_in = panel.pages(self.sizes.len(), cx).is_ok_and(|all| all.binary_search(&page).is_ok());
-        is_in.then_some(crop.margins)
+        is_in.then_some(panel.crop.margins)
     }
 
     fn crop_hit(&self, cx: &App) -> Option<Hit> {
@@ -152,14 +148,11 @@ impl Viewer {
         cursor(self.crop_hit(cx))
     }
 
-    /// A press on the pages while a panel is beside them.
+    /// A press on the pages while the panel is beside them.
     pub(super) fn beside_down(&mut self, cx: &mut Context<Self>) {
         let (page, x, y) = self.point_on_page(self.mouse);
         let was = self.base().map(|b| b.margins(page));
         let Some(panel) = &mut self.beside else { return };
-        if !matches!(panel.form, Form::Crop(_)) {
-            return;
-        }
         // Another page can be cropped instead with a press on it.
         if panel.which == Which::Current && panel.page != page {
             panel.page = page;
@@ -167,7 +160,7 @@ impl Viewer {
         }
         let hit = self.crop_hit(cx);
         if let Some(hit) = hit
-            && let Some(Form::Crop(crop)) = self.beside.as_mut().map(|p| &mut p.form)
+            && let Some(crop) = self.beside.as_mut().map(|p| &mut p.crop)
         {
             crop.held = Some((hit, (x, y), crop.margins));
             self.drag = Some(Drag::Crop(page));
@@ -178,7 +171,7 @@ impl Viewer {
         let (left, top) = self.place(page);
         let at = self.local(self.mouse);
         let (x, y) = ((at.0 - left) / self.zoom, (at.1 - top) / self.zoom);
-        let Some(Form::Crop(crop)) = self.beside.as_ref().map(|p| &p.form) else { return };
+        let Some(crop) = self.beside.as_ref().map(|p| &p.crop) else { return };
         let (Some((hit, from, start)), Some(size)) = (crop.held, self.sizes.get(page).copied()) else { return };
         self.set_margins(dragged(hit, start, size, (x - from.0, y - from.1)), cx);
     }
@@ -188,8 +181,7 @@ impl Viewer {
         let Some(document) = self.document.clone() else { return };
         let Some(panel) = &mut self.beside else { return };
         let Ok(pages) = panel.pages(document.page_count(), cx) else { return };
-        let Form::Crop(crop) = &mut panel.form else { return };
-        crop.work = Some(cx.spawn(async move |this, cx| {
+        panel.crop.work = Some(cx.spawn(async move |this, cx| {
             let mut least: Option<Margins> = None;
             for page in pages {
                 let document = document.clone();
@@ -204,9 +196,7 @@ impl Viewer {
             }
             let _ = this.update(cx, |this, cx| {
                 let Some(panel) = &mut this.beside else { return };
-                if let Form::Crop(crop) = &mut panel.form {
-                    crop.work = None;
-                }
+                panel.crop.work = None;
                 match least {
                     Some(margins) => this.set_margins(margins, cx),
                     None => this.say("There is no content on these pages.", cx),
@@ -218,8 +208,7 @@ impl Viewer {
     }
 
     pub(super) fn draw_crop(&self, page: usize, t: Theme, cx: &App) -> Vec<AnyElement> {
-        let is_open = matches!(self.beside.as_ref().map(|p| &p.form), Some(Form::Crop(_)));
-        if !is_open {
+        if self.beside.is_none() {
             return vec![];
         }
         let own = self.frame_on(page, cx);
@@ -246,7 +235,7 @@ impl Viewer {
 
     pub(super) fn crop_rows(&self, t: Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(panel) = &self.beside else { return vec![] };
-        let Form::Crop(crop) = &panel.form else { return vec![] };
+        let crop = &panel.crop;
         let faint = |text: &'static str| div().text_color(t.faint).child(text);
         let field = |i: usize| {
             let name = faint(NAMES[i]).w(px(50.0)).flex_none();
@@ -260,7 +249,7 @@ impl Viewer {
         let find = text_button("crop-find", if searching { "Searching..." } else { "Remove white margins" }, false, t)
             .when(searching, |d| d.opacity(0.5))
             .on_click(cx.listener(|this, _, _, cx| {
-                if !matches!(this.beside.as_ref().map(|p| &p.form), Some(Form::Crop(Crop { work: Some(_), .. }))) {
+                if this.beside.as_ref().is_some_and(|p| p.crop.work.is_none()) {
                     this.find_margins(cx);
                 }
             }));

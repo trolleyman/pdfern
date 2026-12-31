@@ -44,6 +44,7 @@ mod spelling;
 mod steps;
 mod split;
 mod stamps;
+mod watermark;
 mod wheel_button;
 mod word;
 
@@ -460,7 +461,7 @@ pub struct Viewer {
     exporting: Option<images::Exporting>,
     /// The panel beside the pages.
     beside: Option<beside::Beside>,
-    /// The header and footer while they are changed.
+    /// The header and footer, or the watermark, while they are changed.
     repeated: Option<repeated::Repeated>,
     /// The fields that these had until a moment ago, one of which may still have the focus.
     left_fields: Vec<FocusHandle>,
@@ -3342,6 +3343,7 @@ impl Viewer {
             Some(_) if self.has_options_beside(cx) => 0.0,
             None => TOOLS.min(self.view.0),
             Some(_) if self.has_field_bar() => 620.0,
+            Some(markup::Tool::Watermark) => 720.0,
             Some(_) => TOOLS.min(self.view.0),
         };
         let room = (self.content.0 - self.sidebar_width() - bars) / 2.0 - 36.0;
@@ -3649,7 +3651,6 @@ impl Render for Viewer {
         self.share_options(cx);
         self.update_float(window);
         self.update_text(cx);
-        self.show_beside(cx);
         self.show_repeated(cx);
         self.follow_line(window, cx);
         // Not at every size on the way to another one.

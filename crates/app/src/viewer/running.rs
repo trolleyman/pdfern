@@ -1,12 +1,11 @@
-//! Typing headers and footers on the page itself, and what the bar of their tool has for that. The panel for watermarks is here too.
-use super::beside::{Form, MM, Which, labelled, read_number, short, written_pages};
-use super::color::number;
+//! Typing headers and footers on the page itself, and what the bar of their tool has for that.
+use super::beside::{MM, read_number, short};
 use super::markup::{Kept, Opens, Spot, read_picture};
-use super::repeated::entry;
+use super::repeated::{Form, entry};
 use super::steps::Did;
 use super::*;
 use crate::field::Placed;
-use pdfrond::{Extra, Facts, HeaderFooter, PLACEHOLDERS, Picture, Running, Show, Stamp, Watermark};
+use pdfrond::{Extra, Facts, HeaderFooter, PLACEHOLDERS, Picture, Running, Show};
 
 pub(super) struct Lines {
     /// How it was when the tool was chosen, and how it is now.
@@ -57,21 +56,8 @@ struct TypedPicture {
     zoom: f32,
 }
 
-pub(super) struct Mark {
-    pub(super) by_picture: bool,
-    /// The picture, if one was chosen or is there already.
-    picture: Option<Stamp>,
-    under: bool,
-    pub(super) has_old: bool,
-}
-
 /// Three at the top and three at the bottom.
 const SLOTS: usize = 6;
-// The fields of the watermark after its text.
-const PART: usize = 1;
-const ANGLE: usize = 2;
-const OPACITY: usize = 3;
-
 /// More pixels than this take too long to draw while typing.
 const LARGEST: f32 = 4.0e6;
 
@@ -79,11 +65,22 @@ const LARGEST: f32 = 4.0e6;
 const INSERTS: [(&str, &str, &str); 4] =
     [("Page number", "page-number", PLACEHOLDERS[0]), ("Page count", "page-count", PLACEHOLDERS[1]), ("Date", "date", PLACEHOLDERS[2]), ("File name", "file-name", PLACEHOLDERS[3])];
 const YES: [(bool, &str); 2] = [(true, "On"), (false, "Off")];
-const KINDS: [(bool, &str); 2] = [(false, "Text"), (true, "Image")];
-const PLACES: [(bool, &str); 2] = [(false, "In front of page"), (true, "Behind page")];
-const ANGLES: [(Option<i32>, &str); 4] = [(Some(0), "0\u{B0}"), (Some(45), "45\u{B0}"), (Some(-45), "-45\u{B0}"), (Some(90), "90\u{B0}")];
-
 impl Lines {
+    /// The picture of what is typed, to let go of it.
+    pub(super) fn into_image(self) -> Option<Arc<RenderImage>> {
+        self.typed?.image
+    }
+
+    /// The field that is typed in, if keys go to one.
+    pub(super) fn field(&self) -> Option<&Entity<Field>> {
+        self.chosen.is_none().then(|| &self.fields[self.last])
+    }
+
+    /// Where somebody types: the page, the text, and what is selected in it.
+    pub(super) fn place(&self, cx: &App) -> (usize, usize, Range<usize>) {
+        (self.page, self.last, self.fields[self.last].read(cx).selection())
+    }
+
     pub(super) fn state(&self, cx: &App) -> State {
         State { now: self.now.clone(), base: self.base.clone(), slot: self.last, selection: self.fields[self.last].read(cx).selection() }
     }
@@ -166,7 +163,7 @@ impl Viewer {
         });
         let (margin, start) = (entry("mm", short(now.margin / MM), cx), entry("1", now.start.to_string(), cx));
         let lines = Lines { was: now.clone(), now, fields, margin, start, last: slot, page, chosen: None, held: None, base: None, typed: None };
-        self.repeat(lines, window, cx);
+        self.repeat(Form::Lines(lines), markup::Tool::Lines, window, cx);
         self.show_slot(page, slot);
         if !self.is_small() {
             self.refocus(window, cx);
@@ -188,7 +185,7 @@ impl Viewer {
     }
 
     /// Runs something with what the date and so on are.
-    fn with_facts<R>(&self, then: impl FnOnce(Facts) -> R) -> R {
+    pub(super) fn with_facts<R>(&self, then: impl FnOnce(Facts) -> R) -> R {
         let (date, time) = comments::today();
         then(Facts { date: &date, file: &self.name, time: &time })
     }
@@ -210,124 +207,11 @@ impl Viewer {
         new.map_err(|e| format!("Could not change the pages: {}", e.0).into())
     }
 
-    /// Takes off what is there, also from other programs.
-    pub(super) fn remove_lines(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(document) = self.base().filter(|_| self.repeated.is_some()) else { return };
-        let new = self.with_facts(|facts| document.with_header_footer(None, facts, None));
-        self.drop_repeated(cx);
-        self.markup.list = None;
-        self.focus.focus(window, cx);
-        match new {
-            Ok(new) if document.has_running(Running::HeaderFooter) => self.edit(new, "remove header and footer", cx),
-            Ok(_) => self.abandon(cx),
-            Err(e) => {
-                self.abandon(cx);
-                self.say(format!("Could not change the pages: {}", e.0), cx);
-            }
-        }
-        self.scroll_by(0.0, 0.0);
-        cx.notify();
-    }
-
-    /// Before saving, which keeps what was typed: the page, the text and what is selected in it.
-    pub(super) fn pause_lines(&self, cx: &App) -> Option<(usize, usize, Range<usize>)> {
-        self.lines_now().map(|l| (l.page, l.last, l.fields[l.last].read(cx).selection()))
-    }
-
-    /// Goes on typing where that was.
-    pub(super) fn resume_lines(&mut self, paused: Option<(usize, usize, Range<usize>)>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((page, slot, selection)) = paused else { return };
+    /// Goes on typing where that was before saving.
+    pub(super) fn resume_lines(&mut self, page: usize, slot: usize, selection: Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
         self.open_lines(page, false, Some(slot), window, cx);
         if let Some(lines) = self.lines_now().filter(|l| l.now.texts[slot].len() >= selection.end) {
             lines.fields[slot].clone().update(cx, |f, cx| f.select(selection, cx));
-        }
-    }
-
-    pub(super) fn open_watermark(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.finish_markup(cx);
-        let Some(document) = self.document.clone() else { return };
-        let now = document.watermark().unwrap_or(Watermark {
-            stamp: Stamp::Text(String::new()),
-            size: 0.7,
-            angle: 45.0,
-            opacity: 0.25,
-            color: super::markup::STRONG[0],
-            under: false,
-            pages: None,
-        });
-        let (text, picture) = match now.stamp {
-            Stamp::Text(text) => (text, None),
-            picture => (String::new(), Some(picture)),
-        };
-        let fields = vec![
-            ("DRAFT", text),
-            ("%", short(now.size * 100.0)),
-            ("0", short(now.angle)),
-            ("%", short(now.opacity * 100.0)),
-            ("#1a1a1a", number(now.color)),
-            ("2-10", written_pages(now.pages.as_deref().unwrap_or_default())),
-        ];
-        let by_picture = picture.is_some();
-        let form = Form::Mark(Mark { by_picture, picture, under: now.under, has_old: document.has_running(Running::Watermark) });
-        self.open_beside(form, fields, by_picture as usize, window, cx);
-        if let Some(panel) = &mut self.beside {
-            panel.color = now.color;
-            panel.which = if now.pages.is_some() { Which::Range } else { Which::All };
-        }
-        self.beside_changed(cx);
-    }
-
-    /// A version with what the panel says, on all pages or just some of them.
-    pub(super) fn with_running(&self, document: &Document, only: Option<&[usize]>, cx: &App) -> Result<Document, SharedString> {
-        let Some(panel) = &self.beside else { return Err(SharedString::default()) };
-        let count = document.page_count();
-        let pages = match panel.which {
-            Which::All => None,
-            _ => Some(panel.pages(count, cx)?),
-        };
-        let read = |field: usize, unit: &str, range: std::ops::RangeInclusive<f32>, problem: &'static str| {
-            read_number(&panel.text(field, cx), unit, range).ok_or(SharedString::from(problem))
-        };
-        let (date, time) = comments::today();
-        let file = self.name.to_string();
-        let facts = Facts { date: &date, file: &file, time: &time };
-        let new = match &panel.form {
-            Form::Mark(mark) => {
-                let stamp = match &mark.picture {
-                    Some(picture) if mark.by_picture => picture.clone(),
-                    _ if mark.by_picture => Stamp::Text(String::new()),
-                    _ => Stamp::Text(panel.text(0, cx)),
-                };
-                let wanted = Watermark {
-                    stamp,
-                    size: read(PART, "%", 1.0..=500.0, "Enter a size from 1 to 500%.")? / 100.0,
-                    angle: read(ANGLE, "\u{B0}", -360.0..=360.0, "Enter an angle from -360 to 360.")?,
-                    opacity: read(OPACITY, "%", 1.0..=100.0, "Enter an opacity from 1 to 100%.")? / 100.0,
-                    color: panel.color,
-                    under: mark.under,
-                    pages,
-                };
-                document.with_watermark(Some(&wanted), facts, only)
-            }
-            Form::Crop(_) => return Err(SharedString::default()),
-        };
-        new.map_err(|e| format!("Could not change the pages: {}.", e.0).into())
-    }
-
-    /// Takes off what is there, also from other programs.
-    pub(super) fn remove_running(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(document) = self.base().filter(|_| self.beside.is_some()) else { return };
-        let (_, time) = comments::today();
-        let facts = Facts { date: "", file: "", time: &time };
-        let new = document.with_watermark(None, facts, None);
-        self.beside = None;
-        self.focus.focus(window, cx);
-        match new {
-            Ok(new) => self.edit(new, "remove watermark", cx),
-            Err(e) => {
-                self.abandon(cx);
-                self.say(format!("Could not change the pages: {}", e.0), cx);
-            }
         }
     }
 
@@ -341,45 +225,19 @@ impl Viewer {
         self.refocus(window, cx);
     }
 
-    // The options of the tool
-
-    pub(super) fn line_size(&self) -> f32 {
-        self.lines_now().map_or(self.markup.options.header, |l| l.now.size)
-    }
-
-    pub(super) fn use_line_size(&mut self, size: f32, cx: &mut Context<Self>) {
-        self.markup.options.header = size;
-        if let Some(lines) = self.lines_mut() {
-            lines.now.size = size;
-        }
-        self.repeated_changed(Did::Look { held: false }, cx);
-    }
-
-    pub(super) fn line_color(&self) -> Option<pdfrond::Rgb> {
-        self.lines_now().map(|l| l.now.color)
-    }
-
-    /// `held` while it is still being picked.
-    pub(super) fn use_line_color(&mut self, color: pdfrond::Rgb, held: bool, cx: &mut Context<Self>) {
-        if let Some(lines) = self.lines_mut().filter(|l| l.now.color != color) {
-            lines.now.color = color;
-            self.repeated_changed(Did::Look { held }, cx);
-        }
-    }
-
     // On the page
 
-    fn lines_now(&self) -> Option<&Lines> {
-        self.repeated.as_ref().map(|r| &r.lines)
+    pub(super) fn lines_now(&self) -> Option<&Lines> {
+        if let Form::Lines(lines) = &self.repeated.as_ref()?.form { Some(lines) } else { None }
     }
 
-    fn lines_mut(&mut self) -> Option<&mut Lines> {
-        self.repeated.as_mut().map(|r| &mut r.lines)
+    pub(super) fn lines_mut(&mut self) -> Option<&mut Lines> {
+        if let Form::Lines(lines) = &mut self.repeated.as_mut()?.form { Some(lines) } else { None }
     }
 
     /// The field that keys go to, unless something else is chosen.
-    pub(super) fn line_field(&self) -> Option<&Entity<Field>> {
-        self.lines_now().filter(|l| l.chosen.is_none()).map(|l| &l.fields[l.last])
+    fn line_field(&self) -> Option<&Entity<Field>> {
+        self.lines_now()?.field()
     }
 
     /// Where a text of the header or footer is typed on a page, if it is not longer than that.
@@ -431,8 +289,10 @@ impl Viewer {
         let Some(lines) = self.lines_mut() else { return };
         let moved = (lines.page, lines.last) != (page, slot);
         (lines.page, lines.last, lines.chosen) = (page, slot, None);
-        let end = lines.now.texts[slot].len();
-        lines.fields[slot].clone().update(cx, |f, cx| f.select(end..end, cx));
+        if moved {
+            let end = lines.now.texts[slot].len();
+            lines.fields[slot].clone().update(cx, |f, cx| f.select(end..end, cx));
+        }
         self.note_place(cx);
         self.refocus(window, cx);
         self.show_slot(page, slot);
@@ -512,6 +372,10 @@ impl Viewer {
     pub(super) fn lines_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let (page, x, y) = self.point_on_page(e.position);
         if let Some(at) = self.extra_at(page, (x, y)) {
+            if let Some(slot) = self.lines_now().filter(|l| l.page != page).map(|l| l.last) {
+                self.type_line(page, slot, window, cx);
+            }
+            self.focus.focus(window, cx);
             if let Some(lines) = self.lines_mut() {
                 lines.chosen = Some(at);
                 lines.held = Some(((x, y), lines.now.extras[at].clone()));
@@ -793,84 +657,6 @@ impl Viewer {
         ]
     }
 
-    fn choose_watermark(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let chosen = platform::choose(platform::Files::Pictures, window, cx);
-        cx.spawn(async move |this, cx| {
-            let chosen = match chosen.await {
-                Ok(Some(file)) => file,
-                Ok(None) => return,
-                Err(e) => return drop(this.update(cx, |this, cx| this.say(e, cx))),
-            };
-            let picture: Result<Picture, String> =
-                cx.background_executor().spawn(async move { read_picture(&chosen.data).ok_or(chosen.name) }).await;
-            let _ = this.update(cx, |this, cx| match (picture, this.beside.as_mut().map(|p| &mut p.form)) {
-                (Ok(picture), Some(Form::Mark(mark))) => {
-                    mark.picture = Some(Stamp::Picture(Arc::new(picture)));
-                    this.beside_changed(cx);
-                }
-                (Err(name), _) => this.say(format!("Can't read {name}"), cx),
-                _ => {}
-            });
-        })
-        .detach();
-    }
-
-    pub(super) fn mark_rows(&self, t: Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let Some(panel) = &self.beside else { return vec![] };
-        let Form::Mark(mark) = &panel.form else { return vec![] };
-        let this = cx.weak_entity();
-        let set = move |change: &dyn Fn(&mut Mark), cx: &mut App| {
-            let _ = this.update(cx, |this, cx| {
-                if let Some(Form::Mark(mark)) = this.beside.as_mut().map(|p| &mut p.form) {
-                    change(mark);
-                }
-                this.beside_changed(cx);
-            });
-        };
-        let kind = {
-            let set = set.clone();
-            options(&KINDS, mark.by_picture, t, move |by: bool, _: &mut Window, cx: &mut App| set(&|m| m.by_picture = by, cx))
-        };
-        let place = options(&PLACES, mark.under, t, move |under: bool, _: &mut Window, cx: &mut App| set(&|m| m.under = under, cx));
-        let source = if mark.by_picture {
-            let size = match &mark.picture {
-                Some(Stamp::Picture(p)) => format!("{} x {} pixels", p.width, p.height),
-                Some(Stamp::Kept(_, w, h)) => format!("{w} x {h} pixels"),
-                _ => String::new(),
-            };
-            let button = text_button("mark-picture", if mark.picture.is_some() { "Change image..." } else { "Choose image..." }, false, t);
-            let button = button.on_click(cx.listener(|this, _, window, cx| this.choose_watermark(window, cx)));
-            div().flex().items_center().gap_3().child(button).child(div().text_color(t.faint).child(size))
-        } else {
-            boxed(&panel.fields[0], t)
-        };
-        let this = cx.weak_entity();
-        let turn = move |angle: Option<i32>, _: &mut Window, cx: &mut App| {
-            let _ = this.update(cx, |this, cx| {
-                if let (Some(panel), Some(angle)) = (&this.beside, angle) {
-                    panel.set(ANGLE, angle.to_string(), cx);
-                }
-                this.beside_changed(cx);
-            });
-        };
-        let angle: Option<i32> = panel.text(ANGLE, cx).trim().parse().ok();
-        let small = |field: usize| boxed(&panel.fields[field], t).w(px(50.0)).flex_none();
-        let faint = |text: &'static str| div().text_color(t.faint).child(text);
-        let sizes = labelled("Size", t).child(small(PART)).child(faint("%")).child(div().flex_1()).child(faint("Opacity")).child(small(OPACITY)).child(faint("%"));
-        let angles = labelled("Angle", t).child(small(ANGLE)).child(div().id("mark-angles").flex_1().child(options(&ANGLES, angle, t, turn)));
-        let mut rows = vec![
-            div().id("mark-kind").child(kind).into_any_element(),
-            source.into_any_element(),
-            sizes.into_any_element(),
-            angles.into_any_element(),
-        ];
-        if !mark.by_picture {
-            rows.push(self.color_row(t, cx).into_any_element());
-        }
-        rows.push(div().id("mark-place").child(place).into_any_element());
-        rows.push(self.pages_row(t, cx).into_any_element());
-        rows
-    }
 }
 
 fn holds(r: [f32; 4], (x, y): Spot) -> bool {

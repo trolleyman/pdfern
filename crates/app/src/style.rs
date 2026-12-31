@@ -87,10 +87,10 @@ icons![
     "save", "save-as", "save-clean", "save-word", "download", "pointer", "split-lines", "edit", "join", "unjoin", "undo", "redo", "rotate", "turn",
     "markup", "highlight", "underline", "strike", "comment", "text", "pen", "picture", "sign", "crop", "page-number", "header-footer", "watermark",
     "delete", "layers", "shapes", "select", "box", "oval", "triangle", "line", "arrow", "fit-page", "columns-1", "columns-2", "columns-3", "columns-4",
-    "check", "two-windows", "page-add", "page-count", "date", "file-name", "more", "to-top", "to-up", "to-down", "to-bottom", "line-solid", "line-dashed",
-    "line-dotted", "end-none", "end-arrow", "end-open", "end-circle", "end-square", "end-bar", "dropper", "form", "field-text", "field-tick",
-    "field-list", "field-radio", "key-command", "key-shift", "key-option", "key-control", "key-enter", "key-erase", "key-left", "key-right", "bookmark",
-    "link", "send",
+    "check", "two-windows", "page-add", "page-count", "date", "file-name", "resize", "opacity", "more", "to-top", "to-up", "to-down", "to-bottom",
+    "line-solid", "line-dashed", "line-dotted", "end-none", "end-arrow", "end-open", "end-circle", "end-square", "end-bar", "dropper", "form",
+    "field-text", "field-tick", "field-list", "field-radio", "key-command", "key-shift", "key-option", "key-control", "key-enter", "key-erase",
+    "key-left", "key-right", "bookmark", "link", "send",
 ];
 
 #[cfg(test)]

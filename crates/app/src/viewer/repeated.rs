@@ -1,16 +1,18 @@
-//! What is the same on many pages and changed with a tool: the header and footer. The pages show it as it will be while the tool is in use.
+//! What is the same on many pages and changed with a tool: the header and footer, and the watermark. The pages show it as it will be while the tool is in use.
 //! Leaving the tool keeps it as a single step to undo, and until then there are steps for each change.
 use super::beside::{WHICH, Which, labelled, read_pages, written_pages};
-use super::markup::{List as Opened, Opens, Tool, across, bar, between};
+use super::markup::{List as Opened, Measure, Opens, Tool, across, bar, between};
 use super::running::Lines;
 use super::steps::{Did, Steps};
+use super::watermark::Mark;
 use super::*;
+use pdfrond::Running;
 
 /// How much of the view the bars at the bottom cover.
 const BARS: f32 = 150.0;
 
 pub(super) struct Repeated {
-    pub(super) lines: Lines,
+    pub(super) form: Form,
     pub(super) which: Which,
     pub(super) range: Entity<Field>,
     /// What is wrong with what was entered last. What was there before counts until then.
@@ -27,27 +29,124 @@ pub(super) struct Repeated {
     _subscriptions: Vec<Subscription>,
 }
 
+pub(super) enum Form {
+    Lines(Lines),
+    Mark(Mark),
+}
+
 /// Everything about it that can be undone.
 #[derive(Clone)]
 struct State {
-    lines: running::State,
+    form: Values,
     which: Which,
 }
 
-impl Repeated {
-    fn state(&self, cx: &App) -> State {
-        State { lines: self.lines.state(cx), which: self.which }
+#[derive(Clone)]
+enum Values {
+    Lines(running::State),
+    Mark(watermark::State),
+}
+
+/// How to go on after saving, which keeps what was changed.
+pub(super) enum Paused {
+    /// The page, the text and what is selected in it.
+    Lines(usize, usize, Range<usize>),
+    /// With the list that was open.
+    Mark(Option<Opened>),
+}
+
+impl Form {
+    fn values(&self, cx: &App) -> Values {
+        match self {
+            Form::Lines(lines) => Values::Lines(lines.state(cx)),
+            Form::Mark(mark) => Values::Mark(mark.state(cx)),
+        }
+    }
+
+    fn go_to(&mut self, values: Values, cx: &mut App) {
+        match (self, values) {
+            (Form::Lines(lines), Values::Lines(state)) => lines.go_to(state, cx),
+            (Form::Mark(mark), Values::Mark(state)) => mark.go_to(state, cx),
+            _ => {}
+        }
     }
 
     /// Whether it is another than when the tool was chosen.
     fn differs(&self) -> bool {
-        self.lines.differs()
+        match self {
+            Form::Lines(lines) => lines.differs(),
+            Form::Mark(mark) => mark.differs(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        match self {
+            Form::Lines(lines) => lines.now.is_empty(),
+            Form::Mark(mark) => mark.is_empty(),
+        }
+    }
+
+    fn pages(&self) -> &Option<Vec<usize>> {
+        match self {
+            Form::Lines(lines) => &lines.now.pages,
+            Form::Mark(mark) => &mark.now.pages,
+        }
+    }
+
+    fn pages_mut(&mut self) -> &mut Option<Vec<usize>> {
+        match self {
+            Form::Lines(lines) => &mut lines.now.pages,
+            Form::Mark(mark) => &mut mark.now.pages,
+        }
+    }
+
+    fn color_mut(&mut self) -> &mut pdfrond::Rgb {
+        match self {
+            Form::Lines(lines) => &mut lines.now.color,
+            Form::Mark(mark) => &mut mark.now.color,
+        }
+    }
+
+    /// The fields of the list for the pages, apart from that for the pages.
+    fn entries(&self) -> Vec<Entity<Field>> {
+        match self {
+            Form::Lines(lines) => lines.entries().into(),
+            Form::Mark(_) => vec![],
+        }
+    }
+
+    fn fields(&self) -> Vec<Entity<Field>> {
+        match self {
+            Form::Lines(lines) => lines.fields.iter().cloned().chain(lines.entries()).collect(),
+            Form::Mark(mark) => vec![mark.text.clone()],
+        }
+    }
+
+    /// The names of steps to undo.
+    fn step(&self, removes: bool) -> &'static str {
+        match (self, removes) {
+            (Form::Lines(_), false) => "change header and footer",
+            (Form::Lines(_), true) => "remove header and footer",
+            (Form::Mark(_), false) => "change watermark",
+            (Form::Mark(_), true) => "remove watermark",
+        }
+    }
+}
+
+impl Repeated {
+    fn state(&self, cx: &App) -> State {
+        State { form: self.form.values(cx), which: self.which }
     }
 
     /// The fields of the list for the pages, in the order of the Tab key.
     fn entries(&self) -> Vec<Entity<Field>> {
         let range = (self.which == Which::Range).then(|| self.range.clone());
-        range.into_iter().chain(self.lines.entries()).collect()
+        range.into_iter().chain(self.form.entries()).collect()
+    }
+
+    /// The name of a change of it.
+    pub(super) fn step(&self) -> &'static str {
+        self.form.step(false)
     }
 }
 
@@ -62,21 +161,22 @@ pub(super) fn entry(hint: &'static str, text: String, cx: &mut Context<Viewer>) 
 
 impl Viewer {
     /// Starts with what is there. The tool for it is in use from then on.
-    pub(super) fn repeat(&mut self, lines: Lines, window: &mut Window, cx: &mut Context<Self>) {
-        let pages = lines.now.pages.clone();
+    pub(super) fn repeat(&mut self, form: Form, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
+        let pages = form.pages().clone();
         let range = entry("2-10", written_pages(pages.as_deref().unwrap_or_default()), cx);
         let which = if pages.is_some() { Which::Range } else { Which::All };
-        let fields = lines.fields.iter().cloned().chain(lines.entries()).chain([range.clone()]);
+        let fields = form.fields().into_iter().chain([range.clone()]);
         let subscriptions = fields.map(|f| cx.subscribe_in(&f, window, Self::repeated_event)).collect();
-        let below = if Settings::of(cx).tools_side == ToolsSide::Bottom { BARS } else { 0.0 };
-        let known = State { lines: lines.state(cx), which };
-        self.repeated = Some(Repeated { lines, which, range, problem: None, shown: HashSet::new(), steps: Steps::default(), known, had_list: false, below, _subscriptions: subscriptions });
+        // What is at the end of the page has to be in sight.
+        let below = if tool == Tool::Lines && Settings::of(cx).tools_side == ToolsSide::Bottom { BARS } else { 0.0 };
+        let known = State { form: form.values(cx), which };
+        self.repeated = Some(Repeated { form, which, range, problem: None, shown: HashSet::new(), steps: Steps::default(), known, had_list: false, below, _subscriptions: subscriptions });
         // The Delete key is not for the pages while this is open.
         self.picked.active = false;
         (self.selection, self.message) = (None, None);
         (self.cursor, self.over_text, self.over_link) = (None, false, None);
         self.markup.open = true;
-        self.markup.set_tool(Tool::Lines);
+        self.markup.set_tool(tool);
         self.show_again(cx);
     }
 
@@ -84,7 +184,10 @@ impl Viewer {
     pub(super) fn drop_repeated(&mut self, cx: &App) {
         if let Some(repeated) = self.repeated.take() {
             self.markup.tool = None;
-            self.left_fields = repeated.lines.fields.iter().chain(&repeated.lines.entries()).chain([&repeated.range]).map(|f| f.focus_handle(cx)).collect();
+            self.left_fields = repeated.form.fields().iter().chain([&repeated.range]).map(|f| f.focus_handle(cx)).collect();
+            if let Form::Lines(lines) = repeated.form {
+                self.retired.extend(lines.into_image());
+            }
         }
     }
 
@@ -98,13 +201,13 @@ impl Viewer {
     /// Keeps it as one step to undo, if something was changed, and leaves its tool. Whether that was in use.
     pub(super) fn keep_repeated(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(repeated) = &self.repeated else { return false };
-        let is_gone = repeated.lines.now.is_empty();
-        let new = repeated.differs().then(|| self.repeated_base().map(|b| self.with_lines(&b, None))).flatten();
+        let what = repeated.form.step(repeated.form.is_empty());
+        let new = repeated.form.differs().then(|| self.repeated_base().map(|b| self.with_repeated(&b, None))).flatten();
         let typed = self.typed_picture();
         self.drop_repeated(cx);
         self.cursor = None;
         match new {
-            Some(Ok(new)) => self.edit(new, if is_gone { "remove header and footer" } else { "change header and footer" }, cx),
+            Some(Ok(new)) => self.edit(new, what, cx),
             Some(Err(problem)) => {
                 self.abandon(cx);
                 self.say(problem, cx);
@@ -134,11 +237,113 @@ impl Viewer {
 
     /// The version that has what is changed as it was.
     pub(super) fn repeated_base(&self) -> Option<Arc<Document>> {
-        self.repeated.as_ref().and_then(|r| r.lines.base.clone()).or_else(|| self.base())
+        self.lines_now().and_then(|l| l.base.clone()).or_else(|| self.base())
+    }
+
+    /// A version with it as it is now, on all pages or just some of them.
+    fn with_repeated(&self, document: &Document, only: Option<&[usize]>) -> Result<Document, SharedString> {
+        match self.repeated.as_ref().map(|r| &r.form) {
+            Some(Form::Mark(mark)) => self.with_mark(mark, document, only),
+            _ => self.with_lines(document, only),
+        }
+    }
+
+    /// Takes off what is there, also from other programs.
+    fn remove_repeated(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(repeated), Some(document)) = (&self.repeated, self.base()) else { return };
+        let what = repeated.form.step(true);
+        let (there, new) = match repeated.form {
+            Form::Lines(_) => (document.has_running(Running::HeaderFooter), self.with_facts(|facts| document.with_header_footer(None, facts, None))),
+            Form::Mark(_) => (document.has_running(Running::Watermark), self.with_facts(|facts| document.with_watermark(None, facts, None))),
+        };
+        self.drop_repeated(cx);
+        self.markup.list = None;
+        self.focus.focus(window, cx);
+        match new {
+            Ok(new) if there => self.edit(new, what, cx),
+            Ok(_) => self.abandon(cx),
+            Err(e) => {
+                self.abandon(cx);
+                self.say(format!("Could not change the pages: {}", e.0), cx);
+            }
+        }
+        self.scroll_by(0.0, 0.0);
+        cx.notify();
+    }
+
+    /// Before saving, which keeps what was changed.
+    pub(super) fn pause_repeated(&self, cx: &App) -> Option<Paused> {
+        Some(match &self.repeated.as_ref()?.form {
+            Form::Lines(lines) => {
+                let (page, slot, selection) = lines.place(cx);
+                Paused::Lines(page, slot, selection)
+            }
+            Form::Mark(_) => Paused::Mark(self.markup.list),
+        })
+    }
+
+    pub(super) fn resume_repeated(&mut self, paused: Option<Paused>, window: &mut Window, cx: &mut Context<Self>) {
+        match paused {
+            Some(Paused::Lines(page, slot, selection)) => self.resume_lines(page, slot, selection, window, cx),
+            Some(Paused::Mark(list)) => {
+                self.open_watermark(window, cx);
+                self.markup.list = list;
+                self.refocus(window, cx);
+            }
+            None => {}
+        }
+    }
+
+    /// The field that keys go to, if it can be seen.
+    pub(super) fn repeated_field(&self, cx: &App) -> Option<&Entity<Field>> {
+        match &self.repeated.as_ref()?.form {
+            Form::Lines(lines) => lines.field(),
+            Form::Mark(mark) => {
+                let shown = !self.has_options_beside(cx) || self.markup.list == Some(Opened::Words);
+                Some(&mark.text).filter(|_| shown && !mark.by_picture())
+            }
+        }
+    }
+
+    pub(super) fn repeated_color(&self) -> Option<pdfrond::Rgb> {
+        self.repeated.as_ref().map(|r| match &r.form {
+            Form::Lines(lines) => lines.now.color,
+            Form::Mark(mark) => mark.now.color,
+        })
+    }
+
+    /// `held` while it is still being picked.
+    pub(super) fn use_repeated_color(&mut self, color: pdfrond::Rgb, held: bool, cx: &mut Context<Self>) {
+        if self.repeated_color() == Some(color) {
+            return;
+        }
+        if let Some(repeated) = &mut self.repeated {
+            *repeated.form.color_mut() = color;
+            self.repeated_changed(Did::Look { held }, cx);
+        }
+    }
+
+    /// The size of the text of headers and footers, or a number of a watermark.
+    pub(super) fn repeated_measure(&self, what: Measure) -> f32 {
+        if what != Measure::Header {
+            return self.mark_measure(what);
+        }
+        self.lines_now().map_or(self.markup.options.header, |l| l.now.size)
+    }
+
+    pub(super) fn use_repeated_measure(&mut self, what: Measure, to: f32, cx: &mut Context<Self>) {
+        if what != Measure::Header {
+            return self.use_mark_measure(what, to, cx);
+        }
+        self.markup.options.header = to;
+        if let Some(lines) = self.lines_mut() {
+            lines.now.size = to;
+        }
+        self.repeated_changed(Did::Look { held: false }, cx);
     }
 
     pub(super) fn repeated_differs(&self) -> bool {
-        self.repeated.as_ref().is_some_and(Repeated::differs)
+        self.repeated.as_ref().is_some_and(|r| r.form.differs())
     }
 
     /// Something was changed, which the pages show, and which can be undone.
@@ -169,6 +374,10 @@ impl Viewer {
     pub(super) fn show_repeated(&mut self, cx: &mut Context<Self>) {
         let visible = self.visible();
         let Some(repeated) = &mut self.repeated else { return };
+        if matches!(repeated.form, Form::Mark(_)) && !repeated.form.differs() {
+            // What another program put there is shown until there is something else.
+            return self.abandon(cx);
+        }
         let pages: Vec<usize> = visible.filter(|p| !repeated.shown.contains(p)).collect();
         if pages.is_empty() {
             return;
@@ -176,8 +385,8 @@ impl Viewer {
         let anew = repeated.shown.is_empty();
         repeated.shown.extend(&pages);
         let Some(document) = (if anew { self.repeated_base() } else { self.document.clone() }) else { return };
-        match self.with_lines(&document, Some(&pages)) {
-            Ok(new) => self.preview(new, "change header and footer", cx),
+        match self.with_repeated(&document, Some(&pages)) {
+            Ok(new) => self.preview(new, "", cx),
             Err(problem) => self.say(problem, cx),
         }
     }
@@ -192,9 +401,9 @@ impl Viewer {
         let now = repeated.state(cx);
         let Some(state) = repeated.steps.go(redo, now) else { return false };
         (repeated.which, repeated.problem) = (state.which, None);
-        let range = written_pages(state.lines.now.pages.as_deref().unwrap_or_default());
+        repeated.form.go_to(state.form.clone(), cx);
+        let range = written_pages(repeated.form.pages().as_deref().unwrap_or_default());
         repeated.range.update(cx, |f, cx| f.set_text(range, cx));
-        repeated.lines.go_to(state.lines.clone(), cx);
         repeated.known = state;
         self.show_again(cx);
         true
@@ -203,32 +412,40 @@ impl Viewer {
     fn repeated_event(&mut self, from: &Entity<Field>, event: &FieldEvent, window: &mut Window, cx: &mut Context<Self>) {
         let count = self.sizes.len();
         let Some(repeated) = &mut self.repeated else { return };
-        let slot = repeated.lines.fields.iter().position(|f| f == from);
+        let on_page = matches!(repeated.form, Form::Lines(_));
+        let slot = match &repeated.form {
+            Form::Lines(lines) => lines.fields.iter().position(|f| f == from),
+            Form::Mark(mark) => (mark.text == *from).then_some(0),
+        };
         match event {
-            FieldEvent::Changed if slot.is_some() => {
-                let did = repeated.lines.typed(slot.unwrap_or(0), cx);
-                self.repeated_changed(did, cx);
-            }
             FieldEvent::Changed => {
                 let text = from.read(cx).text().to_string();
-                repeated.problem = if *from != repeated.range {
-                    repeated.lines.entered(from, &text)
-                } else if let Some(pages) = read_pages(&text, count) {
-                    repeated.lines.now.pages = Some(pages);
-                    None
-                } else {
-                    Some("Enter pages such as 2-10")
+                let did = match (slot, &mut repeated.form) {
+                    (Some(slot), Form::Lines(lines)) => lines.typed(slot, cx),
+                    (Some(_), Form::Mark(mark)) => mark.typed(cx),
+                    (None, form) => {
+                        repeated.problem = match form {
+                            _ if *from == repeated.range => read_pages(&text, count).map_or(Some("Enter pages such as 2-10"), |pages| {
+                                *form.pages_mut() = Some(pages);
+                                None
+                            }),
+                            Form::Lines(lines) => lines.entered(from, &text),
+                            Form::Mark(_) => None,
+                        };
+                        Did::Look { held: true }
+                    }
                 };
-                if repeated.problem.is_some() {
+                if slot.is_none() && repeated.problem.is_some() {
                     return cx.notify();
                 }
-                self.repeated_changed(Did::Look { held: true }, cx);
+                self.repeated_changed(did, cx);
             }
-            FieldEvent::Enter { .. } if slot.is_some() => {
+            FieldEvent::Enter { .. } if slot.is_some() && (on_page || self.markup.list.is_none()) => {
                 self.leave_repeated(window, cx);
             }
             FieldEvent::Escape if slot.is_some() => {
                 self.leave_markup(window, cx);
+                self.refocus(window, cx);
             }
             FieldEvent::Enter { .. } | FieldEvent::Escape => {
                 self.markup.list = None;
@@ -237,13 +454,18 @@ impl Viewer {
             }
             FieldEvent::Tab { back } => {
                 let step = |at: usize, count: usize| (at + if *back { count - 1 } else { 1 }) % count;
-                if let Some(slot) = slot {
-                    let (page, next) = (repeated.lines.page, step(slot, repeated.lines.fields.len()));
-                    return self.type_line(page, next, window, cx);
+                match (slot, &repeated.form) {
+                    (Some(slot), Form::Lines(lines)) => {
+                        let (page, next) = (lines.page, step(slot, lines.fields.len()));
+                        self.type_line(page, next, window, cx);
+                    }
+                    (Some(_), Form::Mark(_)) => {}
+                    (None, _) => {
+                        let entries = repeated.entries();
+                        let at = entries.iter().position(|f| f == from).unwrap_or(0);
+                        entries[step(at, entries.len())].update(cx, |f, cx| f.take_focus(window, cx));
+                    }
                 }
-                let entries = repeated.entries();
-                let at = entries.iter().position(|f| f == from).unwrap_or(0);
-                entries[step(at, entries.len())].update(cx, |f, cx| f.take_focus(window, cx));
             }
         }
     }
@@ -274,7 +496,7 @@ impl Viewer {
         let (current, count) = (self.current_page(), self.sizes.len());
         let Some(repeated) = &mut self.repeated else { return };
         (repeated.which, repeated.problem) = (which, None);
-        repeated.lines.now.pages = match which {
+        *repeated.form.pages_mut() = match which {
             Which::All => None,
             Which::Current => Some(vec![current]),
             Which::Range => {
@@ -305,8 +527,9 @@ impl Viewer {
     /// A button for what is changed less often, and the list that it opens.
     fn pages_list(&self, opens: Opens, t: Theme, cx: &mut Context<Self>) -> Div {
         let open = self.markup.list == Some(Opened::Pages);
-        let hint = if open { String::new() } else { "Pages, margin and numbers".into() };
-        let button = icon_button_for("settings", "repeated-more", hint, if open { Look::On } else { Look::Normal }, t);
+        let on_page = self.lines_now().is_some();
+        let hint = if open { "" } else if on_page { "Pages, margin and numbers" } else { "Pages" };
+        let button = icon_button_for("settings", "repeated-more", hint.into(), if open { Look::On } else { Look::Normal }, t);
         let button = button.on_hover(cx.listener(|this, over: &bool, _, _| this.markup.over_list = *over)).on_click(cx.listener(|this, _, window, cx| {
             this.close_picker(cx);
             this.markup.list = (this.markup.list != Some(Opened::Pages)).then_some(Opened::Pages);
@@ -317,11 +540,11 @@ impl Viewer {
         }));
         let list = self.repeated.as_ref().filter(|_| open).map(|repeated| {
             let panel = self.list_panel_of(t, cx).w(px(290.0)).p(px(12.0)).gap(px(10.0));
-            let remove = text_button("repeated-remove", "Remove header and footer", false, t);
-            let remove = remove.text_center().on_click(cx.listener(|this, _, window, cx| this.remove_lines(window, cx)));
+            let remove = text_button("repeated-remove", if on_page { "Remove header and footer" } else { "Remove watermark" }, false, t);
+            let remove = remove.text_center().on_click(cx.listener(|this, _, window, cx| this.remove_repeated(window, cx)));
             let panel = panel
                 .child(self.pages_rows(repeated, t, cx))
-                .children(self.line_rows(&repeated.lines, t, cx))
+                .children(self.lines_now().map(|l| self.line_rows(l, t, cx)).into_iter().flatten())
                 .children(repeated.problem.map(|p| div().text_color(t.faint).child(p)))
                 .child(remove);
             if opens.is_upright() {
@@ -334,11 +557,16 @@ impl Viewer {
 
     /// What the bar has, in groups, from left to right or from top to bottom. The first ones are on a row of their own at the bottom.
     fn repeated_groups(&mut self, opens: Opens, room: f32, t: Theme, cx: &mut Context<Self>) -> [Vec<AnyElement>; 2] {
-        let first = self.line_groups(opens, t, cx);
-        let now = self.color_now(false);
-        let colors = self.colors(markup::STRONG, now, false, opens, t, cx);
-        let size = self.size_control(markup::Measure::Header, false, (opens, room), t, cx);
-        [first, vec![colors.into_any_element(), size.into_any_element(), self.pages_list(opens, t, cx).into_any_element()]]
+        let mark = self.mark_now().map(Mark::by_picture);
+        let first = if mark.is_some() { self.mark_groups(opens, t, cx) } else { self.line_groups(opens, t, cx) };
+        // A picture has colours of its own.
+        let colors = (mark != Some(true)).then(|| {
+            let now = self.color_now(false);
+            self.colors(markup::STRONG, now, false, opens, t, cx).into_any_element()
+        });
+        let sizes = if mark.is_some() { self.mark_sizes(opens, room, t, cx) } else { self.size_control(Measure::Header, false, (opens, room), t, cx) };
+        let second = colors.into_iter().chain([sizes.into_any_element(), self.pages_list(opens, t, cx).into_any_element()]);
+        [first, second.collect()]
     }
 
     pub(super) fn repeated_bar(&mut self, room: f32, t: Theme, cx: &mut Context<Self>) -> Option<Div> {

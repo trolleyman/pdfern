@@ -28,6 +28,7 @@ Only if people ask: Bates numbering, PDF/A, comparing two PDFs, checking whether
 - **Headers and footers are typed on the page**, with a tool like any other: its bar has what goes for all of them, and leaving it keeps what was
   typed. They stay settings with places for numbers and dates, not text of each page, so that one change goes for all pages. Those places show what
   they stand for on the page also while somebody types, on a tinted ground, and the cursor goes past each as if it was one character.
+- **The watermark is a tool in the same way**, though nothing is typed on the page: its text is in the bar, or in a list of the bar if that is upright.
 - **Text that was moved is marked in the content of the page**, with marked content that other programs ignore. Nothing else could tell later that it
   is not another line of the paragraph beside it.
 - **The bookmark that the reader is at goes by its place, not by the order of the list**: the last one above a line a third down the view. One that was

@@ -48,6 +48,8 @@ pub(super) enum Tool {
     Place(super::shelf::Stock),
     /// Typing the header and footer.
     Lines,
+    /// A text or picture across pages.
+    Watermark,
 }
 
 /// What the mouse is doing while its button is down.
@@ -263,6 +265,10 @@ pub(super) enum Measure {
     Round,
     /// The text of headers and footers.
     Header,
+    /// How much of the page a watermark takes up, its angle and how opaque it is.
+    Share,
+    Angle,
+    Opacity,
 }
 
 impl Measure {
@@ -270,6 +276,9 @@ impl Measure {
         match self {
             Measure::Text => &[8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 24.0, 32.0, 48.0, 72.0, 96.0],
             Measure::Header => &[6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 14.0, 16.0, 18.0, 24.0, 32.0],
+            Measure::Share => &[25.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0, 150.0],
+            Measure::Angle => &[90.0, 60.0, 45.0, 30.0, 0.0, -30.0, -45.0, -60.0, -90.0],
+            Measure::Opacity => &[5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 40.0, 50.0, 75.0, 100.0],
             Measure::Field => &[0.0, 6.0, 8.0, 9.0, 10.0, 11.0, 12.0, 14.0, 16.0, 18.0, 24.0, 32.0],
             Measure::Marker => &[6.0, 8.0, 10.0, 12.0, 14.0, 18.0, 24.0, 32.0, 48.0, 96.0, 200.0],
             Measure::Eraser => &[4.0, 6.0, 8.0, 12.0, 16.0, 24.0, 32.0, 48.0, 72.0],
@@ -283,6 +292,9 @@ impl Measure {
         match self {
             Measure::Text => (1.0, 400.0),
             Measure::Header => (1.0, 200.0),
+            Measure::Share => (1.0, 500.0),
+            Measure::Angle => (-180.0, 180.0),
+            Measure::Opacity => (1.0, 100.0),
             Measure::Field => (0.0, 144.0),
             Measure::Pen => (0.25, 100.0),
             Measure::Marker => (0.25, 1000.0),
@@ -292,7 +304,15 @@ impl Measure {
         }
     }
 
+    /// How far a press on - or + goes for what is not a size in points.
+    fn step(self) -> Option<f32> {
+        matches!(self, Measure::Share | Measure::Angle | Measure::Opacity).then_some(5.0)
+    }
+
     fn label(self, size: f32) -> String {
+        if self.step().is_some() {
+            return super::watermark::with_unit(self, size);
+        }
         if self == Measure::Field && size == 0.0 { "Auto".into() } else { short(size) }
     }
 }
@@ -340,8 +360,10 @@ pub(super) enum List {
     More,
     /// The fonts, in an upright bar.
     Font,
-    /// What is seldom changed about headers and footers.
+    /// What is seldom changed about headers, footers and watermarks.
     Pages,
+    /// The text of a watermark, in an upright bar.
+    Words,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -642,6 +664,7 @@ impl Markup {
             Tool::Text => 4,
             Tool::Figure(_) => 6,
             Tool::Lines => 7,
+            Tool::Watermark => 8,
             _ => 5,
         }
     }
@@ -1027,7 +1050,7 @@ impl Viewer {
         if self.focus_text(window, cx) {
             return;
         }
-        if let Some(field) = self.line_field() {
+        if let Some(field) = self.repeated_field(cx) {
             return field.focus_handle(cx).focus(window, cx);
         }
         let focus = if self.markup.draft.is_some() { self.markup.field.focus_handle(cx) } else { self.focus.clone() };
@@ -3015,8 +3038,9 @@ impl Viewer {
             return self.set_inside(chosen, Some((c, opacity)), trying, cx);
         }
         if !chosen && self.repeated.is_some() {
-            self.remember_paint(Tool::Lines, true, c, 1.0);
-            return self.use_line_color(c, trying, cx);
+            let tool = self.painting(false);
+            self.remember_paint(tool, true, c, 1.0);
+            return self.use_repeated_color(c, trying, cx);
         }
         if !chosen {
             // What is already drawn keeps its colour.
@@ -3113,7 +3137,7 @@ impl Viewer {
             }
             return self.chosen().map(|(_, a)| a.color);
         }
-        if let Some(color) = self.line_color() {
+        if let Some(color) = self.repeated_color() {
             return Some(color);
         }
         let tool = self.painting(false);
@@ -3376,7 +3400,7 @@ impl Viewer {
         let chosen = if chosen { self.chosen() } else { None };
         match (what, chosen) {
             (Measure::Field, _) => self.field_text_size(),
-            (Measure::Header, _) => self.line_size(),
+            (Measure::Header | Measure::Share | Measure::Angle | Measure::Opacity, _) => self.repeated_measure(what),
             (Measure::Text, Some((_, a))) => a.text_size,
             (Measure::Pen | Measure::Marker, Some((_, a))) => a.width,
             (Measure::Marker, None) => self.markup.options.marker,
@@ -3398,8 +3422,8 @@ impl Viewer {
         if what == Measure::Field {
             return self.use_field_text_size(size, cx);
         }
-        if what == Measure::Header {
-            return self.use_line_size(size, cx);
+        if what == Measure::Header || what.step().is_some() {
+            return self.use_repeated_measure(what, size, cx);
         }
         if !chosen {
             self.finish_strokes(cx);
@@ -3418,7 +3442,7 @@ impl Viewer {
                 }
             }
             Measure::Round => self.markup.options.round = size,
-            Measure::Field | Measure::Header => {}
+            Measure::Field | Measure::Header | Measure::Share | Measure::Angle | Measure::Opacity => {}
         }
         if !chosen {
             return;
@@ -3440,11 +3464,11 @@ impl Viewer {
     pub(super) fn size_event(&mut self, _: &Entity<Field>, event: &FieldEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             FieldEvent::Enter { .. } => {
-                let text = self.size_field.read(cx).text().trim().trim_end_matches("pt").trim_end().replace(',', ".");
+                let text = self.size_field.read(cx).text().trim().trim_end_matches("pt").trim_end_matches(['%', '\u{B0}']).trim_end().replace(',', ".");
                 let text = if text.eq_ignore_ascii_case("auto") { "0" } else { &text };
                 if let (Ok(size), Some((what, chosen))) = (text.parse::<f32>(), self.markup.sizes)
                     && size.is_finite()
-                    && (size > 0.0 || size == what.limits().0)
+                    && (size > 0.0 || size >= what.limits().0)
                 {
                     self.use_size(what, chosen, size, cx);
                     self.close_sizes(window, cx);
@@ -3475,6 +3499,11 @@ impl Viewer {
     /// Makes a size one larger or smaller.
     fn step_size(&mut self, what: Measure, chosen: bool, by: f32, cx: &mut Context<Self>) {
         let now = self.size_now(what, chosen);
+        if let Some(step) = what.step() {
+            let at = now / step;
+            let next = if by > 0.0 { (at + 0.01).floor() + 1.0 } else { (at - 0.01).ceil() - 1.0 };
+            return self.use_size(what, chosen, next * step, cx);
+        }
         // Whole numbers, and below them a half.
         let next = if by > 0.0 { (now + 1.0).floor() } else { (now - 1.0).ceil() };
         let next = match next {
@@ -3521,6 +3550,9 @@ impl Viewer {
         let (smaller, larger) = match what {
             Measure::Text | Measure::Field | Measure::Header => ("Smaller text", "Larger text"),
             Measure::Round => ("Sharper corners", "Rounder corners"),
+            Measure::Share => ("Smaller", "Larger"),
+            Measure::Angle => ("Turn right", "Turn left"),
+            Measure::Opacity => ("Fainter", "Stronger"),
             Measure::Eraser => ("Smaller eraser", "Larger eraser"),
             _ => ("Thinner line", "Thicker line"),
         };
@@ -3712,7 +3744,7 @@ impl Viewer {
             }
             Some(Tool::Erase) => Some(bar(t).child(self.size_control(Measure::Eraser, false, (Opens::Up, room), t, cx))),
             Some(Tool::Place(_)) => self.shelf_bar(false, t, cx),
-            Some(Tool::Lines) => self.repeated_bar(room - 30.0, t, cx),
+            Some(Tool::Lines | Tool::Watermark) => self.repeated_bar(room - 30.0, t, cx),
             Some(Tool::Field) => self.field_bar(room - 50.0, t, cx),
             Some(Tool::Redact) => Some(self.redact_bar(t, cx)),
             Some(Tool::Link) => Some(self.link_bar(t)),
@@ -3738,7 +3770,7 @@ impl Viewer {
 
     /// Whether the options of the tool in use are in a column beside the tools, for which there has to be room.
     pub(super) fn has_options_beside(&self, cx: &App) -> bool {
-        let tool = matches!(self.markup.tool, Some(Tool::Mark(_) | Tool::Comment | Tool::Text | Tool::Draw | Tool::Erase | Tool::Figure(_) | Tool::Place(_) | Tool::Lines));
+        let tool = matches!(self.markup.tool, Some(Tool::Mark(_) | Tool::Comment | Tool::Text | Tool::Draw | Tool::Erase | Tool::Figure(_) | Tool::Place(_) | Tool::Lines | Tool::Watermark));
         tool && self.view.0 >= 420.0 && Settings::of(cx).tools_side != ToolsSide::Bottom
     }
 
@@ -3753,7 +3785,7 @@ impl Viewer {
         let room = self.view.1 - 60.0;
         // In a low window the last ones can be scrolled to.
         let column = bar(t).id("options-beside").flex_col().max_h(px(self.view.1 - 16.0)).overflow_y_scroll();
-        if tool == Tool::Lines {
+        if matches!(tool, Tool::Lines | Tool::Watermark) {
             return div().child(column.children(self.repeated_column(opens, room, t, cx)));
         }
         if let Tool::Figure(figure) = tool {
@@ -3856,8 +3888,9 @@ impl Viewer {
     }
 
     fn draw_slots(&mut self, t: Theme, cx: &mut Context<Self>) -> Div {
-        const ALWAYS: [Slot; 4] = [
+        const ALWAYS: [Slot; 5] = [
             Slot::Tool("header-footer", "Header and footer", Tool::Lines),
+            Slot::Tool("watermark", "Watermark", Tool::Watermark),
             Slot::Tool("link", "Links", Tool::Link),
             Slot::Tool("redact", "Redact", Tool::Redact),
             Slot::Panel("certificate", "Sign with certificate...", Viewer::sign_with_certificate),
@@ -3874,6 +3907,7 @@ impl Viewer {
         let act = |slot: Slot, this: &mut Self, window: &mut Window, cx: &mut Context<Self>| match slot {
             Slot::Tool(_, _, Tool::Place(stock)) => this.open_shelf(stock, window, cx),
             Slot::Tool(_, _, Tool::Lines) if this.markup.tool != Some(Tool::Lines) => this.open_header_footer(false, window, cx),
+            Slot::Tool(_, _, Tool::Watermark) if this.markup.tool != Some(Tool::Watermark) => this.open_watermark(window, cx),
             Slot::Tool(_, _, tool) => this.pick(Some(tool), cx),
             Slot::Pointer => this.pick(None, cx),
             Slot::Panel(_, _, open) => open(this, window, cx),

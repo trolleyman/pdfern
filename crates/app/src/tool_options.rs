@@ -51,10 +51,14 @@ fn read_percent(text: &str) -> Option<f32> {
 #[derive(Clone, PartialEq, Debug)]
 pub struct ToolOptions {
     /// Each tool has its own, in the order of `PAINTS`.
-    pub paints: [Paint; 8],
+    pub paints: [Paint; 9],
     pub text_size: f32,
     /// The size of headers and footers.
     pub header: f32,
+    /// Of watermarks: how much of the page they take up and how opaque they are, in percent, and their angle.
+    pub mark_size: f32,
+    pub mark_opacity: f32,
+    pub mark_angle: f32,
     pub face: Face,
     pub pen: f32,
     pub marker: f32,
@@ -76,7 +80,7 @@ pub struct ToolOptions {
 }
 
 /// What the colours are stored as.
-const PAINTS: [&str; 8] = ["highlight", "underline", "strikethrough", "comment", "text", "pen", "shape", "header"];
+const PAINTS: [&str; 9] = ["highlight", "underline", "strikethrough", "comment", "text", "pen", "shape", "header", "watermark"];
 const FAMILIES: [(Family, &str); 3] = [(Family::Sans, "sans"), (Family::Serif, "serif"), (Family::Mono, "mono")];
 const FIGURES: [(Figure, &str); 5] =
     [(Figure::Box, "box"), (Figure::Oval, "oval"), (Figure::Triangle, "triangle"), (Figure::Line, "line"), (Figure::Arrow, "arrow")];
@@ -96,9 +100,12 @@ impl Default for ToolOptions {
     fn default() -> ToolOptions {
         let (yellow, red, blue) = (LIGHT[3], STRONG[2], STRONG[6]);
         ToolOptions {
-            paints: [yellow, red, red, yellow, blue, blue, red, STRONG[0]].map(Paint::new),
+            paints: [yellow, red, red, yellow, blue, blue, red, STRONG[0], STRONG[0]].map(Paint::new),
             text_size: 12.0,
             header: 10.0,
+            mark_size: 70.0,
+            mark_opacity: 25.0,
+            mark_angle: 45.0,
             face: Face::default(),
             pen: 2.0,
             marker: 14.0,
@@ -153,10 +160,13 @@ impl ToolOptions {
     }
 
     /// The sizes with what they are stored as, and the least that each can be.
-    fn sizes(&mut self) -> [(&'static str, &mut f32, f32); 8] {
+    fn sizes(&mut self) -> [(&'static str, &mut f32, f32); 11] {
         [
             ("text-size", &mut self.text_size, 1.0),
             ("header-size", &mut self.header, 1.0),
+            ("watermark-size", &mut self.mark_size, 1.0),
+            ("watermark-opacity", &mut self.mark_opacity, 1.0),
+            ("watermark-angle", &mut self.mark_angle, -180.0),
             ("pen-size", &mut self.pen, 0.1),
             ("marker-size", &mut self.marker, 0.1),
             ("eraser-size", &mut self.eraser, 0.1),

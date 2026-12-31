@@ -106,8 +106,8 @@ impl Viewer {
         [(&self.versions.undo, false), (&self.versions.redo, true)].map(|(steps, redo)| {
             if self.can_step_marks(redo) {
                 "mark".into()
-            } else if self.can_step_repeated(redo) {
-                "change header and footer".into()
+            } else if let Some(repeated) = self.repeated.as_ref().filter(|_| self.can_step_repeated(redo)) {
+                repeated.step().into()
             } else if self.can_step(redo) { if self.can_step_strokes(redo) { "draw".into() } else { "typing".into() } } else { steps.last().map(|s| s.1.clone()).unwrap_or_default() }
         })
     }
@@ -439,14 +439,14 @@ impl Viewer {
         self.keep_title(cx);
         self.keep_details(cx);
         self.finish_naming(cx);
-        let line = self.pause_lines(cx);
+        let repeated = self.pause_repeated(cx);
         let typing = self.pause_typing(cx);
         let document = self.document.clone().filter(|_| !self.versions.saving);
         let needed = elsewhere || self.can_save(cx);
         if after.is_none() {
             // Whoever saves while typing wants to go on typing.
             self.resume_typing(typing, window, cx);
-            self.resume_lines(line, window, cx);
+            self.resume_repeated(repeated, window, cx);
         }
         let Some(document) = document.filter(|_| needed) else { return };
         let mut path = self.path.clone().filter(|_| !elsewhere);

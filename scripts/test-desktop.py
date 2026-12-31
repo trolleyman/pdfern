@@ -327,6 +327,30 @@ def main():
         check("undo a header", "Sheet" in page_text(PAPER, 1, 10 ** 6), False)
         d.stop_app()
 
+        # A watermark, from the list behind "...", stronger with the button in the bar of the tool.
+        shutil.copy(ORIGINAL, PAPER)
+        d.start(APP, PAPER)
+        time.sleep(1.5)
+        d.move(*at(600, 500))
+        time.sleep(1)
+        w = d.window()
+        middle = (SIDE + w["w"]) / 2
+        d.click(*at(middle + 267, w["h"] - TABS - 35))
+        d.click(*at(middle + 168, w["h"] - TABS - 161))
+        time.sleep(0.5)
+        d.type("DRAFT")
+        d.click(*at(middle + 310, w["h"] - TABS - 85))
+        d.key("escape")
+        d.key("ctrl-s")
+        time.sleep(1)
+        made = open(PAPER, "rb").read()[len(original):]
+        check("add a watermark", (b"/Watermark" in made, re.findall(rb"/Opacity ?([\d.]+)", made), b"(DRAFT)" in made), lambda m: m[0] and m[2] and [round(float(v), 2) for v in m[1]] == [0.3])
+        d.key("ctrl-z")
+        d.key("ctrl-s")
+        time.sleep(1)
+        check("undo a watermark", open(PAPER, "rb").read().rfind(b"/PfWatermark") < len(original) + len(made), True)
+        d.stop_app()
+
         # A click at the top of a page while cropping, where headers are typed otherwise.
         shutil.copy(ORIGINAL, PAPER)
         d.start(APP, PAPER)
