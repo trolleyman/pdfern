@@ -10,7 +10,7 @@ written but nobody has used it, and the crash on a Mac with a Touch Bar.
 
 ## From feedback
 
-The numbers are only names for them. What is left, in this order: 12 and 13 on Windows, 9, 8, 10
+The numbers are only names for them. What is left, in this order: 12 and 13 on Windows, 8, 10
 and 11. A release fits after 12 and 13.
 
 - [x] **1. Opacity of a fill.** The picker shows it, but `set_color` drops it. A shape has only one opacity now, so the fill needs one of its own, which
@@ -28,8 +28,8 @@ and 11. A release fits after 12 and 13.
 - [ ] **8. Signatures, stamps and images in the same kind of menu**: a list, level for the tools at the bottom and upright at the sides, with a `+` at
   the end to draw, make or open one. What is chosen follows the mouse, faintly, and a click places it. Images list the last ones by their
   paths, without those that are gone. Pasted ones and the web version have no path, so they are not in it. With none, the button opens a file.
-- [ ] **9. Options beside the tools when those are at the left or right**, not at the bottom. All in one panel without a list for the line style, as there
-  is room to show it.
+- [x] **9. Options beside the tools when those are at the left or right**, not at the bottom. All in one panel without a list for the line style, as there
+  is room to show it. In a very narrow window, and for forms, links and redacting, they stay at the bottom.
 - [ ] **10. Cursors that say what a click does.** GPUI only has those of the system, so first small pictures beside the cursor: a chain for a new link,
   the comment where it will be, a black box for redacting, a dropper with the colour below it, a "T" for a text box, and a dot as thick as
   the pen or highlighter. Cursors of our own need changes to GPUI for each system, only if the pictures lag too much.

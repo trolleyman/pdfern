@@ -137,6 +137,27 @@ impl Viewer {
         div().w_full().flex().flex_col().gap(px(2.0)).child(first).child(second)
     }
 
+    /// The same upright, for beside the tools, with everything about the line as there is room for it.
+    pub(super) fn figure_column(&mut self, figure: Figure, chosen: bool, room: f32, t: Theme, cx: &mut Context<Self>) -> Div {
+        let column = || div().w_full().flex().flex_col().gap(px(4.0));
+        let head = |name: &'static str| div().w_full().h(px(22.0)).pl(px(6.0)).pr(px(4.0)).flex().items_center().justify_between().text_color(t.faint).child(name);
+        let thickness = self.size_control(Measure::Edge, chosen, (true, room), t, cx);
+        let styles = self.line_choices(chosen, true, t, cx);
+        let outline = self.part_colors(false, chosen, true, t, cx).flex_wrap();
+        if figure.is_line() {
+            return column().child(outline).child(thickness).child(styles);
+        }
+        let round = (figure == Figure::Box).then(|| {
+            let round = self.size_control(Measure::Round, chosen, (true, room), t, cx);
+            div().w_full().child(head("Corners")).child(round)
+        });
+        let (fill, no_fill) = (self.part_colors(true, chosen, true, t, cx).flex_wrap(), self.none_choice(true, chosen, t, cx));
+        let no_outline = self.none_choice(false, chosen, t, cx);
+        let first = column().id("fill-part").child(head("Fill").child(no_fill)).child(fill);
+        let second = column().id("outline-part").child(head("Outline").child(no_outline)).child(outline).child(thickness);
+        column().child(first).child(second).child(styles).children(round)
+    }
+
     /// Shows the line of a figure as it is, and opens the panel for its style. The wheel over it makes it thicker or thinner.
     fn line_button(&mut self, chosen: bool, t: Theme, cx: &mut Context<Self>) -> Div {
         let open = self.markup.list == Some(List::Line);
@@ -175,7 +196,8 @@ impl Viewer {
         (self.markup.options.dash, ends)
     }
 
-    fn line_panel(&mut self, chosen: bool, t: Theme, cx: &mut Context<Self>) -> Div {
+    /// The dashes and ends to choose from. Upright, their names are above them.
+    fn line_choices(&mut self, chosen: bool, upright: bool, t: Theme, cx: &mut Context<Self>) -> Div {
         let (dash, ends) = self.line_look(chosen);
         // A plain line has no ends to choose, or it would be an arrow.
         let has_ends = self.figure_now(chosen) == Some(Figure::Arrow);
@@ -187,7 +209,10 @@ impl Viewer {
             let one = div().id(id).size(px(28.0)).flex().items_center().justify_center().rounded(px(6.0)).tooltip(crate::style::tip(tip.into()));
             one.map(|d| if on { d.bg(t.pressed) } else { d.hover(|s| s.bg(t.hover)) }).child(picture(path, back))
         };
-        let part = |name: &'static str| div().flex().items_center().gap(px(2.0)).child(div().flex_none().w(px(40.0)).pl(px(6.0)).text_color(t.faint).child(name));
+        let part = |name: &'static str| {
+            let name = div().flex_none().w(if upright { relative(1.0) } else { px(40.0).into() }).pl(px(6.0)).text_color(t.faint).child(name);
+            div().flex().when(upright, |d| d.flex_wrap()).items_center().when(!upright, |d| d.gap(px(2.0))).child(name)
+        };
         let dashes = part("Style").children(Dash::ALL.into_iter().enumerate().map(|(i, d)| {
             let (path, name) = dash_look(d);
             choice(("line-dash", i), path, name, false, d == dash).on_click(cx.listener(move |this, _, _, cx| this.use_dash(chosen, d, cx)))
@@ -203,6 +228,11 @@ impl Viewer {
             };
             div().flex().flex_col().child(row(0)).child(row(1))
         });
+        div().flex().flex_col().child(dashes).children(ends)
+    }
+
+    fn line_panel(&mut self, chosen: bool, t: Theme, cx: &mut Context<Self>) -> Div {
+        let choices = self.line_choices(chosen, false, t, cx);
         let panel = div()
             .p(px(6.0))
             .flex()
@@ -221,8 +251,7 @@ impl Viewer {
                     cx.notify();
                 }
             }))
-            .child(dashes)
-            .children(ends);
+            .child(choices);
         // Where there is room, above the button or below it.
         let place = anchored().anchor(Anchor::BottomLeft).snap_to_window_with_margin(px(8.0)).child(panel);
         div().absolute().left(px(-8.0)).top(px(-4.0)).child(deferred(place))

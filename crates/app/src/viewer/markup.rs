@@ -347,6 +347,9 @@ impl Slot {
     }
 }
 
+/// How wide the options of a tool are when they are beside the tools.
+const BESIDE: f32 = 180.0;
+
 /// How wide a button in that bar is with the room after it, and a line between groups.
 const SLOT: f32 = 32.0;
 const BETWEEN: f32 = 11.0;
@@ -3108,9 +3111,10 @@ impl Viewer {
     }
 
     /// Buttons for the font, and for bold and italic.
-    fn face_control(&mut self, chosen: bool, t: Theme, cx: &mut Context<Self>) -> Div {
+    fn face_control(&mut self, chosen: bool, upright: bool, t: Theme, cx: &mut Context<Self>) -> Div {
         let now = self.face_now(chosen, cx);
-        let row = || div().flex().items_center().gap(px(2.0));
+        // Upright, the last two are on a row of their own.
+        let row = || div().flex().when(upright, |d| d.flex_wrap()).items_center().gap(px(2.0));
         let button = |id: &'static str, label: &'static str, tip: &'static str, on: bool| {
             div()
                 .id(id)
@@ -3132,7 +3136,7 @@ impl Viewer {
         });
         row()
             .children(families)
-            .child(div().w(px(1.0)).h(px(18.0)).mx(px(3.0)).bg(t.line))
+            .child(if upright { div().w_full() } else { between(t) })
             .child(
                 button("bold", "B", "Bold (Ctrl+B)", now.bold)
                     .font_weight(FontWeight::BOLD)
@@ -3154,7 +3158,12 @@ impl Viewer {
     /// Stands for no filling, first among the colours.
     /// The figures to choose from, which stay there as long as the tool is in use.
     fn figures(&self, now: Figure, t: Theme, cx: &mut Context<Self>) -> Div {
-        let one = |icon: &'static str, tip: &'static str, which: Figure| {
+        bar(t).children(self.figure_buttons(now, t, cx))
+    }
+
+    fn figure_buttons(&self, now: Figure, t: Theme, cx: &mut Context<Self>) -> [Stateful<Div>; 5] {
+        let all = [("box", "Box", Figure::Box), ("oval", "Oval", Figure::Oval), ("triangle", "Triangle", Figure::Triangle), ("line", "Line", Figure::Line), ("arrow", "Arrow", Figure::Arrow)];
+        all.map(|(icon, tip, which)| {
             let look = if now == which { Look::On } else { Look::Normal };
             icon_button(icon, tip, look, t).on_click(cx.listener(move |this, _, _, cx| {
                 this.finish_markup(cx);
@@ -3162,13 +3171,7 @@ impl Viewer {
                 this.markup.tool = Some(Tool::Figure(which));
                 cx.notify();
             }))
-        };
-        bar(t)
-            .child(one("box", "Box", Figure::Box))
-            .child(one("oval", "Oval", Figure::Oval))
-            .child(one("triangle", "Triangle", Figure::Triangle))
-            .child(one("line", "Line", Figure::Line))
-            .child(one("arrow", "Arrow", Figure::Arrow))
+        })
     }
 
     /// Closes with a press anywhere else.
@@ -3508,7 +3511,9 @@ impl Viewer {
         let room = self.view.1 - 120.0;
         // They are for what is chosen, if that is what the tool makes.
         let chosen = self.fits_tool();
+        let beside = self.has_options_beside(cx);
         let options = match self.markup.tool {
+            _ if beside => None,
             Some(tool @ (Tool::Mark(_) | Tool::Comment | Tool::Text | Tool::Draw | Tool::Figure(_))) => {
                 let (all, now) = (Markup::palette(tool), self.color_now(chosen).unwrap_or(self.markup.paint(tool).color));
                 let size = match tool {
@@ -3520,38 +3525,17 @@ impl Viewer {
                 };
                 let size = size.map(|what| self.size_control(what, chosen, (true, room), t, cx));
                 // On two rows, as one would be too wide for many windows.
-                let faces = (tool == Tool::Text).then(|| self.face_control(chosen, t, cx));
+                let faces = (tool == Tool::Text).then(|| self.face_control(chosen, false, t, cx));
                 let figure = if let Tool::Figure(figure) = tool { Some(figure) } else { None };
                 // What is chosen can be another one than what the tool makes.
                 let own = self.chosen().filter(|_| chosen).and_then(|(_, a)| if let Kind::Figure(f) = a.kind { Some(f) } else { None });
                 let figure = own.or(figure);
-                // These are always there, so that choosing something moves nothing.
-                let more = matches!(tool, Tool::Text | Tool::Figure(_)).then(|| {
-                    let stack = if chosen {
-                        self.stack_control(true, t, cx)
-                    } else {
-                        div().child(icon_button("layers", "Order", Look::Disabled, t))
-                    };
-                    let delete = icon_button("delete", "Delete (Del)", if chosen { Look::Normal } else { Look::Disabled }, t);
-                    let delete = delete.on_click(cx.listener(|this, _, window, cx| {
-                        if this.fits_tool() {
-                            this.delete_chosen(window, cx);
-                        }
-                    }));
-                    div().flex().flex_none().items_center().gap(px(2.0)).child(between(t)).child(stack).child(delete)
-                });
+                let more = matches!(tool, Tool::Text | Tool::Figure(_)).then(|| div().flex().flex_none().items_center().child(between(t)).child(self.order_and_delete(chosen, t, cx)));
                 let row = if let Some(figure) = figure {
                     self.figure_rows(figure, chosen, (true, room), more.unwrap_or_else(div), t, cx)
                 } else {
                     let row = div().flex().flex_wrap().items_center().gap(px(2.0)).child(self.colors(all, Some(now), chosen, true, t, cx));
-                    let on = self.markup.options.freehand;
-                    let freehand = (tool == Tool::Mark(Mark::Highlight)).then(|| {
-                        let button = div().id("freehand").h(px(30.0)).px(px(8.0)).flex().items_center().rounded(px(6.0)).tooltip(tip("Draw freely, also over text".into()));
-                        button.map(|d| if on { d.bg(t.pressed) } else { d.hover(|s| s.bg(t.hover)) }).child("Freehand").on_click(cx.listener(|this, _, _, cx| {
-                            this.markup.options.freehand = !this.markup.options.freehand;
-                            cx.notify();
-                        }))
-                    });
+                    let freehand = (tool == Tool::Mark(Mark::Highlight)).then(|| self.freehand_switch(t, cx));
                     let row = row.when(size.is_some() || freehand.is_some(), |d| d.child(between(t))).children(freehand);
                     row.children(size).children(more)
                 };
@@ -3564,19 +3548,85 @@ impl Viewer {
             _ => None,
         };
         let figures = match self.markup.tool {
+            _ if beside => None,
             Some(Tool::Figure(now)) => Some(self.figures(now, t, cx)),
             Some(Tool::Field) => Some(self.field_kinds(t, cx)),
             _ => None,
         };
         let tools = self.draw_slots(t, cx);
         let below = div().absolute().bottom(px(16.0)).w_full().flex().flex_col().items_center().gap(px(8.0)).children(options).children(figures);
-        // What belongs to a tool stays below the pages, as it is wide.
-        let beside = div().absolute().top_0().h_full().flex().flex_col().justify_center();
+        // What has more to say than colours and sizes stays below the pages, as it is wide.
+        let column = beside.then(|| self.options_beside(chosen, t, cx));
+        let beside = div().absolute().top_0().h_full().flex().items_center().gap(px(8.0));
         match Settings::of(cx).tools_side {
             ToolsSide::Bottom => below.child(tools),
-            ToolsSide::Left => div().absolute().top_0().left_0().size_full().child(below).child(beside.left(px(12.0)).child(tools)),
-            ToolsSide::Right => div().absolute().top_0().left_0().size_full().child(below).child(beside.right(px(SCROLLBAR + 6.0)).child(tools)),
+            ToolsSide::Left => div().absolute().top_0().left_0().size_full().child(below).child(beside.left(px(12.0)).child(tools).children(column)),
+            ToolsSide::Right => div().absolute().top_0().left_0().size_full().child(below).child(beside.right(px(SCROLLBAR + 6.0)).children(column).child(tools)),
         }
+    }
+
+    /// Whether the options of the tool in use are in a column beside the tools, for which there has to be room.
+    pub(super) fn has_options_beside(&self, cx: &App) -> bool {
+        let tool = matches!(self.markup.tool, Some(Tool::Mark(_) | Tool::Comment | Tool::Text | Tool::Draw | Tool::Erase | Tool::Figure(_)));
+        tool && self.view.0 >= 420.0 && Settings::of(cx).tools_side != ToolsSide::Bottom
+    }
+
+    fn options_beside(&mut self, chosen: bool, t: Theme, cx: &mut Context<Self>) -> Div {
+        let Some(tool) = self.markup.tool else { return div() };
+        // The lists open upwards, from about the middle.
+        let room = self.view.1 / 2.0 - 60.0;
+        let line = || div().w_full().h(px(1.0)).my(px(3.0)).bg(t.line);
+        let panel = bar(t).id("options-beside").flex_col().items_start().gap(px(4.0)).when(tool != Tool::Erase, |d| d.w(px(BESIDE))).max_h(px(self.view.1 - 16.0));
+        // In a low window the last ones can be scrolled to.
+        let panel = panel.overflow_y_scroll();
+        let panel = match tool {
+            Tool::Erase => panel.child(self.size_control(Measure::Eraser, false, (true, room), t, cx)),
+            Tool::Figure(figure) => {
+                let own = self.chosen().filter(|_| chosen).and_then(|(_, a)| if let Kind::Figure(f) = a.kind { Some(f) } else { None });
+                let kinds = div().flex().children(self.figure_buttons(figure, t, cx));
+                let looks = self.figure_column(own.unwrap_or(figure), chosen, room, t, cx);
+                panel.child(kinds).child(line()).child(looks).child(line()).child(self.order_and_delete(chosen, t, cx))
+            }
+            _ => {
+                let (all, now) = (Markup::palette(tool), self.color_now(chosen).unwrap_or(self.markup.paint(tool).color));
+                let colors = self.colors(all, Some(now), chosen, true, t, cx).flex_wrap();
+                let marks = tool == Tool::Mark(Mark::Highlight);
+                let size = match tool {
+                    Tool::Text => Some(Measure::Text),
+                    Tool::Draw => Some(Measure::Pen),
+                    _ if marks && self.marks_freely(self.current_page()) => Some(Measure::Marker),
+                    _ => None,
+                };
+                let size = size.map(|what| self.size_control(what, chosen, (true, room), t, cx));
+                let faces = (tool == Tool::Text).then(|| self.face_control(chosen, true, t, cx));
+                let freehand = marks.then(|| self.freehand_switch(t, cx));
+                let more = (tool == Tool::Text).then(|| self.order_and_delete(chosen, t, cx));
+                let panel = panel.children(faces).child(colors).children(freehand).children(size);
+                panel.when(more.is_some(), |d| d.child(line())).children(more)
+            }
+        };
+        div().child(panel)
+    }
+
+    fn freehand_switch(&self, t: Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+        let on = self.markup.options.freehand;
+        let button = div().id("freehand").h(px(30.0)).px(px(8.0)).flex().items_center().rounded(px(6.0)).tooltip(tip("Draw freely, also over text".into()));
+        button.map(|d| if on { d.bg(t.pressed) } else { d.hover(|s| s.bg(t.hover)) }).child("Freehand").on_click(cx.listener(|this, _, _, cx| {
+            this.markup.options.freehand = !this.markup.options.freehand;
+            cx.notify();
+        }))
+    }
+
+    /// For what is chosen. They are always there, so that choosing something moves nothing.
+    fn order_and_delete(&mut self, chosen: bool, t: Theme, cx: &mut Context<Self>) -> Div {
+        let stack = if chosen { self.stack_control(true, t, cx) } else { div().child(icon_button("layers", "Order", Look::Disabled, t)) };
+        let delete = icon_button("delete", "Delete (Del)", if chosen { Look::Normal } else { Look::Disabled }, t);
+        let delete = delete.on_click(cx.listener(|this, _, window, cx| {
+            if this.fits_tool() {
+                this.delete_chosen(window, cx);
+            }
+        }));
+        div().flex().flex_none().items_center().gap(px(2.0)).child(stack).child(delete)
     }
 
     /// The tools in their groups. Those that have no room go in the list at the end, before those that are always there.
@@ -3806,7 +3856,7 @@ impl Viewer {
             let row = div().flex().flex_wrap().items_center().gap(px(2.0));
             row.when(!locked, |d| d.children(colors).children(size).children(pen).children(crop).child(div().flex_1()).child(tail))
         };
-        let faces = has_faces.then(|| self.face_control(true, t, cx));
+        let faces = has_faces.then(|| self.face_control(true, false, t, cx));
 
         let fixed = a.as_ref().filter(|a| a.fixed_text || a.kind == Kind::Text).map(|a| a.text.clone());
         let is_fixed = fixed.is_some();

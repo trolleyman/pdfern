@@ -3299,6 +3299,7 @@ impl Viewer {
         // What belongs to a tool can be wider than the bar with all of them.
         let bars = match self.markup.tool {
             None if beside => 0.0,
+            Some(_) if self.has_options_beside(cx) => 0.0,
             None => TOOLS.min(self.view.0),
             Some(_) if self.has_field_bar() => 620.0,
             Some(_) => TOOLS.min(self.view.0),
@@ -3307,7 +3308,7 @@ impl Viewer {
         match () {
             _ if !self.markup.open => (20.0, 560.0),
             _ if room >= 240.0 => (20.0, room.min(560.0)),
-            _ if self.markup.tool.is_none() => (if beside { 20.0 } else { 68.0 }, 560.0),
+            _ if self.markup.tool.is_none() || self.has_options_beside(cx) => (if beside { 20.0 } else { 68.0 }, 560.0),
             _ if self.has_field_bar() => (212.0, 560.0),
             _ => (118.0, 560.0),
         }
