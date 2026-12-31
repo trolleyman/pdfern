@@ -1776,6 +1776,7 @@ impl Viewer {
         }
         self.focus.focus(window, cx);
         self.picked.active = false;
+        self.marking.choose(None);
         self.aimed = self.point_on_page(e.position).0;
         if self.beside.is_some() {
             self.beside_down(cx);
@@ -3832,7 +3833,7 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &EditText, _, cx| this.start_editing_text(cx)))
             .on_action(cx.listener(|this, _: &DeleteAnnotations, _, cx| this.delete_annotations(cx)))
             .on_action(cx.listener(|this, _: &SelectAll, _, cx| {
-                if this.pick_all_pages() || this.group_all(cx) {
+                if this.pick_all_pages() || this.choose_all_bookmarks() || this.group_all(cx) {
                     return cx.notify();
                 }
                 this.selection = this.sizes.len().checked_sub(1).map(|last| ((0, 0), (last, usize::MAX)));

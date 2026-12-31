@@ -137,6 +137,7 @@ impl Viewer {
             return self.say("There is only 1 page, so it can't be split", cx);
         }
         self.picked.active = false;
+        self.marking.choose(None);
         let mut marks: Vec<(usize, String)> = document
             .bookmarks()
             .into_iter()

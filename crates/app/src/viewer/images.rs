@@ -200,6 +200,7 @@ impl Viewer {
         let Some(document) = (if self.beside.is_some() { self.base() } else { self.document.clone() }) else { return };
         // The Delete key is not for the pages while this is open.
         self.picked.active = false;
+        self.marking.choose(None);
         let [custom, range] = [("dpi", "200".to_string()), ("2-10", written_pages(&pages))].map(|(name, text)| {
             cx.new(|cx| {
                 let mut field = Field::new(name, cx);

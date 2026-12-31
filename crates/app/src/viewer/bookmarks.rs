@@ -30,6 +30,21 @@ pub(super) fn left_over(all: &[Bookmark], gone: impl Fn(usize) -> bool) -> Vec<u
     out
 }
 
+/// Those of the chosen bookmarks that are not inside another chosen one, as they go together with it.
+fn outermost(all: &[Bookmark], chosen: &HashSet<u32>) -> Vec<u32> {
+    let mut out = vec![];
+    let mut at = 0;
+    while at < all.len() {
+        if chosen.contains(&all[at].id) {
+            out.push(all[at].id);
+            at = end_of(all, at);
+        } else {
+            at += 1;
+        }
+    }
+    out
+}
+
 /// Where a dragged bookmark would go.
 #[derive(Clone, Copy)]
 struct Gap {
@@ -42,6 +57,9 @@ pub(super) struct Marking {
     field: Entity<Field>,
     /// The one whose title is being typed.
     naming: Option<u32>,
+    /// Those that are chosen, and the one from which Shift chooses others.
+    chosen: HashSet<u32>,
+    anchor: Option<u32>,
     /// One is being dragged, rather than only pressed.
     pub(super) held: bool,
     gap: Option<Gap>,
@@ -80,17 +98,24 @@ fn reader_at(all: &[Bookmark], place: (usize, f32)) -> Option<usize> {
 
 impl Marking {
     pub(super) fn new(cx: &mut Context<Viewer>) -> Marking {
-        Marking { field: cx.new(|cx| Field::new("Title", cx)), naming: None, held: false, gap: None, room: 0, grab: 0.0, away: HashMap::new(), moved: None, finding: false, followed: None, reader: None }
+        Marking { field: cx.new(|cx| Field::new("Title", cx)), naming: None, chosen: HashSet::new(), anchor: None, held: false, gap: None, room: 0, grab: 0.0, away: HashMap::new(), moved: None, finding: false, followed: None, reader: None }
     }
 
     pub(super) fn field(&self) -> &Entity<Field> {
         &self.field
     }
 
+    /// Chooses only this one, or none.
+    pub(super) fn choose(&mut self, id: Option<u32>) {
+        self.chosen = id.into_iter().collect();
+        self.anchor = id;
+    }
+
     /// For another document.
     pub(super) fn reset(&mut self) {
         (self.naming, self.held, self.gap, self.finding) = (None, false, None, false);
         self.away.clear();
+        self.choose(None);
         (self.followed, self.reader) = (None, None);
     }
 }
@@ -203,6 +228,7 @@ impl Viewer {
         let title = selected.unwrap_or_else(|| format!("Page {}", page + 1));
         match document.add_bookmark(NewBookmark { title, depth: 0, page, height }, place) {
             Ok((new, id)) => {
+                self.marking.choose(None);
                 // Its title belongs to the same step to undo.
                 self.preview_sizes(new, "add bookmark", cx);
                 self.start_typing_title(id, window, cx);
@@ -218,10 +244,34 @@ impl Viewer {
         self.change_bookmarks(document.retarget_bookmark(id, page, height), "change bookmark", cx);
     }
 
-    pub(super) fn delete_bookmark(&mut self, id: u32, cx: &mut Context<Self>) {
+    /// The chosen ones that are not hidden inside a folded one.
+    pub(super) fn chosen_bookmarks(&self) -> HashSet<u32> {
+        self.shown_bookmarks().into_iter().map(|i| self.bookmarks[i].id).filter(|id| self.marking.chosen.contains(id)).collect()
+    }
+
+    /// Deletes the chosen ones, with what is inside them.
+    pub(super) fn delete_bookmarks(&mut self, cx: &mut Context<Self>) {
         self.finish_markup(cx);
-        let Some(document) = self.document.clone() else { return };
-        self.change_bookmarks(document.remove_bookmark(id), "delete bookmark", cx);
+        let chosen = self.chosen_bookmarks();
+        let ids = outermost(&self.bookmarks, &chosen);
+        let Some(document) = self.document.clone().filter(|_| !ids.is_empty()) else { return };
+        let what = if chosen.len() == 1 { "delete bookmark" } else { "delete bookmarks" };
+        self.change_bookmarks(document.remove_bookmarks(&ids), what, cx);
+    }
+
+    /// Chooses every one that shows, if the last press was on one.
+    pub(super) fn choose_all_bookmarks(&mut self) -> bool {
+        if !self.has_bookmarks_chosen() {
+            return false;
+        }
+        self.marking.chosen = self.shown_bookmarks().into_iter().map(|i| self.bookmarks[i].id).collect();
+        true
+    }
+
+    /// Whether keys are for the chosen bookmarks, which the sidebar then shows. They are not if something on a page was chosen since.
+    pub(super) fn has_bookmarks_chosen(&self) -> bool {
+        let shows = self.shows_sidebar() && self.side == Side::Bookmarks && self.marking.naming.is_none();
+        shows && self.beside.is_none() && self.markup.chosen_place().is_none() && !self.markup.is_typing_text() && !self.markup.is_typing_form() && !self.chosen_bookmarks().is_empty()
     }
 
     /// Makes bookmarks of the headings, which are found by reading the whole document.
@@ -340,11 +390,25 @@ impl Viewer {
         window.prevent_default();
         self.focus.focus(window, cx);
         self.finish_markup(cx);
+        self.arrange_release();
         self.picked.active = false;
         self.mouse = e.position;
-        if e.click_count == 2 {
+        if e.modifiers.secondary(cx) {
+            if !self.marking.chosen.remove(&id) {
+                self.marking.chosen.insert(id);
+            }
+            self.marking.anchor = Some(id);
+        } else if e.modifiers.shift {
+            let shown: Vec<u32> = self.shown_bookmarks().into_iter().map(|i| self.bookmarks[i].id).collect();
+            let place = |id: u32| shown.iter().position(|i| *i == id);
+            let Some(to) = place(id) else { return };
+            let from = self.marking.anchor.and_then(place).unwrap_or(to);
+            self.marking.anchor = Some(shown[from]);
+            self.marking.chosen = shown[from.min(to)..=from.max(to)].iter().copied().collect();
+        } else if e.click_count == 2 {
             self.start_naming(id, window, cx);
         } else {
+            self.marking.choose(Some(id));
             self.drag = Some(Drag::Bookmark(id, e.position));
         }
         cx.notify();
@@ -616,6 +680,7 @@ impl Viewer {
         let into = self.marking.gap.filter(|g| g.line.is_none()).and_then(|g| g.place.inside);
         let menu = self.popup.as_ref().map(|p| p.subject);
         let reader = self.reader_row(&shown).map(|row| shown[row]);
+        let chosen = if self.has_bookmarks_chosen() { self.chosen_bookmarks() } else { HashSet::new() };
         let row = |i: &usize| {
             let b = &self.bookmarks[*i];
             let id = b.id;
@@ -669,8 +734,10 @@ impl Viewer {
                     _ => d,
                 })
                 .map(|d| match () {
-                    _ if into == Some(id) || menu == Some(Subject::Bookmark(id)) => d.bg(t.pressed),
+                    _ if into == Some(id) => d.bg(t.pressed),
                     _ if held => d,
+                    _ if chosen.contains(&id) => d.bg(t.accent.opacity(0.28)),
+                    _ if menu == Some(Subject::Bookmark(id)) => d.bg(t.pressed),
                     _ if is_reader => d.bg(t.accent.opacity(0.14)),
                     _ => d.hover(|s| s.bg(t.hover)),
                 })
@@ -679,6 +746,11 @@ impl Viewer {
                     window.prevent_default();
                     this.focus.focus(window, cx);
                     this.finish_markup(cx);
+                    this.arrange_release();
+                    this.picked.active = false;
+                    if !this.chosen_bookmarks().contains(&id) {
+                        this.marking.choose(Some(id));
+                    }
                     this.open_popup(e.position, Subject::Bookmark(id), cx);
                 }))
                 .child(fold)
@@ -701,7 +773,7 @@ impl Viewer {
 
 #[cfg(test)]
 mod tests {
-    use super::{gap_at, left_over, place_of, reader_at};
+    use super::{gap_at, left_over, outermost, place_of, reader_at};
     use pdfrond::{Bookmark, BookmarkPlace, Target};
 
     #[test]
@@ -716,6 +788,18 @@ mod tests {
         assert_eq!(left_over(&all, |p| p == 1), [1], "one with others that still lead somewhere stays");
         assert_eq!(left_over(&all, |p| p < 3), [0]);
         assert!(left_over(&all, |_| false).is_empty());
+    }
+
+    #[test]
+    fn chosen_bookmarks_go_with_what_is_inside() {
+        let mark = |(i, depth)| Bookmark { id: i as u32, title: String::new(), depth, open: true, target: None };
+        // 0 has 1 and 3 inside, and 1 has 2.
+        let all: Vec<Bookmark> = [0, 1, 2, 1, 0].into_iter().enumerate().map(mark).collect();
+        let of = |ids: &[u32]| outermost(&all, &ids.iter().copied().collect());
+        assert_eq!(of(&[2, 0, 3]), [0]);
+        assert_eq!(of(&[4, 2, 1]), [1, 4]);
+        assert_eq!(of(&[2, 3]), [2, 3]);
+        assert!(of(&[]).is_empty());
     }
 
     #[test]

@@ -47,6 +47,9 @@ and can be turned on in the settings on other systems.
 Pages are changed in the sidebar. Drag them to another place, choose several with Ctrl or Shift, and use the right mouse button for the rest.
 A PDF or picture that is dropped there is added. Pages can also be dragged onto the tab of another file, or out of the window.
 
+Bookmarks have a list of their own in the sidebar. A click goes to where one leads, and two clicks rename it. Several can be selected with Ctrl or Shift,
+to delete them together with the right mouse button.
+
 ### Headers and footers
 
 Click twice at the top or bottom of a page, or use "Header and footer" in the menu, and type on the page itself: on the left, in the middle or on the

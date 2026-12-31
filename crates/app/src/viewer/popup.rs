@@ -38,9 +38,10 @@ impl Viewer {
 
     pub(super) fn draw_popup(&self, t: Theme, cx: &mut Context<Self>) -> Option<Div> {
         let popup = self.popup.as_ref()?;
-        let row = |icon: &'static str, name: &'static str, action: Action| {
+        let row = |icon: &'static str, name: &str, action: Action| {
+            let name = SharedString::from(name.to_string());
             div()
-                .id(name)
+                .id(name.clone())
                 .px_2()
                 .h(px(ROW))
                 .flex()
@@ -58,14 +59,16 @@ impl Viewer {
         };
         // What removes something comes last, below a line.
         let (rows, last) = match popup.subject {
-            Subject::Bookmark(id) => (
-                vec![
-                    row("plus", "New bookmark", Box::new(move |this, window, cx| this.new_bookmark(Some(id), window, cx))),
-                    row("pen", "Rename", Box::new(move |this, window, cx| this.start_naming(id, window, cx))),
-                    row("bookmark", "Set destination to current view", Box::new(move |this, _, cx| this.retarget_bookmark(id, cx))),
-                ],
-                row("delete", "Delete", Box::new(move |this, _, cx| this.delete_bookmark(id, cx))),
-            ),
+            Subject::Bookmark(id) => {
+                let count = self.chosen_bookmarks().len();
+                let mut rows = vec![row("plus", "New bookmark", Box::new(move |this, window, cx| this.new_bookmark(Some(id), window, cx)))];
+                if count < 2 {
+                    rows.push(row("pen", "Rename", Box::new(move |this, window, cx| this.start_naming(id, window, cx))));
+                    rows.push(row("bookmark", "Set destination to current view", Box::new(move |this, _, cx| this.retarget_bookmark(id, cx))));
+                }
+                let delete = if count < 2 { "Delete".into() } else { format!("Delete {count} bookmarks") };
+                (rows, row("delete", &delete, Box::new(move |this, _, cx| this.delete_bookmarks(cx))))
+            }
             Subject::Attachment(at) => {
                 let open = self.can_open_attachment(at).then(|| row("open", "Open", Box::new(move |this, window, cx| this.open_attachment(at, window, cx))));
                 let mut rows: Vec<_> = open.into_iter().collect();
