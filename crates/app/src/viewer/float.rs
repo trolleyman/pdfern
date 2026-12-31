@@ -35,6 +35,26 @@ pub(super) struct Float {
     version: Arc<Document>,
     /// What lies above it on the page, and the part that this covers. Otherwise it would hide that while it floats.
     above: Option<(Arc<RenderImage>, [u32; 4])>,
+    /// Which ones those are.
+    over: Vec<usize>,
+}
+
+/// What was added after something and overlaps it. The page shows those too, so what tints is not one of them: without the page below it,
+/// a highlight would cover its words.
+fn lying_over(all: &[Annotation], now: &Annotation, along: &[usize]) -> Vec<usize> {
+    let meets = |r: [f32; 4]| r[0] < now.rect[2] && r[2] > now.rect[0] && r[1] < now.rect[3] && r[3] > now.rect[1];
+    all.iter().filter(|a| a.id > now.id && !a.tints && !along.contains(&a.id) && meets(a.rect)).map(|a| a.id).collect()
+}
+
+/// Some of what is on a page, without its paper.
+fn picture_of(version: &Document, page: usize, scale: f32, area: [u32; 4], ids: Vec<usize>) -> Option<Arc<RenderImage>> {
+    if ids.is_empty() || area[2] == 0 || area[3] == 0 {
+        return None;
+    }
+    let mut r = version.render_some(page, scale, area, Show::Only(ids)).ok()?;
+    // GPUI wants BGRA.
+    r.rgba.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
+    Some(Arc::new(RenderImage::new([image::Frame::new(image::RgbaImage::from_raw(r.width, r.height, r.rgba)?)])))
 }
 
 impl Float {
@@ -156,7 +176,7 @@ impl Viewer {
             if !still && !float.cut && looks_same(&float.shown, &now) {
                 float.by = (now.rect[0] - float.shown.rect[0], now.rect[1] - float.shown.rect[1]);
                 float.version = version;
-                return;
+                return self.look_above(&now);
             }
             let was = float.shown.rect;
             let grown = |a: usize| (now.rect[a + 2] - now.rect[a]) / (was[a + 2] - was[a]).max(0.01);
@@ -166,7 +186,7 @@ impl Viewer {
                 float.grown = grown;
                 float.by = (now.rect[0] - was[0], now.rect[1] - was[1]);
                 float.version = version;
-                return;
+                return self.look_above(&now);
             }
         }
         let all = version.annotations(page);
@@ -176,37 +196,41 @@ impl Viewer {
         let together = all.iter().filter(|a| along.contains(&a.id)).map(|a| a.rect);
         let outer = together.fold(now.rect, |a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]);
         let (area, cut) = area_of(outer, version.page_size(page), scale);
-        let ids: Vec<usize> = [now.id].into_iter().chain(along.iter().copied()).collect();
-        let draw = |area: [u32; 4], show: Show| {
-            if area[2] == 0 || area[3] == 0 {
-                return None;
-            }
-            let mut r = version.render_some(page, scale, area, show).ok()?;
-            // GPUI wants BGRA.
-            r.rgba.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
-            Some(Arc::new(RenderImage::new([image::Frame::new(image::RgbaImage::from_raw(r.width, r.height, r.rgba)?)])))
-        };
-        let image = if self.markup.is_blank() { None } else { draw(area, Show::Only(ids.clone())) };
+        // A box that says nothing has something else in it, but the marks on it stay.
+        let own = Some(now.id).filter(|_| !self.markup.is_blank());
+        let image = picture_of(&version, page, scale, area, own.into_iter().chain(along.iter().copied()).collect());
         // The same as before, unless it is for something else or for another zoom.
-        let above = match self.float.as_mut().filter(|f| (f.page, f.id, f.scale) == (page, id, scale)) {
-            Some(old) if old.along == along => old.above.take(),
-            _ => {
-                let rects = all.iter().filter(|a| a.id > now.id && !along.contains(&a.id)).map(|a| a.rect);
-                let all = rects.reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]);
-                let area = all.map(|r| area_of(r, version.page_size(page), scale).0);
-                let area = area.filter(|a| (a[2] as f32 * a[3] as f32) < LARGEST);
-                area.and_then(|area| Some((draw(area, Show::Above(ids.clone()))?, area)))
-            }
-        };
-        let new = Float { page, id, image, area, scale, by: (0.0, 0.0), grown: (1.0, 1.0), wanted: None, cut, shown: now, along, version, above };
+        let same = self.float.as_mut().filter(|f| (f.page, f.id, f.scale) == (page, id, scale));
+        let (above, over) = same.map(|f| (f.above.take(), std::mem::take(&mut f.over))).unwrap_or_default();
+        let seen = now.clone();
+        let new = Float { page, id, image, area, scale, by: (0.0, 0.0), grown: (1.0, 1.0), wanted: None, cut, shown: now, along, version, above, over };
         let old = self.float.replace(new);
         self.retired.extend(old.into_iter().flat_map(Float::into_images));
+        self.look_above(&seen);
         if begins && id.is_some() {
             self.drop_kept_float(page, id);
             self.redraw_page(page);
         } else if changed {
             self.redraw_page(page);
         }
+    }
+
+    /// Draws what lies above it where it is now, if that is something else than before.
+    fn look_above(&mut self, now: &Annotation) {
+        let Some(float) = &mut self.float else { return };
+        let all = float.version.annotations(float.page);
+        let over = lying_over(&all, now, &float.along);
+        if over == float.over {
+            return;
+        }
+        let rects = all.iter().filter(|a| over.contains(&a.id)).map(|a| a.rect);
+        let outer = rects.reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]);
+        let area = outer.map(|r| area_of(r, float.version.page_size(float.page), float.scale).0);
+        let area = area.filter(|a| (a[2] as f32 * a[3] as f32) < LARGEST);
+        let above = area.and_then(|area| Some((picture_of(&float.version, float.page, float.scale, area, over.clone())?, area)));
+        float.over = over;
+        let old = std::mem::replace(&mut float.above, above);
+        self.retired.extend(old.map(|a| a.0));
     }
 
     /// Its picture from the last time would stay behind at its old place.
@@ -249,7 +273,24 @@ impl Viewer {
 
 #[cfg(test)]
 mod tests {
-    use super::area_of;
+    use super::{area_of, lying_over};
+    use pdfrond::{Document, Mark, New, Shape};
+
+    /// A box, then a highlight over it, one elsewhere, and two more boxes, of which the first overlaps it.
+    #[test]
+    fn highlights_do_not_lie_over() {
+        let mut page = Document::blank(200.0, 200.0).unwrap();
+        let text = |top: f32| New::Text { shape: Shape::new([20.0, top, 100.0, top + 30.0]), text: "x", faces: &[], size: 10.0, color: [0; 3], grows: false };
+        let mark = |top: f32| [[20.0, top, 60.0, top + 10.0]];
+        let (over, away) = (mark(35.0), mark(150.0));
+        let highlight = |parts| New::Mark { mark: Mark::Highlight, parts, turn: 0, color: [255, 214, 10] };
+        for new in [text(30.0), highlight(&over), highlight(&away), text(45.0), text(120.0)] {
+            page = page.annotate(0, new).unwrap().0;
+        }
+        let all = page.annotations(0);
+        assert_eq!(lying_over(&all, &all[0], &[]), [3]);
+        assert_eq!(lying_over(&all, &all[0], &[3]), [0; 0]);
+    }
 
     #[test]
     fn areas_stay_on_the_page() {

@@ -100,6 +100,7 @@ fn as_annotation(c: &Chosen, shape: Shape) -> Annotation {
         dash: Default::default(),
         ends: Default::default(),
         locked: false,
+        tints: false,
         fixed_text: true,
         strokes: Default::default(),
     }

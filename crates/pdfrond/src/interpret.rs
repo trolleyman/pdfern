@@ -537,7 +537,7 @@ impl<'a> Interpreter<'a> {
     }
 
     pub fn page(&mut self, page: &Page) {
-        if !matches!(self.show, crate::Show::Only(_) | crate::Show::Above(_)) {
+        if !matches!(self.show, crate::Show::Only(_)) {
             self.contents(page);
         }
         self.annotations(page);
@@ -587,7 +587,6 @@ impl<'a> Interpreter<'a> {
             match &self.show {
                 crate::Show::Without(hidden) if hidden.contains(&id) => continue,
                 crate::Show::Only(shown) if !shown.contains(&id) => continue,
-                crate::Show::Above(below) if below.first().is_some_and(|b| id <= *b) || below.contains(&id) => continue,
                 _ => {}
             }
             let a = self.file.resolve(a);

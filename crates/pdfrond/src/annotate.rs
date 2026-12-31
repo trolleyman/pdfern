@@ -223,6 +223,8 @@ pub struct Annotation {
     pub width: f32,
     /// From 0 for invisible to 1.
     pub opacity: f32,
+    /// Whether it only tints what is below, as highlights do. Drawn without the page, it would cover that.
+    pub tints: bool,
     /// Inside of a figure, and how opaque that is. `opacity` is only for its line.
     pub fill: Option<Rgb>,
     pub fill_opacity: f32,
@@ -1672,6 +1674,7 @@ impl Document {
             ends: self.ends(a).filter(|_| kind == Kind::Figure(Figure::Arrow)).unwrap_or_default(),
             round: self.file.get(a, "PdfrondRound").num().unwrap_or(0.0) as f32,
             opacity: self.file.get(a, "CA").num().map_or(1.0, |v| v.clamp(0.0, 1.0)) as f32,
+            tints: kind == Kind::Mark(Mark::Highlight) || self.file.get(a, "BM").name() == Some("Multiply"),
             locked: flags & 0b1100_0000 != 0,
             fixed_text: flags & 0b10_0100_0000 != 0,
         })

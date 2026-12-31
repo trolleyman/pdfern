@@ -181,6 +181,7 @@ pub(super) fn as_annotation(id: usize, rect: [f32; 4], signed: bool) -> Annotati
         dash: Default::default(),
         ends: Default::default(),
         locked: signed,
+        tints: false,
         fixed_text: true,
         strokes: Default::default(),
     }

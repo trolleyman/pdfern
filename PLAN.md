@@ -10,7 +10,7 @@ written but nobody has used it, and the crash on a Mac with a Touch Bar.
 
 ## From feedback
 
-The numbers are only names for them. What is left, in this order: 18, 16 and 23, 19 and 20, 17, 22, then 12 and 13 on Windows, 15, 7, 21, 9, 8, 10
+The numbers are only names for them. What is left, in this order: 16 and 23, 19 and 20, 17, 22, then 12 and 13 on Windows, 15, 7, 21, 9, 8, 10
 and 11. A release fits after 12 and 13.
 
 - [x] **1. Opacity of a fill.** The picker shows it, but `set_color` drops it. A shape has only one opacity now, so the fill needs one of its own, which
@@ -53,9 +53,8 @@ and 11. A release fits after 12 and 13.
   Linux. The menu of a tab also gets "Copy path". Both are off for what is not saved yet, and not in the web version.
 - [ ] **17. Colours and options of tools are remembered** by the program, for all documents and after a restart: colour, opacity, thickness, font and the
   custom colour of each tool. The pen and text boxes start blue. Changing the colour of something on the page leaves that of the tool alone.
-- [ ] **18. Highlighted words disappear while a text box is chosen.** What was added after the box is drawn once more on top of the page, where a highlight
-  has nothing to tint and covers its words. Only what overlaps the box should be drawn again, and never highlights. Marks on a box that is
-  emptied while typing seem to vanish as well.
+- [x] **18. Highlighted words disappeared while a text box was chosen**, as what was added after the box was drawn once more on top of the page, where a
+  highlight has nothing to tint. Only what overlaps the box is drawn again now, and no highlights. Marks on a box that is emptied stay too.
 - [ ] **19. The highlighter only marks text.** Between lines or just beside text it takes the nearest, rather than starting a stroke. Drawing freely is
   "Freehand" in its bar, off at first, and always on for pages without text.
 - [ ] **20. Double click and drag marks whole words.** It is written, for selecting too, but only works right on a line. To be tested with 19.

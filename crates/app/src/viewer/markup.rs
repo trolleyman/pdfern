@@ -2318,6 +2318,7 @@ impl Viewer {
                     dash: Default::default(),
                     ends: Default::default(),
                     locked: false,
+                    tints: false,
                     fixed_text: false,
                     strokes: Default::default(),
                 };

@@ -150,8 +150,6 @@ pub enum Show {
     Without(Vec<usize>),
     /// Nothing else, not even paper.
     Only(Vec<usize>),
-    /// Only what lies above the first of these and is none of them, and no paper either.
-    Above(Vec<usize>),
 }
 
 /// One version of a document. Changing it makes a new version, which shares most of its memory with this one.
@@ -300,7 +298,7 @@ impl Document {
         let transform = page_transform(page, scale).post_translate(-(area[0] as f32), -(area[1] as f32));
         let mut run = interpret::Interpreter::new(&self.file, &self.cache, size, transform);
         run.canvas = Some(canvas);
-        let paper = !matches!(show, Show::Only(_) | Show::Above(_));
+        let paper = !matches!(show, Show::Only(_));
         run.show = show;
         run.page(page);
         let warnings = run.warnings.into_iter().collect();
