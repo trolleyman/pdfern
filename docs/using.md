@@ -9,6 +9,8 @@ On macOS, Cmd takes the place of Ctrl.
 PDFrond opens PDFs, pictures, and Word, PowerPoint and Markdown files. The last three and pictures become PDFs, and are saved as such.
 Files open in tabs, and one that is open already comes to the front. A tab can be dragged out for a window of its own, or into another window.
 
+The files that were opened last are listed on the start page, and under "Open recent" in the File menu.
+
 Ctrl+K searches everything that is in the menus, which is the quickest way to find something.
 
 ## The tools

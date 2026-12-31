@@ -1,4 +1,4 @@
-//! The files that were opened last, on the empty window and in the menu bar of macOS.
+//! The files that were opened last, on the empty window and in the menus.
 use super::*;
 
 /// How many are kept.
@@ -19,6 +19,12 @@ fn with(all: &[PathBuf], new: PathBuf) -> Vec<PathBuf> {
 pub fn in_words(path: &std::path::Path) -> (String, String) {
     let text = |p: Option<&std::ffi::OsStr>| p.unwrap_or_default().to_string_lossy().into_owned();
     (text(path.file_name()), text(path.parent().and_then(|p| p.file_name())))
+}
+
+/// Both side by side, for a row in a list.
+pub(super) fn name_and_folder(path: &std::path::Path, t: Theme) -> [Div; 2] {
+    let (name, folder) = in_words(path);
+    [div().flex_1().min_w_0().truncate().child(name), div().flex_none().max_w(px(120.0)).truncate().text_color(t.faint).child(folder)]
 }
 
 impl Viewer {
@@ -75,7 +81,6 @@ impl Viewer {
             return None;
         }
         let row = |(i, path): (usize, PathBuf)| {
-            let (name, folder) = in_words(&path);
             div()
                 .id(("recent", i))
                 .px_3()
@@ -86,8 +91,7 @@ impl Viewer {
                 .gap_3()
                 .hover(|s| s.bg(t.hover))
                 .tooltip(crate::style::tip(path.to_string_lossy().into_owned()))
-                .child(div().flex_1().min_w_0().truncate().child(name))
-                .child(div().flex_none().max_w(px(120.0)).truncate().text_color(t.faint).child(folder))
+                .children(name_and_folder(&path, t))
                 .on_click(cx.listener(move |this, _, window, cx| this.open_recent(path.clone(), window, cx)))
         };
         let clear = div()

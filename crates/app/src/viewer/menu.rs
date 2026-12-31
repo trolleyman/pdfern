@@ -23,6 +23,8 @@ pub(super) enum Needs {
     File,
     /// That a tab was closed.
     Closed,
+    /// That files were opened before. The entry has a list of them beside it.
+    Recent,
     Place,
     Return,
     Scans,
@@ -70,6 +72,10 @@ pub(super) fn menus(about: About) -> Menus {
         file.insert(file.len() - 2, e("open", SHOW, File, ShowInFolder));
         file.insert(1, e("page-add", "New tab", Nothing, NewTab));
         file.insert(4, e("reopen-tab", "Reopen closed tab", Closed, ReopenTab));
+        // The menu bar of macOS gets one of its own.
+        if !cfg!(target_os = "macos") {
+            file.insert(4, e("open-recent", "Open recent", Recent, ShowRecent));
+        }
     }
     // A browser has no place to save to. All it can do is download.
     if cfg!(target_family = "wasm") {
@@ -281,6 +287,8 @@ pub(super) struct OpenMenus {
     menu: Option<usize>,
     /// The entry that the keyboard is on.
     entry: Option<usize>,
+    /// The files beside "Open recent", if they show, with the one that the keyboard is on.
+    recent: Option<Option<usize>>,
     /// What had the focus before.
     before: Option<FocusHandle>,
 }
@@ -291,7 +299,7 @@ impl Viewer {
             return self.close_menu(window, cx);
         }
         let before = window.focused(cx);
-        self.menu = Some(OpenMenus { menu: None, entry: None, before });
+        self.menu = Some(OpenMenus { menu: None, entry: None, recent: None, before });
         self.menu_focus.focus(window, cx);
         self.count_scans(cx);
         cx.notify();
@@ -312,6 +320,7 @@ impl Viewer {
             Needs::Undo => open && self.can_undo(),
             Needs::Redo => open && self.can_redo(),
             Needs::Closed => !Settings::of(cx).closed.is_empty(),
+            Needs::Recent => !Settings::of(cx).recent.is_empty(),
             Needs::File => open && self.path().is_some(),
             Needs::Changes => open && self.can_save(cx),
             // Until they are counted, there may be some.
@@ -327,9 +336,33 @@ impl Viewer {
 
     fn use_entry(&mut self, entry: &Entry, window: &mut Window, cx: &mut Context<Self>) {
         if self.can_use(entry.needs, cx) {
+            if entry.needs == Needs::Recent {
+                return self.show_recent(window, cx);
+            }
             self.close_menu(window, cx);
             window.dispatch_action(entry.action.boxed_clone(), cx);
         }
+    }
+
+    /// Opens the menus where the files are that were opened last.
+    pub(super) fn show_recent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let all = menus(self.about_menus());
+        let is_recent = |e: &Option<Entry>| e.as_ref().is_some_and(|e| e.needs == Needs::Recent);
+        let place = all.iter().enumerate().find_map(|(menu, (_, entries))| Some((menu, entries.iter().position(is_recent)?)));
+        let Some((menu, entry)) = place.filter(|_| self.can_use(Needs::Recent, cx)) else { return };
+        if self.menu.is_none() {
+            self.toggle_menu(window, cx);
+        }
+        if let Some(open) = &mut self.menu {
+            (open.menu, open.entry, open.recent) = (Some(menu), Some(entry), Some(Some(0)));
+        }
+        cx.notify();
+    }
+
+    fn use_recent(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = Settings::of(cx).recent.get(at).cloned() else { return };
+        self.close_menu(window, cx);
+        self.open_recent(path, window, cx);
     }
 
     fn menu_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -343,12 +376,22 @@ impl Viewer {
         cx.stop_propagation();
         cx.notify();
         let all = menus(about);
+        let files = Settings::of(cx).recent.len();
         let step = |at: Option<usize>, count: usize| match (at, key) {
             (None, "up") => count - 1,
             (None, _) => 0,
             (Some(at), "up") => (at + count - 1) % count,
             (Some(at), _) => (at + 1) % count,
         };
+        match (open.recent, key) {
+            (Some(Some(at)), "up" | "down") if files > 0 => return open.recent = Some(Some(step(Some(at), files))),
+            (Some(Some(at)), "enter") => return self.use_recent(at, window, cx),
+            (Some(Some(_)), "right") => return,
+            (Some(_), "left") => return open.recent = None,
+            // The mouse opened them, and the keyboard goes on in the menu.
+            (Some(None), "up" | "down") => open.recent = None,
+            _ => {}
+        }
         match (open.menu, open.entry, key) {
             (at, None, "up" | "down") => open.menu = Some(step(at, all.len())),
             (Some(menu), None, "right" | "enter") => open.entry = all[menu].1.iter().position(|e| e.is_some()),
@@ -362,8 +405,8 @@ impl Viewer {
             }
             (_, Some(_), "left") => open.entry = None,
             (_, None, "left") => self.close_menu(window, cx),
-            (Some(menu), Some(entry), "enter") => {
-                if let Some(entry) = &all[menu].1[entry] {
+            (Some(menu), Some(entry), "enter" | "right") => {
+                if let Some(entry) = all[menu].1[entry].as_ref().filter(|e| key == "enter" || e.needs == Needs::Recent) {
                     self.use_entry(entry, window, cx);
                 }
             }
@@ -395,6 +438,11 @@ impl Viewer {
     fn draw_menu(&self, t: Theme, cx: &mut Context<Self>) -> Option<Div> {
         let open = self.menu.as_ref()?;
         const ROW: f32 = 28.0;
+        /// The height of a line between groups, with its margins.
+        const LINE: f32 = 9.0;
+        /// How wide the entries can get, and the files beside them.
+        const ENTRIES: f32 = 320.0;
+        const FILES: f32 = 320.0;
         let panel = || {
             div().p(px(5.0)).flex().flex_col().rounded(px(8.0)).bg(t.panel).border_1().border_color(t.line).shadow_lg().occlude()
         };
@@ -417,18 +465,31 @@ impl Viewer {
                 .child(svg().path("right").size(px(14.0)).text_color(t.faint))
                 .on_hover(cx.listener(move |this, over: &bool, _, cx| {
                     if let Some(open) = this.menu.as_mut().filter(|_| *over) {
-                        (open.menu, open.entry) = (Some(i), None);
+                        (open.menu, open.entry, open.recent) = (Some(i), None, None);
                         cx.notify();
                     }
                 }))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(open) = &mut this.menu {
-                        (open.menu, open.entry) = (Some(i), None);
+                        (open.menu, open.entry, open.recent) = (Some(i), None, None);
                         cx.notify();
                     }
                 }))
         });
         let names = panel().w(px(130.0)).children(names);
+        let recent = open.recent.map(|at| {
+            let files = Settings::of(cx).recent.iter().enumerate();
+            let rows = files.map(|(i, path)| {
+                row(("recent-file", i), at == Some(i), true)
+                    .tooltip(tip(path.to_string_lossy().into_owned()))
+                    .children(recent::name_and_folder(path, t))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.use_recent(i, window, cx);
+                    }))
+            });
+            panel().children(rows.collect::<Vec<_>>())
+        });
         // On a phone they go over the names, and there are no keys.
         let (left, small) = ((self.content.0 - 260.0).clamp(40.0, 134.0), self.is_small());
         let [undone, redone] = self.steps();
@@ -438,6 +499,7 @@ impl Viewer {
                     return div().h(px(1.0)).mx_2().my(px(4.0)).flex_none().bg(t.line).into_any_element();
                 };
                 let can = self.can_use(entry.needs, cx);
+                let has_files = can && entry.needs == Needs::Recent;
                 row(("entry", i), open.entry == Some(i), can)
                     .child(svg().path(entry.icon).size(px(18.0)).flex_none().text_color(t.text))
                     .child(div().flex_1().whitespace_nowrap().child(match entry.needs {
@@ -449,6 +511,16 @@ impl Viewer {
                         d.child(svg().path("check").size(px(16.0)).flex_none().text_color(t.accent))
                     })
                     .children(shortcut(&*entry.action, cx).filter(|_| !small).map(|keys| crate::style::keys(&keys, t.faint.into(), cx).pl_4().flex_none()))
+                    .when(entry.needs == Needs::Recent, |d| d.child(svg().path("right").size(px(14.0)).flex_none().text_color(t.faint)))
+                    .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                        let Some(open) = this.menu.as_mut().filter(|_| *over) else { return };
+                        if has_files {
+                            (open.entry, open.recent) = (Some(i), open.recent.or(Some(None)));
+                        } else if open.recent.take().is_some() {
+                            open.entry = None;
+                        }
+                        cx.notify();
+                    }))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(Some(entry)) = menus(this.about_menus()).get(menu).and_then(|m| m.1.get(i)) {
                             this.use_entry(entry, window, cx);
@@ -456,7 +528,15 @@ impl Viewer {
                     }))
                     .into_any_element()
             });
-            panel().absolute().left(px(left)).top(px(ROW * menu as f32)).min_w(px(230.0)).children(rows)
+            // How far down "Open recent" is, below what comes before it.
+            let above = entries.iter().take(open.entry.unwrap_or(0)).map(|e| if e.is_some() { ROW } else { LINE }).sum::<f32>();
+            let room = self.content.0 - left;
+            // Beside the menu if they fit there, and otherwise over the entries below.
+            let recent = recent.map(|files| match room > ENTRIES + FILES {
+                true => files.absolute().left(relative(1.0)).top(px(above)).w(px(FILES)),
+                false => files.absolute().left(px(20.0)).top(px(above + ROW + 5.0)).w(px(FILES.min(room - 40.0))),
+            });
+            panel().absolute().left(px(left)).top(px(ROW * menu as f32)).min_w(px(230.0)).children(rows).children(recent)
         });
         Some(
             div()
@@ -485,6 +565,15 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::{About, menus};
+
+    #[test]
+    #[cfg(not(target_os = "macos"))]
+    fn recent_files_are_below_open() {
+        let file = menus(About::default()).swap_remove(0).1;
+        let names: Vec<_> = file.iter().map(|e| e.as_ref().map(|e| e.name)).collect();
+        let at = names.iter().position(|n| *n == Some("Open...")).unwrap();
+        assert_eq!(names[at + 1], Some("Open recent"));
+    }
 
     #[test]
     fn menus_are_in_order() {

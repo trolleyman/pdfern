@@ -78,7 +78,7 @@ actions!(
         LineUp, LineDown, ScrollLeft, ScrollRight, PageUp, PageDown, FirstPage, LastPage, Dismiss, Close, Back, Forward, Home, End, ToPage, DeleteAnnotations, Flatten, FindAction, ShowSettings,
         Highlight, Underline, TextBox, Markup, PastePicture, Remove, Save, SaveAs, SaveClean, SaveWord, SaveImages, SplitFile, AddAttachment, SetPassword, Compress, Undo, Redo, UndoTyping, RedoTyping, RotateRight, RotateLeft, Confirm,
         ShowInFolder, ShowAbout, ShowLicences, ShowPrivacy, ShowSource, ShowDocument, RemovePersonal, Recognize, Redact, AddSignature, AddStamp, SignWithCertificate, AddPageNumbers, EditHeaderFooter, EditWatermark, CropPages, AddLink,
-        Bold, Italic, EditText, Hide, HideOthers, ShowAll, Minimize, ZoomWindow, FullScreen, NewTab, NextTab, PreviousTab, ReopenTab, CloseWindow, AddTextBox
+        Bold, Italic, EditText, Hide, HideOthers, ShowAll, Minimize, ZoomWindow, FullScreen, NewTab, NextTab, PreviousTab, ReopenTab, ShowRecent, CloseWindow, AddTextBox
     ]
 );
 
@@ -3802,6 +3802,7 @@ impl Render for Viewer {
                 this.answer_save(window, cx)
             }))
             .on_action(cx.listener(|this, _: &Print, _, cx| this.print(cx)))
+            .on_action(cx.listener(|this, _: &ShowRecent, window, cx| this.show_recent(window, cx)))
             .on_action(cx.listener(|this, e: &OpenRecent, window, cx| this.open_recent(e.0.clone(), window, cx)))
             .on_action(cx.listener(|this, _: &Find, window, cx| this.find(window, cx)))
             .on_action(cx.listener(|this, _: &FindReplace, window, cx| this.find_and_replace(window, cx)))

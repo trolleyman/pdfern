@@ -333,6 +333,18 @@ def main():
         # Otherwise the next one asks about these files again.
         shutil.rmtree(os.path.dirname(settings) + "/recovery", ignore_errors=True)
 
+        # Alt, File, and down to "Open recent", with this file and the other one beside it.
+        shutil.copy(ORIGINAL, PAPER)
+        d.start(APP, PAPER)
+        time.sleep(1.5)
+        d.move(*at(600, 500))
+        time.sleep(1)
+        for key in ["alt", "down", "enter"] + ["down"] * 4 + ["right", "down", "enter"]:
+            d.key(key)
+        time.sleep(1)
+        check("open a recent file from the menu", d.window()["title"], lambda t: "other" in t)
+        d.stop_app()
+
         # The title goes into the gap above the abstract.
         shutil.copy(ORIGINAL, PAPER)
         d.start(APP, PAPER)
