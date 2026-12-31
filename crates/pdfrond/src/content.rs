@@ -383,14 +383,17 @@ impl Document {
                 }
                 StepKind::Picture { ctm, bbox: area, .. } => {
                     let corners = [(area[0], area[1]), (area[2], area[1]), (area[2], area[3]), (area[0], area[3])];
-                    let rect = bounds(corners.map(|p| apply(*ctm, p)));
+                    let whole = bounds(corners.map(|p| apply(*ctm, p)));
+                    let rect = whole;
                     let rect = [rect[0].max(0.0), rect[1].max(0.0), rect[2].min(w), rect[3].min(h)];
                     if rect.iter().any(|v| !v.is_finite()) || rect[2] - rect[0] < 1.0 || rect[3] - rect[1] < 1.0 {
                         continue;
                     }
                     rects.insert(i, rect);
                     let is_unit = *area == [0.0, 0.0, 1.0, 1.0];
-                    let shape = shape_of(*ctm).filter(|_| is_unit).unwrap_or(Shape::new(rect));
+                    // A form that reaches over the edge of the page is still as large as it is. Some say that they are larger than any page.
+                    let fits = whole[2] - whole[0] <= 1.01 * w && whole[3] - whole[1] <= 1.01 * h;
+                    let shape = shape_of(*ctm).filter(|_| is_unit).unwrap_or(Shape::new(if fits { whole } else { rect }));
                     list.push(Item { kind: ItemKind::Picture, rect, shape, text: String::new(), lines: vec![(rect, vec![i])], outline: Default::default(), angle: 0.0, tilted: vec![] });
                 }
                 StepKind::Paint(Some(drawn)) => {
@@ -1102,6 +1105,26 @@ mod tests {
             let back = new.rework(0, &now, &steps(turned), &Rework::Shape(to, first.shape)).unwrap().items(0).unwrap();
             assert!(near(back.list[find(&back, "First")].rect, first.rect), "{rotate}");
         }
+    }
+
+    #[test]
+    fn a_form_keeps_its_size_over_the_edge() {
+        let file = |bbox: &str| {
+            let form = format!("5 0 obj <</Type/XObject/Subtype/Form/BBox[{bbox}]/Length 14>> stream\n0 0 80 60 re f\nendstream endobj\n");
+            let content = "q 1 0 0 1 20 30 cm /X Do Q";
+            Document::open(format!("%PDF-1.7\n1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj\n2 0 obj <</Type/Pages/Count 1/Kids[3 0 R]>> endobj\n\
+                3 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]/Contents 4 0 R/Resources<</XObject<</X 5 0 R>>>>>> endobj\n\
+                4 0 obj <</Length {}>> stream\n{content}\nendstream endobj\n{form}trailer <</Root 1 0 R>>", content.len()).into_bytes()).unwrap()
+        };
+        let old = file("0 0 80 60");
+        let items = old.items(0).unwrap();
+        let away = old.rework(0, &items, &items.list[0].lines[0].1, &Rework::Move(-50.0, 0.0)).unwrap();
+        let there = away.items(0).unwrap();
+        assert_eq!((there.list[0].shape.size, there.list[0].rect), ((80.0, 60.0), [0.0, 10.0, 50.0, 70.0]));
+        let back = away.rework(0, &there, &there.list[0].lines[0].1, &Rework::Move(50.0, 0.0)).unwrap();
+        assert_eq!(back.items(0).unwrap().list[0].rect, items.list[0].rect);
+        // One that says it is larger than any page only shows on this one.
+        assert_eq!(file("-9999 -9999 9999 9999").items(0).unwrap().list[0].shape.size, (200.0, 100.0));
     }
 
     #[test]
