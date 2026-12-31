@@ -275,11 +275,11 @@ def main():
         w = d.window()
         middle = (SIDE + w["w"]) / 2
         d.click(*at(middle - 204, w["h"] - TABS - 35))
-        d.click(*at(middle, 165))
+        d.click(*at(middle, 461))
         d.type("new")
         d.key("escape")
         time.sleep(1)
-        d.click(*at(middle + 14, 165))
+        d.click(*at(middle + 14, 461))
         d.key("end")
         d.type("er")
         d.key("ctrl-s")
@@ -330,6 +330,8 @@ def main():
             d.shot(f"{shots}/after-a-crash.png")
         d.app.kill()
         d.app.wait()
+        # Otherwise the next one asks about these files again.
+        shutil.rmtree(os.path.dirname(settings) + "/recovery", ignore_errors=True)
 
         # The title goes into the gap above the abstract.
         shutil.copy(ORIGINAL, PAPER)
