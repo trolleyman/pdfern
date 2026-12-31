@@ -140,7 +140,7 @@ pub(super) fn menus(about: About) -> Menus {
         e("underline", "Underline", Document, Underline),
         // On macOS, a key without Cmd in the menu bar would be taken from whoever types it.
         if cfg!(target_os = "macos") { e("text", "Text box", Document, AddTextBox) } else { e("text", "Text box", Document, TextBox) },
-        e("edit-text", "Edit text", Document, super::EditText),
+        e("edit-text", "Add or edit text", Document, super::EditText),
         e("link", "Links", Document, AddLink),
         e("sign", "Signature...", Document, AddSignature),
         e("stamp", "Stamp...", Document, AddStamp),

@@ -10,7 +10,7 @@ written but nobody has used it, and the crash on a Mac with a Touch Bar.
 
 ## From feedback
 
-The numbers are only names for them. What is left, in this order: 12 and 13 on Windows, 21, 9, 8, 10
+The numbers are only names for them. What is left, in this order: 12 and 13 on Windows, 9, 8, 10
 and 11. A release fits after 12 and 13.
 
 - [x] **1. Opacity of a fill.** The picker shows it, but `set_color` drops it. A shape has only one opacity now, so the fill needs one of its own, which
@@ -58,7 +58,8 @@ and 11. A release fits after 12 and 13.
 - [x] **19. The highlighter only marks text.** Between lines or just beside text it takes the nearest, rather than starting a stroke. Drawing freely is
   "Freehand" in its bar, off at first, and always on for pages without text.
 - [x] **20. Double click and drag marks whole words**, also from between two lines, and for selecting too. Spaces around them are left out.
-- [ ] **21. "Add text" as well as "Text box".** With "Edit text", a click on an empty place starts typing there.
+- [x] **21. Adding text without a box first.** "Edit text" is "Add or edit text" now, and a click with it on an empty place starts typing there. Close to
+  a line that is there nothing happens, as that was only missed by a little.
 - [x] **22. Scrolling with the wheel button.** After a click, the pages scroll the faster the further the mouse is from there, until another click, the
   wheel or Esc. Holding the button works too. It is our own on all systems, with a setting that is only on by default on Windows.
 - [x] **23. The sidebar chooses its columns** by its width, one for each 150 pixels, and pages still grow to fill it. The slider, its setting, and

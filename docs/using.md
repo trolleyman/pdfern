@@ -18,7 +18,7 @@ They are at the bottom of the pages, or at one side, which is a setting. F6 hide
 | Tool | What it does |
 | --- | --- |
 | Select | The usual one: select text, and choose what was added. A click on the tool that is in use comes back to it. Dragging from an empty place chooses what was added within a rectangle, and with Ctrl also from text. |
-| Edit text | Click on text and type, whether it is a text box or part of the page. The round handle turns text of the page, and the one at its side makes it wider or narrower. |
+| Add or edit text | Click on text and type, whether it is a text box or part of the page. A click where nothing is starts new text there. The round handle turns text of the page, and the one at its side makes it wider or narrower. |
 | Select page content | Drag text, pictures and shapes, also to another page. The round handle turns them. A click on a highlight takes that, and one more click takes what is below it. Text that is moved stays apart from what is close to it, and a paragraph can be split into its lines. Drag a rectangle around several things, with Ctrl also from a place where there is something, or add one with Shift. |
 | Highlight, underline, strikethrough | Drag over text, or click twice and drag to mark whole words. With "Freehand", the highlighter draws anywhere, as it does on pages without text. |
 | Comment | Click where it should go. Comments can be answered and resolved in the sidebar. |

@@ -286,7 +286,8 @@ impl Viewer {
         }
         let (page, x, y) = self.point_on_page(self.mouse);
         let added = self.annotations(page).iter().rev().find(|a| a.kind == Kind::Text && !a.locked && a.contains((x, y))).map(|a| a.shape.angle);
-        added.or_else(|| self.text_angle_at(page, (x, y))).map_or(CursorStyle::Arrow, text_cursor)
+        let angle = added.or_else(|| self.text_angle_at(page, (x, y))).or_else(|| self.is_free(page, (x, y)).then_some(0.0));
+        angle.map_or(CursorStyle::Arrow, text_cursor)
     }
 
     /// A press while text is being edited: it moves the cursor, or ends the editing. Whether it was for that.

@@ -1483,6 +1483,12 @@ impl Viewer {
         self.markup.tool == Some(Tool::Erase)
     }
 
+    /// Whether the tool for text starts new text at a point of a page, rather than missing a line that is there by a little.
+    pub(super) fn is_free(&self, page: usize, (x, y): Spot) -> bool {
+        let (w, h) = self.sizes[page];
+        (0.0..=w).contains(&x) && (0.0..=h).contains(&y) && self.texts.get(&page).is_some_and(|t| !t.is_near(x, y))
+    }
+
     /// The drawing and which of its strokes a click with the eraser takes.
     fn stroke_under(&mut self, page: usize, at: Spot) -> Option<(usize, usize)> {
         let radius = self.markup.options.eraser / 2.0;
@@ -1903,6 +1909,9 @@ impl Viewer {
                         self.cursor_to_mouse(window, cx);
                     } else if self.on_running(page, (x, y)) && self.running_at(page, (x, y), window, cx) {
                         window.prevent_default();
+                    } else if self.is_free(page, (x, y)) {
+                        self.markup.action = Some(Action::Text(page, (x, y)));
+                        self.drag = Some(Drag::Markup);
                     }
                     cx.notify();
                     return true;
@@ -3577,7 +3586,7 @@ impl Viewer {
             vec![
                 Slot::Pointer,
                 One("select", "Select page content", Tool::Arrange),
-                One("edit-text", "Edit text", Tool::Edit),
+                One("edit-text", "Add or edit text", Tool::Edit),
             ],
             vec![
                 One("highlight", "Highlight (Ctrl+H)", Tool::Mark(Mark::Highlight)),
