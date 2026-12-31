@@ -4,6 +4,7 @@ use crate::platform::Chosen;
 use crate::style::{Look, Theme, icon_button, text_button, tip};
 #[cfg(not(target_family = "wasm"))]
 use crate::viewer::Moved;
+use crate::settings::Settings;
 use crate::viewer::{CloseWindow, NewTab, NextTab, PreviousTab, ReopenTab, TabEvent, Viewer};
 use gpui::{prelude::FluentBuilder, *};
 use std::collections::HashMap;
@@ -31,7 +32,7 @@ const PULL: f32 = 30.0;
 const REST: Duration = Duration::from_secs(60);
 /// How long pages are held over a tab before it comes to the front.
 const HOVER: Duration = Duration::from_millis(400);
-/// How many closed files can be opened again.
+/// How often closed files can be opened again.
 const CLOSED: usize = 20;
 
 /// A tab that is held with the mouse.
@@ -93,8 +94,8 @@ pub struct Tabs {
     asking: bool,
     /// For that question, so that no keys go to the document meanwhile.
     focus: FocusHandle,
-    /// Files whose tabs were closed, the last one at the end.
-    closed: Vec<PathBuf>,
+    /// The files of tabs that went while the window closes. They are opened again together.
+    going: Vec<PathBuf>,
     held: Option<Held>,
     /// How far tabs still are from their places, so that they glide there, and when they last moved.
     away: HashMap<EntityId, f32>,
@@ -184,7 +185,7 @@ impl Tabs {
             save_all: false,
             asking: false,
             focus: cx.focus_handle(),
-            closed: vec![],
+            going: vec![],
             held: None,
             away: HashMap::new(),
             moved: None,
@@ -317,7 +318,13 @@ impl Tabs {
     fn asked(&mut self, tab: &Entity<Viewer>, event: &TabEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             TabEvent::Close => self.remove(tab.entity_id(), window, cx),
-            TabEvent::Stay => (self.closing, self.save_all) = (false, false),
+            TabEvent::Stay => {
+                (self.closing, self.save_all) = (false, false);
+                // The window stays, so these went one by one.
+                for path in std::mem::take(&mut self.going) {
+                    Self::remember_closed(vec![path], cx);
+                }
+            }
             TabEvent::Open(file) => {
                 if let Some(file) = file.take() {
                     self.open(file, window, cx);
@@ -341,9 +348,12 @@ impl Tabs {
     fn remove(&mut self, tab: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(at) = self.place(tab) else { return };
         if let Some(path) = self.all[at].view.read(cx).path() {
-            self.closed.push(path.into());
-            let more = self.closed.len().saturating_sub(CLOSED);
-            self.closed.drain(..more);
+            let path = path.to_path_buf();
+            if self.closing { self.going.push(path) } else { Self::remember_closed(vec![path], cx) }
+        }
+        if self.all.len() == 1 {
+            // The window goes with it.
+            Self::remember_closed(std::mem::take(&mut self.going), cx);
         }
         let name = self.all[at].view.read(cx).name().to_string();
         let there = self.coming.remove(&tab).unwrap_or(1.0);
@@ -401,15 +411,38 @@ impl Tabs {
 
     #[cfg(not(target_family = "wasm"))]
     fn reopen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(path) = self.closed.pop() else { return };
-        let from = path.clone();
-        let read = cx.background_executor().spawn(async move { crate::platform::read(&from) });
+        let mut last = None;
+        let _ = Settings::change(cx, |s| last = s.closed.pop());
+        let Some(files) = last else { return };
+        // Those of a window get one again, unless this one is still empty.
+        if files.len() > 1 && !(self.all.len() == 1 && self.viewer().read(cx).is_empty()) {
+            let opened = crate::open_window(None, false, cx);
+            cx.spawn(async move |_, cx| {
+                if let Ok(other) = opened.await {
+                    let _ = other.update(cx, |tabs, window, cx| tabs.open_files(files, window, cx));
+                }
+            })
+            .detach();
+            return;
+        }
+        self.open_files(files, window, cx);
+    }
+
+    /// Opens files in tabs, in their order. What can not be read is said at the end.
+    #[cfg(not(target_family = "wasm"))]
+    fn open_files(&mut self, files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
-            let read = read.await;
-            let _ = this.update_in(cx, |this, window, cx| match read {
-                Ok(file) => this.open(file, window, cx),
-                Err(e) => this.viewer().clone().update(cx, |v, cx| v.say(e, cx)),
-            });
+            let mut problem = None;
+            for path in files {
+                let read = cx.background_executor().spawn(async move { crate::platform::read(&path) }).await;
+                let _ = this.update_in(cx, |this, window, cx| match read {
+                    Ok(file) => this.open(file, window, cx),
+                    Err(e) => problem = Some(e),
+                });
+            }
+            if let Some(e) = problem {
+                let _ = this.update(cx, |this, cx| this.say(e, cx));
+            }
         })
         .detach();
     }
@@ -434,7 +467,7 @@ impl Tabs {
 
     /// Asks about the next tab with changes. Without any left, the window closes.
     fn close_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(next) = self.changed(cx).first().cloned() else { return window.remove_window() };
+        let Some(next) = self.changed(cx).first().cloned() else { return self.leave_window(window, cx) };
         if let Some(at) = self.place(next.entity_id()) {
             self.activate(at, window, cx);
         }
@@ -453,7 +486,29 @@ impl Tabs {
             crate::macos::set_unsaved(view.entity_id().as_u64(), false);
             view.update(cx, |v, _| v.discard());
         }
+        self.leave_window(window, cx);
+    }
+
+    /// Closes the window with all that is left in it.
+    fn leave_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut files = std::mem::take(&mut self.going);
+        files.extend(self.all.iter().filter_map(|t| t.view.read(cx).path().map(PathBuf::from)));
+        Self::remember_closed(files, cx);
         window.remove_window();
+    }
+
+    /// Keeps files that were closed together, to open them again. That also works after a restart.
+    fn remember_closed(files: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let files: Vec<PathBuf> = files.into_iter().map(|f| std::path::absolute(&f).unwrap_or(f)).collect();
+        if files.is_empty() || cfg!(target_family = "wasm") {
+            return;
+        }
+        // Not worth a message if it can not be stored.
+        let _ = Settings::change(cx, |s| {
+            s.closed.push(files);
+            let more = s.closed.len().saturating_sub(CLOSED);
+            s.closed.drain(..more);
+        });
     }
 
     /// For quitting: asks what to do with changes, and leaves a window without any alone.

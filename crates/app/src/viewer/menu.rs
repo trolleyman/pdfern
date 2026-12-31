@@ -21,6 +21,8 @@ pub(super) enum Needs {
     Changes,
     /// That it is a file already.
     File,
+    /// That a tab was closed.
+    Closed,
     Place,
     Return,
     Scans,
@@ -67,7 +69,7 @@ pub(super) fn menus(about: About) -> Menus {
     if !cfg!(target_family = "wasm") {
         file.insert(file.len() - 2, e("open", SHOW, File, ShowInFolder));
         file.insert(1, e("page-add", "New tab", Nothing, NewTab));
-        file.insert(4, e("open", "Reopen closed tab", Nothing, ReopenTab));
+        file.insert(4, e("reopen-tab", "Reopen closed tab", Closed, ReopenTab));
     }
     // A browser has no place to save to. All it can do is download.
     if cfg!(target_family = "wasm") {
@@ -309,6 +311,7 @@ impl Viewer {
             Needs::Document => open,
             Needs::Undo => open && self.can_undo(),
             Needs::Redo => open && self.can_redo(),
+            Needs::Closed => !Settings::of(cx).closed.is_empty(),
             Needs::File => open && self.path().is_some(),
             Needs::Changes => open && self.can_save(cx),
             // Until they are counted, there may be some.

@@ -6,7 +6,7 @@ Files are opened and saved on your own device. This is also true for the web ver
 
 This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
 
-Settings, recent files, signatures, stamps, spelling words and unsaved changes are stored on your device. The web version stores them in your browser.
+Settings, recent and closed files, signatures, stamps, spelling words and unsaved changes are stored on your device. The web version stores them in your browser.
 
 The web version is hosted by GitHub Pages and Vercel, which may log your IP address.
 

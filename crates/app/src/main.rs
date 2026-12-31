@@ -88,7 +88,7 @@ fn start_app(file: Option<Result<Chosen, SharedString>>, bench: bool, cx: &mut A
     window
 }
 
-fn open_window(file: Option<Result<Chosen, SharedString>>, bench: bool, cx: &mut App) -> Task<Result<WindowHandle<Tabs>>> {
+pub(crate) fn open_window(file: Option<Result<Chosen, SharedString>>, bench: bool, cx: &mut App) -> Task<Result<WindowHandle<Tabs>>> {
     let mut bounds = Bounds::centered(None, size(px(1400.0), px(900.0)), cx);
     // Not exactly over another one.
     let step = px(28.0 * (cx.windows().len() % 8) as f32);
