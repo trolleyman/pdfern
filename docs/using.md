@@ -35,6 +35,11 @@ Each tool has its own colour, thickness and so on, which all documents share and
 Redacting is in two steps: mark what should go, then remove all of it at once. It is then really gone from the file, not only covered. Of an image, only the part
 in the marked area goes, together with all of its metadata.
 
+## Scrolling with the wheel button
+
+Press it and move the mouse: the further from there, the faster the pages go. Another press or Escape ends it. It is on by default only on Windows,
+and can be turned on in the settings on other systems.
+
 ## The pages
 
 Pages are changed in the sidebar. Drag them to another place, choose several with Ctrl or Shift, and use the right mouse button for the rest.

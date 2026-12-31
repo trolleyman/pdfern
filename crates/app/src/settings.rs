@@ -36,6 +36,16 @@ choice!(
     /// Whether pages glide after the wheel of a mouse, which moves in steps. Touchpads are smooth by themselves.
     Smooth, "smooth-scrolling", On "on" "On", Off "off" "Off"
 );
+choice!(
+    /// Whether a press of the wheel button scrolls to where the mouse goes.
+    WheelButton, "wheel-button", On "on" "On", Off "off" "Off"
+);
+
+impl WheelButton {
+    /// Only on Windows do people expect it. On Linux, some paste with that button.
+    const USUAL: WheelButton = if cfg!(windows) { WheelButton::On } else { WheelButton::Off };
+}
+
 choice!(Sidebar, "sidebar", Shown "shown" "Shown", Hidden "hidden" "Hidden");
 choice!(
     /// The tools at the bottom of the pages.
@@ -73,6 +83,7 @@ pub struct Settings {
     pub tools: Tools,
     pub tools_side: ToolsSide,
     pub smooth: Smooth,
+    pub wheel_button: WheelButton,
     pub history: History,
     pub home_end: HomeEnd,
     pub spelling: Spelling,
@@ -128,6 +139,7 @@ impl Settings {
             tools: Tools::read(text),
             tools_side: ToolsSide::read(text),
             smooth: Smooth::read(text),
+            wheel_button: if text.contains("wheel-button=") { WheelButton::read(text) } else { WheelButton::USUAL },
             history: History::read(text),
             home_end: HomeEnd::read(text),
             spelling: Spelling::read(text),
@@ -151,6 +163,7 @@ impl Settings {
             + &self.tools.line()
             + &self.tools_side.line()
             + &self.smooth.line()
+            + &self.wheel_button.line()
             + &self.history.line()
             + &self.home_end.line()
             + &self.spelling.line()
@@ -382,7 +395,7 @@ mod tests {
     fn reads_back_what_it_writes() {
         // Without a drive, a path on Windows is not a whole one.
         let path = |p: &str| PathBuf::from(if cfg!(windows) { format!("C:{p}") } else { p.into() });
-        let settings = Settings { appearance: Appearance::Dark, zoom: Zoom::Width, sidebar: Sidebar::Hidden, acceleration: Acceleration::Off, tools: Tools::Hidden, tools_side: ToolsSide::Left, smooth: Smooth::Off, history: History::Hidden, home_end: HomeEnd::Off, spelling: Spelling::Off, page_marks: PageMarks::Shown, columns: 3, sidebar_width: 312.0, folder: Some(path("/a folder/=b ")), recent: vec![path("/b=c.pdf"), path("/a.pdf ")], author: "Ada = Ben".into(), colors: vec![([30, 139, 216], 60), ([0, 0, 1], 100)], tool_options: Default::default() };
+        let settings = Settings { appearance: Appearance::Dark, zoom: Zoom::Width, sidebar: Sidebar::Hidden, acceleration: Acceleration::Off, tools: Tools::Hidden, tools_side: ToolsSide::Left, smooth: Smooth::Off, wheel_button: WheelButton::On, history: History::Hidden, home_end: HomeEnd::Off, spelling: Spelling::Off, page_marks: PageMarks::Shown, columns: 3, sidebar_width: 312.0, folder: Some(path("/a folder/=b ")), recent: vec![path("/b=c.pdf"), path("/a.pdf ")], author: "Ada = Ben".into(), colors: vec![([30, 139, 216], 60), ([0, 0, 1], 100)], tool_options: Default::default() };
         assert_eq!(Settings::read(&settings.text()), settings);
     }
 
@@ -390,7 +403,7 @@ mod tests {
     fn uses_defaults_for_what_it_does_not_know() {
         let settings = Settings::read("appearance=purple\nnonsense\nzoom=actual\nsidebar-width=1e9\ncolumns=0\nthumbnail-columns=99");
         let expected =
-            Settings { appearance: Appearance::System, zoom: Zoom::Actual, sidebar: Sidebar::Shown, acceleration: Acceleration::On, tools: Tools::Shown, tools_side: ToolsSide::Bottom, smooth: Smooth::On, history: History::Shown, home_end: HomeEnd::Document, spelling: Spelling::On, page_marks: PageMarks::Hidden, columns: 1, sidebar_width: SIDEBAR_WIDTH, folder: None, recent: vec![], author: String::new(), colors: vec![], tool_options: Default::default() };
+            Settings { appearance: Appearance::System, zoom: Zoom::Actual, sidebar: Sidebar::Shown, acceleration: Acceleration::On, tools: Tools::Shown, tools_side: ToolsSide::Bottom, smooth: Smooth::On, wheel_button: WheelButton::USUAL, history: History::Shown, home_end: HomeEnd::Document, spelling: Spelling::On, page_marks: PageMarks::Hidden, columns: 1, sidebar_width: SIDEBAR_WIDTH, folder: None, recent: vec![], author: String::new(), colors: vec![], tool_options: Default::default() };
         assert_eq!(settings, expected);
     }
 }

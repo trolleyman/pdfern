@@ -39,7 +39,7 @@ See [Testing](testing.md#comparing-with-other-renderers).
 
 GitHub's machines build and start the app on Windows and macOS with each change, but this needs somebody who looks:
 
-- Windows: the installer since it has a template of our own, printing, snapping and resizing the window, spelling, and "Open with" for Markdown files
+- Windows: the installer since it has a template of our own, scrolling with the wheel button, printing, snapping and resizing the window, spelling, and "Open with" for Markdown files
 - macOS: a trackpad, printing, a Mac with a Touch Bar, and dragging a tab out of its window
 - Linux: KDE, and printing on paper
 - A touch screen on a phone. Text boxes and comments may not be possible to type in there.

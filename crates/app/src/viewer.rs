@@ -41,6 +41,7 @@ mod spelling;
 mod steps;
 mod split;
 mod stamps;
+mod wheel_button;
 mod word;
 
 use crate::bench::Bench;
@@ -54,7 +55,7 @@ use crate::frame;
 use crate::open::{Asks, Key};
 use crate::touch::{self, Hold};
 use crate::platform::{self, Chosen};
-use crate::settings::{Acceleration, Appearance, History, HomeEnd, PageMarks, SIDEBAR_WIDTH, SIDEBAR_WIDTHS, Settings, Sidebar, Smooth, Spelling, ToolsSide, Zoom};
+use crate::settings::{Acceleration, Appearance, History, HomeEnd, PageMarks, SIDEBAR_WIDTH, SIDEBAR_WIDTHS, Settings, Sidebar, Smooth, Spelling, ToolsSide, WheelButton, Zoom};
 use crate::style::{Look, Theme, bind, boxed, icon_button, icon_button_for, options, text_button, text_cursor, tip};
 use gpui::{prelude::FluentBuilder, *};
 use pdfrond::{Bookmark, Document, Link, PageText, Target};
@@ -531,6 +532,8 @@ pub struct Viewer {
     dropping: Vec<PathBuf>,
     /// When the view last scrolled because of a selection past its edge.
     autoscrolled: Option<Instant>,
+    /// Scrolling that goes on after a press of the wheel button.
+    wheel_scroll: Option<wheel_button::WheelScroll>,
     pub bench: Option<Bench>,
     /// How high the bar with the tabs above this is, if there is one.
     pub tab_bar: Option<f32>,
@@ -708,6 +711,7 @@ impl Viewer {
             zoomed: None,
             dropping: vec![],
             autoscrolled: None,
+            wheel_scroll: None,
             bench: None,
             tab_bar: None,
             _subscriptions: subscriptions,
@@ -3219,6 +3223,7 @@ impl Viewer {
         };
         let now = Settings::of(cx).clone();
         let spelling = change.clone();
+        let wheel_button = change.clone();
         let (appearance, zoom, sidebar, tools_side, page_marks, history, home_end, smooth, acceleration) =
             (change.clone(), change.clone(), change.clone(), change.clone(), change.clone(), change.clone(), change.clone(), change.clone(), change);
         let panel = div()
@@ -3262,6 +3267,7 @@ impl Viewer {
             .when(!cfg!(target_os = "macos"), |d| {
                 d.child(row("Smooth scrolling", options(Smooth::ALL, now.smooth, t, move |v, _, cx| smooth(cx, &|s| s.smooth = v))))
             })
+            .child(row("Wheel button scrolls", options(WheelButton::ALL, now.wheel_button, t, move |v, _, cx| wheel_button(cx, &|s| s.wheel_button = v))))
             .when(cfg!(target_os = "linux"), |d| {
                 let choose = move |v, _: &mut Window, cx: &mut App| {
                     #[cfg(target_os = "linux")]
@@ -3439,6 +3445,7 @@ impl Viewer {
             })
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::right_down))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::wheel_down))
             .on_scroll(cx.listener(|this, e: &ScrollEvent, window, cx| {
                 let d = e.delta.pixel_delta(px(40.0));
                 if e.modifiers.secondary(cx) {
@@ -3577,6 +3584,7 @@ impl Render for Viewer {
             self.scroll_by(0.0, 0.0);
         }
         self.autoscroll(window);
+        self.wheel_scroll_on(window);
         if self.password.as_mut().is_some_and(|p| std::mem::take(&mut p.begins)) {
             self.password_field.update(cx, |f, cx| {
                 f.masked = true;
@@ -3840,6 +3848,9 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &LastPage, _, cx| this.jump(|this| this.nudge(0.0, f32::MAX, cx))))
             .on_action(cx.listener(|this, _: &ShowSettings, window, cx| this.toggle_settings(window, cx)))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
+                if this.stop_wheel_scroll(cx) {
+                    return;
+                }
                 if this.versions.asking.is_some() {
                     return this.answer_cancel(cx);
                 }
@@ -3931,6 +3942,7 @@ impl Render for Viewer {
             .children(asking)
             .children(found)
             .children(self.menu_backdrop(cx))
+            .children(self.draw_wheel_scroll(t, cx))
             .child(touch::follow({
                 let this = cx.weak_entity();
                 move |cx| {
