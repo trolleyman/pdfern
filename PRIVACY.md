@@ -13,4 +13,4 @@ The web version is hosted by GitHub Pages and Vercel, which may log your IP addr
 - [GitHub's privacy statement](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement)
 - [Vercel's privacy notice](https://vercel.com/legal/privacy-notice)
 
-Last updated: 30 December 2026
+Last updated: 31 December 2026

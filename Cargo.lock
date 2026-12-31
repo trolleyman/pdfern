@@ -4489,7 +4489,7 @@ dependencies = [
 
 [[package]]
 name = "pdfrond-app"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "ashpd 0.13.13",
  "block2 0.6.2",

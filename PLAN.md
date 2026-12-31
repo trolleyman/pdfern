@@ -23,39 +23,6 @@ The numbers are only names for them. 12 and 13 come first, as updates need an in
   template of `cargo packager` (`crates/app/assets/windows/installer.nsi`), and it compiles, but nobody has tried it yet. A newer version goes straight to
   the progress bar. The first time there is one page before that, with the folder and "Install".
 - [ ] **13. Windows installer: no desktop shortcut** unless it is ticked. In the same template, and to be tried with it.
-- [x] **24. A handle for turning only where it works.** Text in a group that the page draws as one thing can not be turned by itself, so it has none.
-  A line or area below the text no longer gets in the way of turning it.
-- [x] **25. "Add or edit text" writes on the page itself**, and not a text box as the tool for those does. It can be typed in again, moved with "Select
-  page content", and stays when saving without annotations.
-- [x] **26. An icon of its own for "Select page content"**: a page with the arrow, as the dashed rectangle was for a tool that is gone.
-- [x] **27. The icons of the sidebar tabs stay where they are** when another tab is chosen, with and without the name beside them.
-- [x] **28. A click takes what one sees there**: round corners of a box count where they are drawn, and a text box only where its words are. Where nothing
-  shows, it takes the topmost thing around, such as a box without a filling.
-- [x] **29. Options of shapes**: the outline above the fill, as few empty places as possible, and round corners in a list with - and +.
-- [x] **30. No buttons on the comment of a shape** or the like. They were for the shape, and deleting took all of it.
-- [x] **31. Signatures and stamps that are pictures can be removed.** The question whether to do so was below the card and cut off.
-- [x] **32. The signature and the stamp that were chosen last are chosen again** when their tool is opened, also after a restart. Images start with none.
-- [x] **33. Signatures and stamps can be dragged into another order**, and the others move out of the way. They also close the gap after one is removed.
-- [x] **34. The tool for stamps stays in use** after one was placed, for the next one. Signatures and images go back to "Select".
-- [x] **35. Links have a slight fill** while their tool is in use, and the one under the mouse a stronger one with a thicker line.
-- [x] **36. Redacting takes only what is below the area** from drawings and text boxes, as it does from the page. The rest of a stroke and the other words
-  stay, and what was covered is really gone from the file.
-- [x] **37. Crash while cropping** at a click near the top or bottom of a page. What is for headers there looked for its fields in the panel for cropping.
-- [x] **38. After a crash, all files with unsaved changes open again.** The second one took the tab of the first, which was still opening and looked empty.
-- [x] **39. "Reopen closed tab" as in Chrome**: off when there is nothing to reopen, and after a whole window was closed it brings back all of its tabs.
-- [x] **40. The tool is called "Edit text"** again. It still adds text on empty places.
-- [x] **41. Headers and footers like a normal tool**, in the `...` menu, rather than something of its own: any colour, the font size with - and +, the
-  number and date themselves shown instead of what stands for them, and each part aligned while typing as it will be.
-- [x] **42. The watermark as a normal tool too**, in the `...` menu, with the same options.
-- [x] **43. "Open recent" in the File menu**, after "Open...", with the files that the start page lists. The menu bar of macOS has it already.
-- [x] **44. An icon of its own for "Reopen closed tab"**, not the folder.
-- [x] **45. Undo takes back the last area marked for redacting** while its tool is in use, before anything in the document, and redo marks it again.
-- [x] **46. The Links tool says "Edit" before where a link goes**, as a click there edits it and does not follow it.
-- [x] **47. Only the field in use shows a selection.** With Tab in the details of a document, all of the fields before kept theirs.
-- [x] **48. The frame of a picture that was dragged off the page and back** is as large as the picture again, not only as the part that was in view.
-- [x] **49. Several bookmarks can be selected**, with Ctrl and Shift as for pages.
-- [x] **50. Delete removes the bookmarks that are selected.**
-- [x] **51. "Copy path" above "Show in folder" in the File menu**, both apart from what saves.
 
 ## Signing and package managers
 
